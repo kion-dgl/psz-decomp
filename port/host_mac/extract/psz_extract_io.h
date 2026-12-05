@@ -26,6 +26,9 @@
 #define ext_mkdir_one(p) _mkdir(p)
 #define ext_popen _popen
 #define ext_pclose _pclose
+#elif defined(__vita__)
+#include <psp2/io/stat.h>
+#define ext_mkdir_one(p) sceIoMkdir((p), 0777)
 #else
 #include <unistd.h>
 #define ext_mkdir_one(p) mkdir((p), 0755)
@@ -143,7 +146,7 @@ static void ext_mkdirs(const char *path) {
         if (tmp[i] == '/' || tmp[i] == '\\') {
             char c = tmp[i];
             tmp[i] = '\0';
-            if (!(i == 2 && tmp[1] == ':')) (void)ext_mkdir_one(tmp);
+            if (!(i > 0 && tmp[i - 1] == ':')) (void)ext_mkdir_one(tmp);
             tmp[i] = c;
         }
     }
@@ -217,6 +220,7 @@ typedef struct {
 
 typedef struct {
     uint8_t    *rom;
+    FILE       *fp;
     size_t      rom_size;
     ExtRomFile *files;
     int         file_count;
@@ -239,36 +243,37 @@ static void ext_rom_push_file(ExtRom *r, uint16_t fid, const char *path, uint32_
     rf->fid = fid;
 }
 
-static void ext_rom_walk_dir(ExtRom *r, uint32_t fnt_off, uint32_t fat_off, uint32_t fat_sz,
-                             uint16_t dir_id, const char *prefix) {
+static void ext_rom_walk_dir_bufs(ExtRom *r, const uint8_t *fnt, uint32_t fnt_sz,
+                                  const uint8_t *fat, uint32_t fat_sz,
+                                  uint16_t dir_id, const char *prefix) {
     uint32_t idx = dir_id & 0xfffu;
-    if (fnt_off + idx * 8u + 8u > r->rom_size) return;
-    uint32_t sub_off = ext_r32(r->rom + fnt_off + idx * 8u);
-    uint16_t fid = ext_r16(r->rom + fnt_off + idx * 8u + 4u);
-    uint32_t pos = fnt_off + sub_off;
-    while (pos < r->rom_size) {
-        uint8_t b = r->rom[pos++];
+    if (idx * 8u + 8u > fnt_sz) return;
+    uint32_t sub_off = ext_r32(fnt + idx * 8u);
+    uint16_t fid = ext_r16(fnt + idx * 8u + 4u);
+    uint32_t pos = sub_off;
+    while (pos < fnt_sz) {
+        uint8_t b = fnt[pos++];
         if (b == 0) break;
         int is_dir = (b & 0x80) != 0;
         uint32_t nlen = b & 0x7fu;
-        if (pos + nlen > r->rom_size) break;
+        if (pos + nlen > fnt_sz) break;
         char name[128];
         uint32_t cn = nlen < sizeof(name) - 1 ? nlen : (uint32_t)(sizeof(name) - 1);
-        memcpy(name, r->rom + pos, cn);
+        memcpy(name, fnt + pos, cn);
         name[cn] = '\0';
         pos += nlen;
         char full[192];
         if (prefix[0]) snprintf(full, sizeof(full), "%s/%s", prefix, name);
         else           snprintf(full, sizeof(full), "%s", name);
         if (is_dir) {
-            if (pos + 2 > r->rom_size) break;
-            uint16_t child = ext_r16(r->rom + pos);
+            if (pos + 2 > fnt_sz) break;
+            uint16_t child = ext_r16(fnt + pos);
             pos += 2;
-            ext_rom_walk_dir(r, fnt_off, fat_off, fat_sz, child, full);
+            ext_rom_walk_dir_bufs(r, fnt, fnt_sz, fat, fat_sz, child, full);
         } else {
-            if ((uint32_t)fid * 8u + 8u <= fat_sz && fat_off + (uint32_t)fid * 8u + 8u <= r->rom_size) {
-                uint32_t s = ext_r32(r->rom + fat_off + (uint32_t)fid * 8u);
-                uint32_t e = ext_r32(r->rom + fat_off + (uint32_t)fid * 8u + 4u);
+            if ((uint32_t)fid * 8u + 8u <= fat_sz) {
+                uint32_t s = ext_r32(fat + (uint32_t)fid * 8u);
+                uint32_t e = ext_r32(fat + (uint32_t)fid * 8u + 4u);
                 if (e >= s && e <= r->rom_size) {
                     ext_rom_push_file(r, fid, full, s, e - s);
                 }
@@ -293,34 +298,85 @@ static int ext_rom_open(ExtRom *r, const char *rom_path, char *err, size_t err_c
         if (err) snprintf(err, err_cap, "File too small to be Phantasy Star 0 ROM (%ld bytes)", sz);
         return 0;
     }
-    r->rom = (uint8_t *)malloc((size_t)sz);
-    if (!r->rom) {
+    uint8_t hdr[0x170];
+    if (fread(hdr, 1, sizeof(hdr), f) != sizeof(hdr)) {
         fclose(f);
-        if (err) snprintf(err, err_cap, "Out of memory loading ROM (%ld bytes)", sz);
+        if (err) snprintf(err, err_cap, "Failed reading ROM header");
         return 0;
     }
-    if (fread(r->rom, 1, (size_t)sz, f) != (size_t)sz) {
-        free(r->rom); r->rom = NULL; fclose(f);
-        if (err) snprintf(err, err_cap, "Failed reading ROM file");
-        return 0;
-    }
-    fclose(f);
     r->rom_size = (size_t)sz;
-    memcpy(r->game_code, r->rom + 0x0c, 4);
+    memcpy(r->game_code, hdr + 0x0c, 4);
     r->game_code[4] = '\0';
     if (memcmp(r->game_code, "C24E", 4) != 0) {
-        free(r->rom); r->rom = NULL;
+        fclose(f);
         if (err) snprintf(err, err_cap, "Unsupported ROM game code '%s' (expected C24E USA)", r->game_code);
         return 0;
     }
-    uint32_t fnt_off = ext_r32(r->rom + 0x40);
-    uint32_t fat_off = ext_r32(r->rom + 0x48);
-    uint32_t fat_sz  = ext_r32(r->rom + 0x4c);
-    ext_rom_walk_dir(r, fnt_off, fat_off, fat_sz, 0xf000u, "");
+    uint32_t fnt_off = ext_r32(hdr + 0x40);
+    uint32_t fnt_sz  = ext_r32(hdr + 0x44);
+    uint32_t fat_off = ext_r32(hdr + 0x48);
+    uint32_t fat_sz  = ext_r32(hdr + 0x4c);
+    if ((size_t)fnt_off + fnt_sz > r->rom_size || (size_t)fat_off + fat_sz > r->rom_size) {
+        fclose(f);
+        if (err) snprintf(err, err_cap, "Invalid NitroFS FNT/FAT table bounds");
+        return 0;
+    }
+
+#ifndef __vita__
+    r->rom = (uint8_t *)malloc((size_t)sz);
+    if (r->rom) {
+        fseek(f, 0, SEEK_SET);
+        if (fread(r->rom, 1, (size_t)sz, f) == (size_t)sz) {
+            fclose(f);
+            ext_rom_walk_dir_bufs(r, r->rom + fnt_off, fnt_sz, r->rom + fat_off, fat_sz, 0xf000u, "");
+            return 1;
+        }
+        free(r->rom);
+        r->rom = NULL;
+    }
+#endif
+    /* Streaming mode (always used on PS Vita & low-RAM hosts: < 2 MiB RAM!) */
+    uint8_t *fnt = (uint8_t *)malloc(fnt_sz);
+    uint8_t *fat = (uint8_t *)malloc(fat_sz);
+    if (!fnt || !fat) {
+        free(fnt); free(fat); fclose(f);
+        if (err) snprintf(err, err_cap, "Out of memory reading NitroFS tables");
+        return 0;
+    }
+    fseek(f, (long)fnt_off, SEEK_SET);
+    int ok_fnt = (fread(fnt, 1, fnt_sz, f) == fnt_sz);
+    fseek(f, (long)fat_off, SEEK_SET);
+    int ok_fat = (fread(fat, 1, fat_sz, f) == fat_sz);
+    if (!ok_fnt || !ok_fat) {
+        free(fnt); free(fat); fclose(f);
+        if (err) snprintf(err, err_cap, "Failed reading NitroFS FNT/FAT tables");
+        return 0;
+    }
+    r->fp = f;
+    ext_rom_walk_dir_bufs(r, fnt, fnt_sz, fat, fat_sz, 0xf000u, "");
+    free(fnt);
+    free(fat);
     return 1;
 }
 
+static const uint8_t *ext_rom_slice(const ExtRom *r, const ExtRomFile *rf, uint8_t **owned_out) {
+    *owned_out = NULL;
+    if (!r || !rf || rf->size == 0) return NULL;
+    if (r->rom) return r->rom + rf->offset;
+    if (!r->fp) return NULL;
+    uint8_t *buf = (uint8_t *)malloc(rf->size);
+    if (!buf) return NULL;
+    fseek(r->fp, (long)rf->offset, SEEK_SET);
+    if (fread(buf, 1, rf->size, r->fp) != rf->size) {
+        free(buf);
+        return NULL;
+    }
+    *owned_out = buf;
+    return buf;
+}
+
 static void ext_rom_close(ExtRom *r) {
+    if (r->fp) fclose(r->fp);
     free(r->rom);
     free(r->files);
     memset(r, 0, sizeof(*r));
@@ -977,6 +1033,11 @@ static int g_ext_ffmpeg_has_libvorbis = 0;
 static int g_ext_ffmpeg_has_libopus = 0;
 
 static int ext_probe_ffmpeg(void) {
+#ifdef __vita__
+    g_ext_ffmpeg_checked = 1;
+    g_ext_ffmpeg_avail = 0;
+    return 0;
+#else
     if (g_ext_ffmpeg_checked) return g_ext_ffmpeg_avail;
     g_ext_ffmpeg_checked = 1;
 #ifdef _WIN32
@@ -995,12 +1056,37 @@ static int ext_probe_ffmpeg(void) {
     int rc = ext_pclose(p);
     g_ext_ffmpeg_avail = (got_any && rc == 0) ? 1 : 0;
     return g_ext_ffmpeg_avail;
+#endif
+}
+
+/* Pure-C Ogg FLAC helper with 2:1 decimation for 44.1/48 kHz music when ffmpeg is absent
+ * (keeps files compact & fast on PS Vita SD card while exceeding original DS ~16-22 kHz rate). */
+static int ext_write_ogg_flac_music_s16(const char *path, const int16_t *pcm, uint32_t num_frames,
+                                        uint32_t sample_rate, int channels) {
+    if (sample_rate >= 44100u && num_frames >= 2u) {
+        uint32_t nf2 = num_frames / 2u;
+        int16_t *dec = (int16_t *)malloc((size_t)nf2 * (size_t)channels * sizeof(int16_t));
+        if (dec) {
+            for (uint32_t i = 0; i < nf2; i++) {
+                for (int c = 0; c < channels; c++) {
+                    int32_t a = pcm[(i * 2u + 0u) * (uint32_t)channels + (uint32_t)c];
+                    int32_t b = pcm[(i * 2u + 1u) * (uint32_t)channels + (uint32_t)c];
+                    dec[i * (uint32_t)channels + (uint32_t)c] = (int16_t)((a + b) >> 1);
+                }
+            }
+            int ok = ext_write_ogg_flac_s16(path, dec, nf2, sample_rate / 2u, channels);
+            free(dec);
+            return ok;
+        }
+    }
+    return ext_write_ogg_flac_s16(path, pcm, num_frames, sample_rate, channels);
 }
 
 /* Encode music PCM to compact Ogg (Vorbis or Opus via ffmpeg when available, else pure-C Ogg FLAC) */
 static int ext_write_ogg_music_s16(const char *path, const int16_t *pcm, uint32_t num_frames,
                                    uint32_t sample_rate, int channels) {
     ext_mkdirs_for_file(path);
+#ifndef __vita__
     if (ext_probe_ffmpeg() && (g_ext_ffmpeg_has_libvorbis || g_ext_ffmpeg_has_libopus)) {
         char cmd[1400];
         const char *codec = g_ext_ffmpeg_has_libvorbis ? "-c:a libvorbis -q:a 5" : "-c:a libopus -b:a 128k -compression_level 3";
@@ -1022,13 +1108,16 @@ static int ext_write_ogg_music_s16(const char *path, const int16_t *pcm, uint32_
             if (wr == bytes && rc == 0) return 1;
         }
     }
-    return ext_write_ogg_flac_s16(path, pcm, num_frames, sample_rate, channels);
+#endif
+    return ext_write_ogg_flac_music_s16(path, pcm, num_frames, sample_rate, channels);
 }
 
 /* Batched ffmpeg Ogg encoder: amortizes ffmpeg process launch overhead (~0.8s/call on macOS)
  * across up to EXT_OGG_BATCH_MAX tracks per invocation (~30x faster for 900+ SSEQ tracks). */
 #ifdef _WIN32
 #define EXT_OGG_BATCH_MAX 8
+#elif defined(__vita__)
+#define EXT_OGG_BATCH_MAX 1
 #else
 #define EXT_OGG_BATCH_MAX 24
 #endif
@@ -1049,6 +1138,10 @@ static void ext_ogg_batch_init(ExtOggBatch *b, const char *tmp_dir) {
 }
 
 static int ext_ogg_batch_flush(ExtOggBatch *b) {
+#ifdef __vita__
+    (void)b;
+    return 0;
+#else
     if (!b || b->count <= 0) return 0;
     int written = 0;
     const char *codec = g_ext_ffmpeg_has_libvorbis ? "-c:a libvorbis -q:a 5" : "-c:a libopus -b:a 112k -compression_level 3";
@@ -1078,13 +1171,18 @@ static int ext_ogg_batch_flush(ExtOggBatch *b) {
     }
     b->count = 0;
     return written;
+#endif
 }
 
 static int ext_ogg_batch_add(ExtOggBatch *b, const char *out_path, const int16_t *pcm,
                              uint32_t num_frames, uint32_t sample_rate, int channels) {
     ext_mkdirs_for_file(out_path);
+#ifdef __vita__
+    (void)b;
+    return ext_write_ogg_flac_music_s16(out_path, pcm, num_frames, sample_rate, channels) ? 1 : 0;
+#else
     if (!ext_probe_ffmpeg() || (!g_ext_ffmpeg_has_libvorbis && !g_ext_ffmpeg_has_libopus)) {
-        return ext_write_ogg_flac_s16(out_path, pcm, num_frames, sample_rate, channels) ? 1 : 0;
+        return ext_write_ogg_flac_music_s16(out_path, pcm, num_frames, sample_rate, channels) ? 1 : 0;
     }
     int flushed = 0;
     if (b->count >= EXT_OGG_BATCH_MAX) {
@@ -1099,13 +1197,18 @@ static int ext_ogg_batch_add(ExtOggBatch *b, const char *out_path, const int16_t
     if (ext_write_file(b->tmp_paths[idx], pcm, bytes)) {
         b->count++;
     } else {
-        if (ext_write_ogg_flac_s16(out_path, pcm, num_frames, sample_rate, channels)) flushed++;
+        if (ext_write_ogg_flac_music_s16(out_path, pcm, num_frames, sample_rate, channels)) flushed++;
     }
     return flushed;
+#endif
 }
 
 /* Convert Actimagine Mobiclip (.mods) -> MPEG-1 Elementary Video (.mpv) via ffmpeg */
 static int ext_convert_mods_to_mpv(const uint8_t *mods_data, size_t mods_len, const char *mpv_path) {
+#ifdef __vita__
+    (void)mods_data; (void)mods_len; (void)mpv_path;
+    return 0;
+#else
     if (!mods_data || mods_len < 16u || memcmp(mods_data, "MODS", 4) != 0) return 0;
     if (!ext_probe_ffmpeg()) return 0;
     ext_mkdirs_for_file(mpv_path);
@@ -1125,6 +1228,7 @@ static int ext_convert_mods_to_mpv(const uint8_t *mods_data, size_t mods_len, co
     if (rc != 0) return 0;
     struct stat st;
     return (stat(mpv_path, &st) == 0 && st.st_size > 128);
+#endif
 }
 
 #endif /* PSZ_EXTRACT_IO_H */

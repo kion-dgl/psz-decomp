@@ -77,6 +77,25 @@ static int psz_extract_check_ready(const char *out_dir, PszExtractStats *out_sta
     return 1;
 }
 
+/* Streaming-safe helpers that work for both in-RAM Desktop ROMs and <2 MiB streaming PS Vita ROMs */
+static uint8_t *ext_rom_unpack_zpr(const ExtRom *rom, const ExtRomFile *rf, size_t *out_len) {
+    uint8_t *owned = NULL;
+    const uint8_t *src = ext_rom_slice(rom, rf, &owned);
+    if (!src) return NULL;
+    uint8_t *u = ext_unpack_zpr(src, rf->size, out_len);
+    free(owned);
+    return u;
+}
+
+static int ext_rom_parse_arc(const ExtRom *rom, const ExtRomFile *rf, int is_narc, ExtArchive *arc) {
+    uint8_t *owned = NULL;
+    const uint8_t *src = ext_rom_slice(rom, rf, &owned);
+    if (!src) return 0;
+    int ok = is_narc ? ext_parse_narc(src, rf->size, arc) : ext_parse_zarc(src, rf->size, arc);
+    free(owned);
+    return ok;
+}
+
 /* Helper: find matching NCLR in the same directory for an NCGR or NSCR path */
 static int ext_find_matching_nclr(const ExtRom *rom, const char *path, ExtNclr *out_pal) {
     char stem[192], dir[192];
@@ -113,7 +132,7 @@ static int ext_find_matching_nclr(const ExtRom *rom, const char *path, ExtNclr *
     }
     if (!rf) return 0;
     size_t ulen = 0;
-    uint8_t *u = ext_unpack_zpr(rom->rom + rf->offset, rf->size, &ulen);
+    uint8_t *u = ext_rom_unpack_zpr(rom, rf, &ulen);
     if (!u) return 0;
     int ok = ext_parse_nclr(u, ulen, out_pal);
     free(u);
@@ -152,7 +171,7 @@ static uint8_t *ext_load_sibling_btx_raw(const ExtRom *rom, const char *narc_pat
         }
     }
     if (!rf) return NULL;
-    return ext_unpack_zpr(rom->rom + rf->offset, rf->size, out_len);
+    return ext_rom_unpack_zpr(rom, rf, out_len);
 }
 
 typedef struct {
@@ -208,7 +227,7 @@ static int psz_extract_all_assets(const char *rom_path, const char *out_dir,
                 png_step++;
                 if (prog_cb && (png_step & 7) == 1) prog_cb(PSZ_EXTRACT_STAGE_PNG, "EXTRACTING TEXTURES (PNG)", png_step, png_total, p, prog_user);
                 size_t ulen = 0;
-                uint8_t *u = ext_unpack_zpr(rom.rom + rf->offset, rf->size, &ulen);
+                uint8_t *u = ext_rom_unpack_zpr(&rom, rf, &ulen);
                 if (u) {
                     ExtTexBank tb;
                     if (ext_parse_btx0(u, ulen, &tb)) {
@@ -222,7 +241,7 @@ static int psz_extract_all_assets(const char *rom_path, const char *out_dir,
                 png_step++;
                 if (prog_cb && (png_step & 7) == 1) prog_cb(PSZ_EXTRACT_STAGE_PNG, "EXTRACTING TEXTURES (PNG)", png_step, png_total, p, prog_user);
                 size_t ulen = 0;
-                uint8_t *u = ext_unpack_zpr(rom.rom + rf->offset, rf->size, &ulen);
+                uint8_t *u = ext_rom_unpack_zpr(&rom, rf, &ulen);
                 if (u) {
                     ExtNcgr g;
                     if (ext_parse_ncgr(u, ulen, &g)) {
@@ -247,8 +266,8 @@ static int psz_extract_all_assets(const char *rom_path, const char *out_dir,
                 if (!grf) { snprintf(gc, sizeof(gc), "%s.ncgr", stem); grf = ext_rom_find(&rom, gc); }
                 if (grf) {
                     size_t slen = 0, glen = 0;
-                    uint8_t *su = ext_unpack_zpr(rom.rom + rf->offset, rf->size, &slen);
-                    uint8_t *gu = ext_unpack_zpr(rom.rom + grf->offset, grf->size, &glen);
+                    uint8_t *su = ext_rom_unpack_zpr(&rom, rf, &slen);
+                    uint8_t *gu = ext_rom_unpack_zpr(&rom, grf, &glen);
                     if (su && gu) {
                         ExtNcgr g;
                         if (ext_parse_ncgr(gu, glen, &g)) {
@@ -269,12 +288,12 @@ static int psz_extract_all_assets(const char *rom_path, const char *out_dir,
                 png_step++;
                 if (prog_cb && (png_step & 7) == 1) prog_cb(PSZ_EXTRACT_STAGE_PNG, "EXTRACTING TEXTURES (PNG)", png_step, png_total, p, prog_user);
                 size_t tlen = 0, plen = 0;
-                uint8_t *tu = ext_unpack_zpr(rom.rom + rf->offset, rf->size, &tlen);
+                uint8_t *tu = ext_rom_unpack_zpr(&rom, rf, &tlen);
                 uint8_t *pu = NULL;
                 char pc[220];
                 snprintf(pc, sizeof(pc), "%s.ntfp", stem);
                 const ExtRomFile *prf = ext_rom_find(&rom, pc);
-                if (prf) pu = ext_unpack_zpr(rom.rom + prf->offset, prf->size, &plen);
+                if (prf) pu = ext_rom_unpack_zpr(&rom, prf, &plen);
                 if (tu) {
                     int w = 0, h = 0;
                     uint8_t *rgba = ext_decode_ntft_rgba(tu, tlen, pu, plen, &w, &h);
@@ -288,7 +307,7 @@ static int psz_extract_all_assets(const char *rom_path, const char *out_dir,
             } else if (ext_strcasecmp_end(p, ".nftr")) {
                 png_step++;
                 size_t ulen = 0;
-                uint8_t *u = ext_unpack_zpr(rom.rom + rf->offset, rf->size, &ulen);
+                uint8_t *u = ext_rom_unpack_zpr(&rom, rf, &ulen);
                 if (u) {
                     int w = 0, h = 0;
                     uint8_t *rgba = ext_decode_nftr_rgba(u, ulen, &w, &h);
@@ -303,9 +322,7 @@ static int psz_extract_all_assets(const char *rom_path, const char *out_dir,
                 png_step++;
                 if (prog_cb && (png_step & 7) == 1) prog_cb(PSZ_EXTRACT_STAGE_PNG, "EXTRACTING TEXTURES (PNG)", png_step, png_total, p, prog_user);
                 ExtArchive arc;
-                int ok = ext_strcasecmp_end(p, ".narc")
-                         ? ext_parse_narc(rom.rom + rf->offset, rf->size, &arc)
-                         : ext_parse_zarc(rom.rom + rf->offset, rf->size, &arc);
+                int ok = ext_rom_parse_arc(&rom, rf, ext_strcasecmp_end(p, ".narc"), &arc);
                 if (ok) {
                     for (int mi = 0; mi < arc.count; mi++) {
                         const ExtMember *em = &arc.items[mi];
@@ -349,7 +366,7 @@ static int psz_extract_all_assets(const char *rom_path, const char *out_dir,
                 glb_step++;
                 if (prog_cb) prog_cb(PSZ_EXTRACT_STAGE_GLB, "EXTRACTING 3D MODELS (GLB)", glb_step, glb_total, p, prog_user);
                 size_t ulen = 0, blen = 0;
-                uint8_t *u = ext_unpack_zpr(rom.rom + rf->offset, rf->size, &ulen);
+                uint8_t *u = ext_rom_unpack_zpr(&rom, rf, &ulen);
                 uint8_t *sb = ext_load_sibling_btx_raw(&rom, p, &blen);
                 ExtTexBank stb;
                 int has_stb = (sb != NULL) && ext_parse_btx0(sb, blen, &stb);
@@ -368,9 +385,7 @@ static int psz_extract_all_assets(const char *rom_path, const char *out_dir,
                 glb_step++;
                 if (prog_cb && (glb_step & 3) == 1) prog_cb(PSZ_EXTRACT_STAGE_GLB, "EXTRACTING 3D MODELS (GLB)", glb_step, glb_total, p, prog_user);
                 ExtArchive arc;
-                int ok = ext_strcasecmp_end(p, ".narc")
-                         ? ext_parse_narc(rom.rom + rf->offset, rf->size, &arc)
-                         : ext_parse_zarc(rom.rom + rf->offset, rf->size, &arc);
+                int ok = ext_rom_parse_arc(&rom, rf, ext_strcasecmp_end(p, ".narc"), &arc);
                 if (!ok) continue;
 
                 /* Check if archive actually contains any BMD0 */
@@ -403,7 +418,7 @@ static int psz_extract_all_assets(const char *rom_path, const char *out_dir,
                             char alt[220];
                             snprintf(alt, sizeof(alt), "%.*s_tex.narc", (int)(sl - 4), stem);
                             const ExtRomFile *trf = ext_rom_find(&rom, alt);
-                            if (trf && ext_parse_narc(rom.rom + trf->offset, trf->size, &sib_arc)) {
+                            if (trf && ext_rom_parse_arc(&rom, trf, 1, &sib_arc)) {
                                 has_sib_arc = 1;
                                 for (int ti = 0; ti < sib_arc.count && bank_cnt < arc.count + 15; ti++) {
                                     if (sib_arc.items[ti].data && sib_arc.items[ti].size >= 20u &&
@@ -459,19 +474,25 @@ static int psz_extract_all_assets(const char *rom_path, const char *out_dir,
     if (opts.do_ogg && !(cancel_flag && *cancel_flag)) {
         char audio_dir[1024];
         snprintf(audio_dir, sizeof(audio_dir), "%s/audio", out_dir);
-        ExtAudioCbCtx actx = { prog_cb, prog_user, 0, opts.fast_mode ? 420 : 1280 };
+        int aud_est = (opts.fast_mode || !ext_probe_ffmpeg()) ? 360 : 1280;
+        ExtAudioCbCtx actx = { prog_cb, prog_user, 0, aud_est };
         for (int i = 0; i < rom.file_count; i++) {
             if (cancel_flag && *cancel_flag) { st.cancelled = 1; break; }
             const ExtRomFile *rf = &rom.files[i];
             if (!ext_strcasecmp_end(rf->path, ".sdat")) continue;
             int is_stage = (strstr(rf->path, "_stage") != NULL);
-            ext_extract_sdat(rom.rom + rf->offset, rf->size, rf->path, audio_dir,
-                             is_stage, opts.fast_mode, ext_audio_cb_bridge, &actx, cancel_flag, &st.ogg_count);
+            uint8_t *sd_owned = NULL;
+            const uint8_t *sd_ptr = ext_rom_slice(&rom, rf, &sd_owned);
+            if (sd_ptr) {
+                ext_extract_sdat(sd_ptr, rf->size, rf->path, audio_dir,
+                                 is_stage, opts.fast_mode, ext_audio_cb_bridge, &actx, cancel_flag, &st.ogg_count);
+                free(sd_owned);
+            }
             if (cancel_flag && *cancel_flag) { st.cancelled = 1; break; }
         }
     }
 
-    /* ---- STAGE 4: MPV (All 18 Actimagine Mobiclip .mods FMV movies -> .mpv) ---- */
+    /* ---- STAGE 4: MPV (All 18 Actimagine Mobiclip .mods FMV movies -> .mpv, or raw .mods if no ffmpeg) ---- */
     if (opts.do_mpv && !(cancel_flag && *cancel_flag)) {
         int mpv_total = 0;
         for (int i = 0; i < rom.file_count; i++) {
@@ -484,18 +505,26 @@ static int psz_extract_all_assets(const char *rom_path, const char *out_dir,
             const ExtRomFile *rf = &rom.files[i];
             if (!ext_strcasecmp_end(rf->path, ".mods")) continue;
             mpv_step++;
-            if (prog_cb) prog_cb(PSZ_EXTRACT_STAGE_MPV, "EXTRACTING MOVIES (MPV)", mpv_step, mpv_total, rf->path, prog_user);
-            if (!has_ff) {
-                st.mpv_skipped_no_ffmpeg++;
-                continue;
-            }
+            if (prog_cb) prog_cb(PSZ_EXTRACT_STAGE_MPV,
+                                 has_ff ? "EXTRACTING MOVIES (MPV)" : "EXTRACTING MOVIES (MODS)",
+                                 mpv_step, mpv_total, rf->path, prog_user);
             char stem[192], outp[1024];
             ext_strip_ext(rf->path, stem, sizeof(stem));
             const char *base = strrchr(stem, '/');
-            snprintf(outp, sizeof(outp), "%s/movies/%s.mpv", out_dir, base ? base + 1 : stem);
-            if (ext_convert_mods_to_mpv(rom.rom + rf->offset, rf->size, outp)) {
-                st.mpv_count++;
+            uint8_t *mv_owned = NULL;
+            const uint8_t *mv_ptr = ext_rom_slice(&rom, rf, &mv_owned);
+            if (!mv_ptr) continue;
+            if (!has_ff) {
+                snprintf(outp, sizeof(outp), "%s/movies/%s.mods", out_dir, base ? base + 1 : stem);
+                (void)ext_write_file(outp, mv_ptr, rf->size);
+                st.mpv_skipped_no_ffmpeg++;
+            } else {
+                snprintf(outp, sizeof(outp), "%s/movies/%s.mpv", out_dir, base ? base + 1 : stem);
+                if (ext_convert_mods_to_mpv(mv_ptr, rf->size, outp)) {
+                    st.mpv_count++;
+                }
             }
+            free(mv_owned);
         }
     }
 
