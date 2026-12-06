@@ -726,6 +726,8 @@
   let promptStyle = localStorage.getItem("psz_web_prompt_style") || "playstation";
   let showHud = (localStorage.getItem("psz_web_show_hud") || "1") === "1";
   let confirmSouth = (localStorage.getItem("psz_web_confirm") || "south") === "south";
+  let camAutoFollow = (localStorage.getItem("psz_web_cam_follow") || "1") === "1";
+  let camRstickSens = parseInt(localStorage.getItem("psz_web_cam_sens") || "100", 10) || 100;
   let skipIntro = localStorage.getItem("psz_web_skip_intro") === "1";
   let skipIntroDone = false;
   let inGameOptions = false;
@@ -857,10 +859,20 @@
         $("selCtrl").value = confirmSouth ? "south" : "east";
         renderPromptStrip();
       } else if (r === 6) {
+        camAutoFollow = !camAutoFollow;
+        localStorage.setItem("psz_web_cam_follow", camAutoFollow ? "1" : "0");
+        if (wasmInst?.exports?.psz_web_set_camera_opts) wasmInst.exports.psz_web_set_camera_opts(camAutoFollow ? 1 : 0, camRstickSens);
+      } else if (r === 7) {
+        const speeds = [50, 75, 100, 125, 150, 200];
+        const idx = speeds.indexOf(camRstickSens);
+        camRstickSens = speeds[(idx >= 0 ? idx + 1 : 3) % speeds.length];
+        localStorage.setItem("psz_web_cam_sens", String(camRstickSens));
+        if (wasmInst?.exports?.psz_web_set_camera_opts) wasmInst.exports.psz_web_set_camera_opts(camAutoFollow ? 1 : 0, camRstickSens);
+      } else if (r === 8) {
         skipIntro = !skipIntro;
         localStorage.setItem("psz_web_skip_intro", skipIntro ? "1" : "0");
         $("selSkipIntro").value = skipIntro ? "1" : "0";
-      } else if (r === 7) {
+      } else if (r === 9) {
         if (inGameOptions) { inGameOptions = false; }
         else { uiPulseQueue.length = 0; pushUiKey(1, false, 3, 4); }
       }
@@ -1394,8 +1406,8 @@
       } else if (inGameOptions) {
         const okBtn = confirmSouth ? 0 : 1;
         const backBtn = confirmSouth ? 1 : 0;
-        if (newlyPad(12)) { optCursorWeb = (optCursorWeb + 7) % 8; lastFeSig = ""; }
-        if (newlyPad(13)) { optCursorWeb = (optCursorWeb + 1) % 8; lastFeSig = ""; }
+        if (newlyPad(12)) { optCursorWeb = (optCursorWeb + 9) % 10; lastFeSig = ""; }
+        if (newlyPad(13)) { optCursorWeb = (optCursorWeb + 1) % 10; lastFeSig = ""; }
         if (newlyPad(14) || newlyPad(15) || newlyPad(okBtn)) {
           const el = frontendUi.querySelector(`[data-opt-row="${optCursorWeb}"]`);
           if (el) el.click();
@@ -1955,6 +1967,9 @@
       wasmInst = await WebAssembly.instantiate(wasmModule, imports);
       wasmMem = wasmInst.exports.memory;
       const rc = wasmInst.exports.psz_web_init(romBytes.length);
+      if (rc === 1 && wasmInst.exports.psz_web_set_camera_opts) {
+        wasmInst.exports.psz_web_set_camera_opts(camAutoFollow ? 1 : 0, camRstickSens);
+      }
       if (rc !== 1) {
         showError(`Failed to boot ROM (init returned ${rc}).`);
         return;
@@ -2331,9 +2346,10 @@
       7:  ["Abandon Quest",  "Cancel current quest and return to city."],
       8:  ["Event",          "View personal story event options."],
       9:  ["Party",          "Manage party and wireless connections."],
-      10: ["System",         "Save game progress or return to title."],
+      10: ["System",         "Save, title screen, or Port Options."],
       11: ["Save",           "Save your current character progress."],
       12: ["Return to Title","Save and return to the Title Screen."],
+      13: ["Port Options",   "Camera Auto-Follow, controls, and display settings."],
     };
     const HUD_SUB_LABELS = {
       3: "Palette", 4: "Items", 5: "Equip", 6: "Mags", 8: "Quest Info",
@@ -2528,7 +2544,7 @@
       if (inGameOptions) {
         const okIc = confirmSouth ? "south" : "east";
         const backIc = confirmSouth ? "east" : "south";
-        const sig = `opt:${optCursorWeb}:${resScale}:${fpsMode}:${gpuActive}:${audioMuted}:${promptStyle}:${confirmSouth}:${skipIntro}`;
+        const sig = `opt:${optCursorWeb}:${resScale}:${fpsMode}:${gpuActive}:${audioMuted}:${promptStyle}:${confirmSouth}:${camAutoFollow}:${camRstickSens}:${skipIntro}`;
         if (sig !== lastFeSig) {
           lastFeSig = sig;
           const optRows = [
@@ -2538,6 +2554,8 @@
             ["Audio Output", audioMuted ? "Muted" : "Sound ON", "Toggle live BGM & SE synthesizer"],
             ["Button Prompts", promptStyle.toUpperCase(), "Xbox / PlayStation / Switch / Positional (N/S/E/W) / KB"],
             ["Menu Confirm", confirmSouth ? "South (Xbox A / PS ×)" : "East (Switch A / PS ○)", "Menus only — combat stays positional"],
+            ["Camera Auto-Follow", camAutoFollow ? "ON (Classic)" : "OFF (Free Camera)", "Decouple camera from character movement"],
+            ["Right-Stick Camera", `${camRstickSens}% Speed`, "Right-stick horizontal camera orbit speed"],
             ["Skip Intro Logos", skipIntro ? "ON" : "OFF", "Boot straight to Title Screen"],
             ["Close Settings", "Resume", "Return to Start Menu"],
           ];
@@ -3091,6 +3109,11 @@
             wasmInst.exports.psz_web_set_analog(alx, aly, arx);
           }
           const vblanks = wasmInst.exports.psz_web_step_frame(klo, kxy, touchX, touchY, touchDown);
+          if (wasmInst.exports.psz_web_consume_options_request && wasmInst.exports.psz_web_consume_options_request()) {
+            inGameOptions = true;
+            optCursorWeb = 0;
+            lastFeSig = "";
+          }
           if (touchLatched) {
             touchLatched = false;
             if (!pointerHeld) touchDown = 0;

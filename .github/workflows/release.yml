@@ -252,11 +252,35 @@ jobs:
           tar -xzf /tmp/wabt-src.tar.gz -C /tmp wabt-1.0.42/wasm2c
 
       - name: Build & sign Android arm64-v8a APK
+        env:
+          ANDROID_KEYSTORE_B64: ${{ secrets.ANDROID_KEYSTORE_B64 }}
+          ANDROID_KEYSTORE_PASS: ${{ secrets.ANDROID_KEYSTORE_PASS }}
+          ANDROID_KEY_ALIAS: ${{ secrets.ANDROID_KEY_ALIAS }}
         run: |
+          if [ -n "$ANDROID_KEYSTORE_B64" ]; then
+            echo "$ANDROID_KEYSTORE_B64" | base64 --decode > /tmp/psz-release.jks
+            export ANDROID_KEYSTORE_PATH="/tmp/psz-release.jks"
+          fi
           python3 tools/port/build_android.py \
             --version "${{ needs.build-w2c.outputs.version }}" \
             --wabt-rt-dir /tmp/wabt-1.0.42/wasm2c \
             --workers "$(nproc)"
+
+      - name: Smoke-test Android APK (launcher icon, 16KB ELF alignment, permissions)
+        run: |
+          APK=$(ls port/dist/psz-decomp-v*-android-arm64.apk | head -n 1)
+          AAPT=$(find "${ANDROID_SDK_ROOT:-/usr/local/lib/android/sdk}/build-tools" -name aapt | sort -V | tail -n 1)
+          BADGING=$("$AAPT" dump badging "$APK")
+          echo "$BADGING" | grep -E "package:|application:|uses-permission:"
+          echo "$BADGING" | grep -q "icon='res/mipmap" || { echo "[FAIL] Missing launcher icon!"; exit 1; }
+          echo "$BADGING" | grep -q "android.permission.INTERNET" || { echo "[FAIL] Missing INTERNET permission!"; exit 1; }
+          unzip -p "$APK" lib/arm64-v8a/libpsz.so > /tmp/libpsz_check.so
+          readelf -lW /tmp/libpsz_check.so | grep "LOAD"
+          if readelf -lW /tmp/libpsz_check.so | grep "LOAD" | grep -qv "0x4000"; then
+            echo "[FAIL] libpsz.so not 16KB aligned!"
+            exit 1
+          fi
+          echo "[PASS] Android APK smoke checks passed!"
 
       - name: Upload Android arm64 APK
         uses: actions/upload-artifact@v4
@@ -279,14 +303,40 @@ jobs:
           name: psz-w2c
           path: port/build/w2c
 
-      - name: Install SDL2 and fetch wabt 1.0.42 wasm2c runtime sources
+      - name: Cache macOS 13.0-compatible SDL2 2.32.8 arm64 build
+        id: cache-sdl2-mac13
+        uses: actions/cache@v4
+        with:
+          path: ~/sdl2-mac13
+          key: sdl2-2.32.8-macos13-arm64-v1
+
+      - name: Install SDL2 (minos 13.0) and fetch wabt 1.0.42 wasm2c runtime sources
         run: |
-          brew install sdl2 pkg-config
+          brew install pkg-config cmake ninja
+          if [ ! -f "$HOME/sdl2-mac13/lib/libSDL2-2.0.0.dylib" ]; then
+            curl -fsSL --retry 5 --retry-delay 2 --retry-all-errors \
+              https://github.com/libsdl-org/SDL/releases/download/release-2.32.8/SDL2-2.32.8.tar.gz -o /tmp/sdl2.tar.gz
+            tar -xzf /tmp/sdl2.tar.gz -C /tmp
+            cmake -S /tmp/SDL2-2.32.8 -B /tmp/sdl2-build -G Ninja \
+              -DCMAKE_BUILD_TYPE=Release \
+              -DCMAKE_OSX_ARCHITECTURES=arm64 \
+              -DCMAKE_OSX_DEPLOYMENT_TARGET=13.0 \
+              -DCMAKE_INSTALL_PREFIX="$HOME/sdl2-mac13" \
+              -DSDL_SHARED=ON -DSDL_STATIC=OFF -DSDL_TEST=OFF
+            cmake --build /tmp/sdl2-build
+            cmake --install /tmp/sdl2-build
+          fi
           curl -fsSL --retry 5 --retry-delay 2 --retry-all-errors https://github.com/WebAssembly/wabt/archive/refs/tags/1.0.42.tar.gz -o /tmp/wabt-src.tar.gz
           tar -xzf /tmp/wabt-src.tar.gz -C /tmp wabt-1.0.42/wasm2c
 
       - name: Build & package macOS arm64 .app release
+        env:
+          MACOSX_DEPLOYMENT_TARGET: "13.0"
+          PKG_CONFIG_PATH: /Users/runner/sdl2-mac13/lib/pkgconfig
+          PSZ_SDL2_PREFIX: /Users/runner/sdl2-mac13
         run: |
+          export PKG_CONFIG_PATH="$HOME/sdl2-mac13/lib/pkgconfig"
+          export PSZ_SDL2_PREFIX="$HOME/sdl2-mac13"
           python3 tools/port/build_mac.py --host-only --wabt-rt-dir /tmp/wabt-1.0.42/wasm2c
           python3 tools/port/package_mac_release.py --version "${{ needs.build-w2c.outputs.version }}"
 
@@ -295,6 +345,12 @@ jobs:
           rm -rf /tmp/psz-mac-smoke /tmp/psz-mac-data
           ditto -x -k port/dist/psz-decomp-v*-macos-arm64.zip /tmp/psz-mac-smoke
           BIN="/tmp/psz-mac-smoke/Phantasy Star Zero.app/Contents/MacOS/psz-mac"
+          for f in "/tmp/psz-mac-smoke/Phantasy Star Zero.app/Contents/MacOS/"*; do
+            MINOS=$(otool -l "$f" | awk '/LC_BUILD_VERSION/{f=1} f && /minos/{print $2; exit}')
+            echo "[check] $(basename "$f"): minos=$MINOS"
+            MAJOR="${MINOS%%.*}"
+            test -n "$MAJOR" && test "$MAJOR" -le 13 || { echo "[FAIL] $f minos=$MINOS > 13.0!"; exit 1; }
+          done
           "$BIN" --help
           SDL_VIDEODRIVER=dummy SDL_AUDIODRIVER=dummy RECOMPLAUNCHER=1 "$BIN" --data /tmp/psz-mac-data --self-test
           cat /tmp/psz-mac-data/logs/psz.log

@@ -1998,6 +1998,18 @@ void psz_web_set_analog(int32_t lx, int32_t ly, int32_t rx) {
     w2c_psz__game_psz_port_set_analog(&g_game_inst, (u32)lx, (u32)ly, (u32)rx);
 }
 
+__attribute__((export_name("psz_web_set_camera_opts")))
+void psz_web_set_camera_opts(int32_t auto_follow, int32_t rstick_sens) {
+    if (!g_booted) return;
+    w2c_psz__game_psz_port_set_camera_opts(&g_game_inst, (u32)auto_follow, (u32)rstick_sens);
+}
+
+__attribute__((export_name("psz_web_consume_options_request")))
+uint32_t psz_web_consume_options_request(void) {
+    if (!g_booted) return 0u;
+    return w2c_psz__game_psz_port_consume_options_request(&g_game_inst);
+}
+
 __attribute__((export_name("psz_web_step_frame")))
 uint32_t psz_web_step_frame(uint32_t keyinput_lo, uint32_t keyxy_hi,
                             uint32_t touch_x, uint32_t touch_y, uint32_t touch_down) {

@@ -175,6 +175,8 @@ struct w2c_env {
     int controller_style; /* PSZ_CTRL_AUTO / PLAYSTATION / XBOX / SWITCH / KEYBOARD / POSITIONAL */
     int confirm_south;    /* 1 = South (PS X / Xbox A) -> DS A in menus, 0 = East (PS O / Switch A) */
     int confirm_south_set;/* 1 if user/settings explicitly chose confirm_south */
+    int cam_auto_follow;  /* 1 = classic auto-follow behind movement, 0 = manual/free camera */
+    int cam_rstick_sens;  /* right-stick camera orbit sensitivity % (50..200, default 100) */
     int skip_intro;       /* 1 = auto-skip GS 14 boot logos straight to Title Screen */
     int skip_intro_done;  /* 1 once GS 14 has exited so skip_intro never fires again */
     int setup_complete;   /* 1 once user has confirmed First-Boot Setup */
@@ -1626,6 +1628,8 @@ static void open_ingame_setup_overlay(struct w2c_env *env) {
     st.hud_prompts = env->hud_prompts;
     st.controller_style = env->controller_style;
     st.confirm_south = env->confirm_south;
+    st.cam_auto_follow = env->cam_auto_follow;
+    st.cam_rstick_sens = env->cam_rstick_sens;
     st.res_scale = env->res_scale;
     st.fps_mode = env->fps_mode;
     st.gpu_backend = env->gpu_backend;
@@ -1653,6 +1657,9 @@ static void open_ingame_setup_overlay(struct w2c_env *env) {
     env->controller_style = st.controller_style;
     env->confirm_south = st.confirm_south;
     env->confirm_south_set = 1;
+    env->cam_auto_follow = st.cam_auto_follow;
+    env->cam_rstick_sens = st.cam_rstick_sens;
+    if (env->game) w2c_psz__game_psz_port_set_camera_opts(env->game, (u32)env->cam_auto_follow, (u32)env->cam_rstick_sens);
     env->res_scale = st.res_scale;
     env->fps_mode = st.fps_mode;
     env->gpu_backend = st.gpu_backend;
@@ -1699,42 +1706,56 @@ static void trigger_desktop_option_row(struct w2c_env *env, int row, int dir, in
         env->confirm_south_set = 1;
         save_settings_ini(env);
         break;
-    case 2: /* Skip Intro */
+    case 2: /* Camera Auto-Follow */
+        env->cam_auto_follow = !env->cam_auto_follow;
+        if (env->game) w2c_psz__game_psz_port_set_camera_opts(env->game, (u32)env->cam_auto_follow, (u32)env->cam_rstick_sens);
+        save_settings_ini(env);
+        break;
+    case 3: { /* Right-Stick Camera Sensitivity */
+        static const int k_sens[6] = { 50, 75, 100, 125, 150, 200 };
+        int idx = 2;
+        for (int si = 0; si < 6; si++) if (k_sens[si] == env->cam_rstick_sens) { idx = si; break; }
+        env->cam_rstick_sens = k_sens[(idx + dir + 6) % 6];
+        if (env->game) w2c_psz__game_psz_port_set_camera_opts(env->game, (u32)env->cam_auto_follow, (u32)env->cam_rstick_sens);
+        save_settings_ini(env);
+        break;
+    }
+    case 4: /* Skip Intro */
         env->skip_intro = !env->skip_intro;
         save_settings_ini(env);
         break;
-    case 3: /* 3D Resolution */
+    case 5: /* 3D Resolution */
         env->res_scale = ((env->res_scale - 1 + dir + GX_MAX_SCALE) % GX_MAX_SCALE) + 1;
         sync_gx_and_textures(env);
         update_window_title(env);
         save_settings_ini(env);
         break;
-    case 4: /* Frame Rate */
+    case 6: /* Frame Rate */
         env->fps_mode = (env->fps_mode == 60) ? 30 : 60;
         update_window_title(env);
         save_settings_ini(env);
         break;
-    case 5: /* Graphics API */
+    case 7: /* Graphics API */
         env->gpu_backend = psz_gpu_cycle_option(env->gpu_backend, dir);
         psz_gpu_init_backend(env->gpu_backend, 0);
         update_window_title(env);
         save_settings_ini(env);
         break;
-    case 6: /* Screen Layout */
+    case 8: /* Screen Layout */
         env->screen_mode = (env->screen_mode + dir + 3) % 3;
         apply_window_layout(env);
         sync_gx_and_textures(env);
         update_window_title(env);
         save_settings_ini(env);
         break;
-    case 7: /* Aspect Ratio */
+    case 9: /* Aspect Ratio */
         env->aspect_mode = (env->aspect_mode + dir + 5) % 5;
         apply_window_layout(env);
         sync_gx_and_textures(env);
         update_window_title(env);
         save_settings_ini(env);
         break;
-    case 8: /* Return to Select File */
+    case 10: /* Return to Select File */
         if (is_accept) env->opt_exit_frames = 6;
         break;
     default:
@@ -1796,8 +1817,8 @@ static void pump_input_and_render(struct w2c_env *env) {
                 SDL_Keycode sym = ev.key.keysym.sym;
                 SDL_Keymod mod = ev.key.keysym.mod;
                 if (env->screen_mode == PSZ_LAYOUT_SINGLE && !env->single_swap && env->last_fe_gs == 10 && !ev.key.repeat) {
-                    if (sym == SDLK_UP) { env->opt_cursor = (env->opt_cursor + 8) % 9; continue; }
-                    if (sym == SDLK_DOWN) { env->opt_cursor = (env->opt_cursor + 1) % 9; continue; }
+                    if (sym == SDLK_UP) { env->opt_cursor = (env->opt_cursor + 10) % 11; continue; }
+                    if (sym == SDLK_DOWN) { env->opt_cursor = (env->opt_cursor + 1) % 11; continue; }
                     if (sym == SDLK_LEFT) { trigger_desktop_option_row(env, env->opt_cursor, -1, 0); continue; }
                     if (sym == SDLK_RIGHT) { trigger_desktop_option_row(env, env->opt_cursor, 1, 0); continue; }
                     if (sym == SDLK_z || sym == SDLK_RETURN || sym == SDLK_SPACE) {
@@ -1884,8 +1905,8 @@ static void pump_input_and_render(struct w2c_env *env) {
                 if (env->screen_mode == PSZ_LAYOUT_SINGLE && !env->single_swap && env->last_fe_gs == 10) {
                     int ok_btn   = env->confirm_south ? SDL_CONTROLLER_BUTTON_A : SDL_CONTROLLER_BUTTON_B;
                     int back_btn = env->confirm_south ? SDL_CONTROLLER_BUTTON_B : SDL_CONTROLLER_BUTTON_A;
-                    if (cb == SDL_CONTROLLER_BUTTON_DPAD_UP) { env->opt_cursor = (env->opt_cursor + 8) % 9; continue; }
-                    if (cb == SDL_CONTROLLER_BUTTON_DPAD_DOWN) { env->opt_cursor = (env->opt_cursor + 1) % 9; continue; }
+                    if (cb == SDL_CONTROLLER_BUTTON_DPAD_UP) { env->opt_cursor = (env->opt_cursor + 10) % 11; continue; }
+                    if (cb == SDL_CONTROLLER_BUTTON_DPAD_DOWN) { env->opt_cursor = (env->opt_cursor + 1) % 11; continue; }
                     if (cb == SDL_CONTROLLER_BUTTON_DPAD_LEFT) { trigger_desktop_option_row(env, env->opt_cursor, -1, 0); continue; }
                     if (cb == SDL_CONTROLLER_BUTTON_DPAD_RIGHT) { trigger_desktop_option_row(env, env->opt_cursor, 1, 0); continue; }
                     if (cb == ok_btn) { trigger_desktop_option_row(env, env->opt_cursor, 1, 1); continue; }
@@ -2002,8 +2023,8 @@ static void pump_input_and_render(struct w2c_env *env) {
                 static uint32_t s_opt_stick_ms = 0;
                 uint32_t now_ms = SDL_GetTicks();
                 if (now_ms - s_opt_stick_ms > 180) {
-                    if (ly < -60) { env->opt_cursor = (env->opt_cursor + 8) % 9; s_opt_stick_ms = now_ms; }
-                    else if (ly > 60) { env->opt_cursor = (env->opt_cursor + 1) % 9; s_opt_stick_ms = now_ms; }
+                    if (ly < -60) { env->opt_cursor = (env->opt_cursor + 10) % 11; s_opt_stick_ms = now_ms; }
+                    else if (ly > 60) { env->opt_cursor = (env->opt_cursor + 1) % 11; s_opt_stick_ms = now_ms; }
                     else if (lx < -60) { trigger_desktop_option_row(env, env->opt_cursor, -1, 0); s_opt_stick_ms = now_ms; }
                     else if (lx > 60) { trigger_desktop_option_row(env, env->opt_cursor, 1, 0); s_opt_stick_ms = now_ms; }
                 }
@@ -2199,7 +2220,8 @@ static void pump_input_and_render(struct w2c_env *env) {
                                              env->confirm_south, env->opt_cursor,
                                              env->screen_mode, env->aspect_mode, env->controller_style,
                                              env->res_scale, env->fps_mode, env->gpu_backend,
-                                             env->skip_intro, psz_gpu_active_tag());
+                                             env->skip_intro, env->cam_auto_follow, env->cam_rstick_sens,
+                                             psz_gpu_active_tag());
                     env->rect_bot = r_main;
                 } else if (cur_gs == 8) {
                     /* Unified seamless City Shop / Quest Counter (GS 8): map touch to active Menu cutout */
@@ -3250,6 +3272,11 @@ static void load_settings_ini(struct w2c_env *env) {
         } else if (strcasecmp(k, "confirm_south") == 0) {
             env->confirm_south = (strcasecmp(v, "true") == 0 || strcmp(v, "1") == 0 || strcasecmp(v, "yes") == 0) ? 1 : 0;
             env->confirm_south_set = 1;
+        } else if (strcasecmp(k, "cam_auto_follow") == 0) {
+            env->cam_auto_follow = (strcasecmp(v, "true") == 0 || strcmp(v, "1") == 0 || strcasecmp(v, "yes") == 0) ? 1 : 0;
+        } else if (strcasecmp(k, "cam_rstick_sens") == 0) {
+            int cs = atoi(v);
+            if (cs >= 50 && cs <= 200) env->cam_rstick_sens = cs;
         } else if (strcasecmp(k, "skip_intro") == 0) {
             env->skip_intro = (strcasecmp(v, "true") == 0 || strcmp(v, "1") == 0 || strcasecmp(v, "yes") == 0) ? 1 : 0;
         } else if (strcasecmp(k, "setup_complete") == 0) {
@@ -3299,6 +3326,8 @@ static void save_settings_ini(const struct w2c_env *env) {
     fprintf(f, "hud_prompts = %s\n", env->hud_prompts ? "true" : "false");
     fprintf(f, "controller_style = %s\n", ctrl_str);
     fprintf(f, "confirm_south = %s\n", env->confirm_south ? "true" : "false");
+    fprintf(f, "cam_auto_follow = %s\n", env->cam_auto_follow ? "true" : "false");
+    fprintf(f, "cam_rstick_sens = %d\n", (env->cam_rstick_sens >= 50 && env->cam_rstick_sens <= 200) ? env->cam_rstick_sens : 100);
     fprintf(f, "skip_intro = %s\n", env->skip_intro ? "true" : "false");
     fprintf(f, "setup_complete = %s\n", env->setup_complete ? "true" : "false");
     fprintf(f, "fullscreen = %s\n", env->fullscreen ? "true" : "false");
@@ -3778,6 +3807,8 @@ int psz_app_main(int argc, char **argv) {
     int cli_skip_intro = -1;
     env.screen_mode = PSZ_LAYOUT_SINGLE; /* Default Single-Screen on Desktop (F2 cycles Dual) */
     env.aspect_mode = PSZ_ASPECT_FIT;    /* Default Fit to Device (4:3, 16:10, 16:9, 21:9, Auto) */
+    env.cam_auto_follow = 1;             /* Classic auto-follow ON by default (toggle OFF in Start -> System -> Port Options) */
+    env.cam_rstick_sens = 100;           /* 100% right-stick camera orbit speed */
     env.active_base_w = GX_WIDE_W;
     env.last_fe_gs = -1;
     env.last_fe_hud_id = -1;
@@ -4078,6 +4109,8 @@ int psz_app_main(int argc, char **argv) {
             st.hud_prompts = env.hud_prompts;
             st.controller_style = env.controller_style;
             st.confirm_south = env.confirm_south;
+            st.cam_auto_follow = env.cam_auto_follow;
+            st.cam_rstick_sens = env.cam_rstick_sens;
             st.res_scale = env.res_scale;
             st.fps_mode = env.fps_mode;
             st.gpu_backend = env.gpu_backend;
@@ -4115,6 +4148,8 @@ int psz_app_main(int argc, char **argv) {
             env.controller_style = st.controller_style;
             env.confirm_south = st.confirm_south;
             env.confirm_south_set = 1;
+            env.cam_auto_follow = st.cam_auto_follow;
+            env.cam_rstick_sens = st.cam_rstick_sens;
             env.res_scale = st.res_scale;
             env.fps_mode = st.fps_mode;
             env.gpu_backend = st.gpu_backend;
@@ -4222,7 +4257,7 @@ int psz_app_main(int argc, char **argv) {
     HOST_LOG("[host] Runtime relocator patched %u internal data/vtable/dispatch pointers.\n", patched);
     env.arm9_arena_ptr = w2c_psz__game_psz_port_arena_ptr(game, 0);
 
-    rl_ach_set_info("psz-decomp", "0.7.1");
+    rl_ach_set_info("psz-decomp", "0.7.2");
     if (rl_ach_init("nds", psz_ach_read_ds_ram, &env)) {
         HOST_LOG("[ach] Connected to RecompLauncher Achievements.\n");
     }
@@ -4233,6 +4268,7 @@ int psz_app_main(int argc, char **argv) {
         wasm_rt_memory_t *em = w2c_psz__game_memory(game);
         psz_ds_update_entropy(em->data, (uint64_t)time(NULL), (uint64_t)SDL_GetPerformanceCounter(), 0u, 1);
     }
+    w2c_psz__game_psz_port_set_camera_opts(game, (u32)env.cam_auto_follow, (u32)env.cam_rstick_sens);
     u32 ok = w2c_psz__game_psz_boot_init(game);
     HOST_LOG("[host] psz_boot_init returned %u\n", ok);
 
@@ -4241,6 +4277,9 @@ int psz_app_main(int argc, char **argv) {
         u32 cont = w2c_psz__game_psz_boot_frame(game);
         if (!env.vblank_pumped_this_frame) {
             pump_input_and_render(&env);
+        }
+        if (env.verify_mode == 0 && w2c_psz__game_psz_port_consume_options_request(game) != 0u) {
+            open_ingame_setup_overlay(&env);
         }
         rl_ach_frame();
         if (env.verify_mode != 0) {

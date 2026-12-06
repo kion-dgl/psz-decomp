@@ -472,6 +472,7 @@ static const char *psz_sm_item_name(int id) {
         case 10: return "SYSTEM";
         case 11: return "SAVE";
         case 12: return "TITLE";
+        case 13: return "PORT OPTIONS";
         default: return "MENU";
     }
 }
@@ -744,23 +745,26 @@ static void psz_draw_desktop_options(SDL_Renderer *ren, SDL_Rect vp, SDL_Texture
                                      int plat, int confirm_south, int cursor,
                                      int screen_mode, int aspect_mode, int ctrl_style,
                                      int res_scale, int fps_mode, int gpu_backend,
-                                     int skip_intro, const char *gpu_tag) {
+                                     int skip_intro, int cam_auto_follow, int cam_rstick_sens,
+                                     const char *gpu_tag) {
     SDL_SetRenderDrawBlendMode(ren, SDL_BLENDMODE_BLEND);
     int tsc = (vp.h >= 620) ? 2 : 1;
     int margin = (vp.w >= 900) ? 26 : 14;
-    int card_w = (vp.w * 54) / 100;
+    int card_w = (vp.w * 56) / 100;
     if (card_w < 390) card_w = 390;
-    if (card_w > 600) card_w = 600;
+    if (card_w > 620) card_w = 620;
     int card_x = vp.x + margin;
     int card_y = vp.y + margin;
     int card_h = vp.h - margin * 2 - 44;
-    if (card_h < 320) card_h = 320;
+    if (card_h < 340) card_h = 340;
     int rib_h = 24 + tsc * 6;
-    fe_draw_psz_window(ren, card_x, card_y, card_w, card_h, tsc, "OPTIONS - CONTROLS & DISPLAY");
+    fe_draw_psz_window(ren, card_x, card_y, card_w, card_h, tsc, "OPTIONS - CONTROLS, CAMERA & DISPLAY");
 
-    const char *labels[9] = {
+    const char *labels[11] = {
         "BUTTON PROMPTS",
         "MENU CONFIRM BUTTON",
+        "CAMERA AUTO-FOLLOW",
+        "RIGHT-STICK CAMERA",
         "SKIP INTRO LOGOS",
         "3D RESOLUTION",
         "FRAME RATE",
@@ -769,29 +773,31 @@ static void psz_draw_desktop_options(SDL_Renderer *ren, SDL_Rect vp, SDL_Texture
         "ASPECT RATIO",
         "RETURN TO SELECT FILE"
     };
-    char vals[9][64];
+    char vals[11][64];
     snprintf(vals[0], 64, "< %s >", psz_ctrl_label(ctrl_style));
     snprintf(vals[1], 64, "< %s >", confirm_south ? "SOUTH (XBOX A / PS X)" : "EAST (SWITCH A / PS O)");
-    snprintf(vals[2], 64, "< %s >", skip_intro ? "ON" : "OFF");
-    snprintf(vals[3], 64, "< %dX HD >", res_scale);
-    snprintf(vals[4], 64, "< %d FPS >", fps_mode == 60 ? 60 : 30);
-    snprintf(vals[5], 64, "< %s [%s] >", psz_gpu_label(gpu_backend), gpu_tag ? gpu_tag : "AUTO");
-    snprintf(vals[6], 64, "< %s >", psz_layout_label(screen_mode));
-    snprintf(vals[7], 64, "< %s >", psz_aspect_label(aspect_mode));
-    snprintf(vals[8], 64, "SAVE & BACK");
+    snprintf(vals[2], 64, "< %s >", cam_auto_follow ? "ON (CLASSIC)" : "OFF (FREE CAMERA)");
+    snprintf(vals[3], 64, "< %d%% SPEED >", cam_rstick_sens > 0 ? cam_rstick_sens : 100);
+    snprintf(vals[4], 64, "< %s >", skip_intro ? "ON" : "OFF");
+    snprintf(vals[5], 64, "< %dX HD >", res_scale);
+    snprintf(vals[6], 64, "< %d FPS >", fps_mode == 60 ? 60 : 30);
+    snprintf(vals[7], 64, "< %s [%s] >", psz_gpu_label(gpu_backend), gpu_tag ? gpu_tag : "AUTO");
+    snprintf(vals[8], 64, "< %s >", psz_layout_label(screen_mode));
+    snprintf(vals[9], 64, "< %s >", psz_aspect_label(aspect_mode));
+    snprintf(vals[10], 64, "SAVE & BACK");
 
     int inner_x = card_x + 12;
     int inner_w = card_w - 24;
     int cur_y = card_y + 12 + rib_h;
     int avail_h = card_h - rib_h - 24;
-    int row_h = (avail_h - 8 * 4) / 9;
-    if (row_h < 24) row_h = 24;
-    if (row_h > 44) row_h = 44;
+    int row_h = (avail_h - 10 * 3) / 11;
+    if (row_h < 22) row_h = 22;
+    if (row_h > 40) row_h = 40;
 
-    for (int i = 0; i < 9; i++) {
+    for (int i = 0; i < 11; i++) {
         fe_draw_pill(ren, inner_x, cur_y, inner_w, row_h, cursor == i,
                      (row_h >= 34 && tsc == 2) ? 2 : 1, labels[i], vals[i], NULL);
-        cur_y += row_h + 4;
+        cur_y += row_h + 3;
     }
 
     int ok_ic   = confirm_south ? PSZ_PROMPT_SOUTH : PSZ_PROMPT_EAST;

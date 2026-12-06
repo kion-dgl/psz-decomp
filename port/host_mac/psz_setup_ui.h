@@ -138,6 +138,8 @@ typedef struct {
     int hud_prompts;       /* 1 = show Single-Screen native CC0 button prompt HUD, 0 = hide */
     int controller_style;  /* PSZ_CTRL_AUTO / PLAYSTATION / XBOX / SWITCH / KEYBOARD / POSITIONAL */
     int confirm_south;     /* 1 = South (PS X / Xbox A), 0 = East (PS O / Switch A) — menus only */
+    int cam_auto_follow;   /* 1 = classic auto-follow behind movement, 0 = manual/free camera */
+    int cam_rstick_sens;   /* right-stick camera orbit sensitivity % (50..200, default 100) */
     int res_scale;         /* 1..GX_MAX_SCALE */
     int fps_mode;          /* 60 or 30 */
     int gpu_backend;       /* PSZ_GPU_AUTO / D3D11 / D3D12 / VULKAN / OPENGL / METAL / SOFTWARE */
@@ -300,6 +302,8 @@ static int psz_run_setup_screen(SDL_Window *win, SDL_Renderer *ren, SDL_GameCont
         ROW_CTRL_STYLE,
         ROW_CONFIRM_BTN,
         ROW_CTRL_TEST,
+        ROW_CAM_AUTO_FOLLOW,
+        ROW_CAM_RSTICK_SENS,
         ROW_RES_SCALE,
         ROW_FPS,
         ROW_GRAPHICS_API,
@@ -499,6 +503,16 @@ static int psz_run_setup_screen(SDL_Window *win, SDL_Renderer *ren, SDL_GameCont
             case ROW_CONFIRM_BTN:
                 st->confirm_south = !st->confirm_south;
                 break;
+            case ROW_CAM_AUTO_FOLLOW:
+                st->cam_auto_follow = !st->cam_auto_follow;
+                break;
+            case ROW_CAM_RSTICK_SENS: {
+                static const int k_sens[6] = { 50, 75, 100, 125, 150, 200 };
+                int idx = 2;
+                for (int si = 0; si < 6; si++) if (k_sens[si] == st->cam_rstick_sens) { idx = si; break; }
+                st->cam_rstick_sens = k_sens[(idx + dir + 6) % 6];
+                break;
+            }
             case ROW_RES_SCALE:
                 st->res_scale = ((st->res_scale - 1 + dir + max_scale) % max_scale) + 1;
                 break;
@@ -641,6 +655,14 @@ static int psz_run_setup_screen(SDL_Window *win, SDL_Renderer *ren, SDL_GameCont
             case ROW_CTRL_TEST:
                 lbl = "CONTROLLER CHECK";
                 snprintf(val_buf, sizeof(val_buf), "[ TEST ACTION PALETTE & MENU BUTTONS ]");
+                break;
+            case ROW_CAM_AUTO_FOLLOW:
+                lbl = "CAMERA AUTO-FOLLOW";
+                snprintf(val_buf, sizeof(val_buf), "< %s >", st->cam_auto_follow ? "ON (CLASSIC)" : "OFF (FREE CAMERA)");
+                break;
+            case ROW_CAM_RSTICK_SENS:
+                lbl = "RIGHT-STICK CAMERA";
+                snprintf(val_buf, sizeof(val_buf), "< %d%% SPEED >", st->cam_rstick_sens > 0 ? st->cam_rstick_sens : 100);
                 break;
             case ROW_RES_SCALE:
                 lbl = "3D RESOLUTION";

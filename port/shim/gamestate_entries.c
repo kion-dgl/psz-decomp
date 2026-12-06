@@ -1816,6 +1816,9 @@ static s32 g_analog_lx = 0;   /* -127..+127 (left..right) */
 static s32 g_analog_ly = 0;   /* -127..+127 (up..down) */
 static s32 g_analog_rx = 0;   /* -127..+127 (left..right) */
 static int g_cam_manual_cooldown = 0;
+static int g_cam_auto_follow = 1;  /* 1 = classic auto-follow behind movement, 0 = manual/free camera */
+static int g_cam_rstick_sens = 100;/* right-stick orbit sensitivity % (50..200, default 100) */
+static int g_port_options_request = 0;
 
 __attribute__((export_name("psz_port_set_analog")))
 void psz_port_set_analog(s32 lx, s32 ly, s32 rx) {
@@ -1825,6 +1828,25 @@ void psz_port_set_analog(s32 lx, s32 ly, s32 rx) {
     g_analog_lx = lx;
     g_analog_ly = ly;
     g_analog_rx = rx;
+}
+
+__attribute__((export_name("psz_port_set_camera_opts")))
+void psz_port_set_camera_opts(s32 auto_follow, s32 rstick_sens) {
+    g_cam_auto_follow = auto_follow ? 1 : 0;
+    if (rstick_sens < 50) rstick_sens = 50;
+    else if (rstick_sens > 200) rstick_sens = 200;
+    g_cam_rstick_sens = (int)rstick_sens;
+}
+
+void psz_port_request_options(void) {
+    g_port_options_request = 1;
+}
+
+__attribute__((export_name("psz_port_consume_options_request")))
+s32 psz_port_consume_options_request(void) {
+    s32 r = (s32)g_port_options_request;
+    g_port_options_request = 0;
+    return r;
 }
 
 static int analog_isqrt(int n) {
@@ -1939,8 +1961,8 @@ void FUN_0207137c(u8 *self) {
     if (!((*flags_p) & 2u) && (rx >= 18 || rx <= -18)) {
         int mag = (rx > 0) ? (rx - 18) : (-rx - 18);
         int max_step = (psz_host_fps_mode() == 60u) ? 512 : 1024;
-        int step = (mag * max_step) / 109;
-        if (step < 64) step = 64;
+        int step = (mag * max_step * g_cam_rstick_sens) / (109 * 100);
+        if (step < 32) step = 32;
         *state_p = 0;
         *timer_p = 0u;
         if (rx > 0) *yaw_p = (u16)(*yaw_p - (u16)step);
@@ -1979,7 +2001,7 @@ void FUN_0207137c(u8 *self) {
     case 0:
         if (!((*flags_p) & 2u)) {
             if (!FUN_020bbfa8(256) && !FUN_020bbfa8(512)) {
-                if (((*flags_p) & 1u) && !manual_cam && g_cam_manual_cooldown == 0) {
+                if (g_cam_auto_follow && ((*flags_p) & 1u) && !manual_cam && g_cam_manual_cooldown == 0) {
                     int target = (int)(*refYaw_p) + 32768;
                     int delta = target - (int)(*yaw_p);
                     if (delta > 32768) delta = -(65536 - delta);
