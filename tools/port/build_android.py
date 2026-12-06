@@ -10,6 +10,7 @@ import argparse
 import concurrent.futures
 import os
 import pathlib
+import re
 import shutil
 import subprocess
 import sys
@@ -146,6 +147,7 @@ def main():
     objs = [str(co) for _, _, co, _ in res]
     run([
         ndk_cc, "-shared", "-O2",
+        "-Wl,-z,max-page-size=16384",
         *objs,
         "-landroid", "-ljnigraphics", "-lEGL", "-lGLESv3", "-llog", "-ldl", "-lm",
         "-o", str(lib_so),
@@ -164,10 +166,18 @@ def main():
             shutil.rmtree(d)
         d.mkdir(parents=True, exist_ok=True)
 
-    # Stamp versionName into a temporary copy of AndroidManifest.xml
+    # Compute monotonic versionCode (major*10000 + minor*100 + patch, e.g. 0.7.2 -> 702 > 502)
+    m_ver = re.match(r"^(\d+)\.(\d+)\.(\d+)", version)
+    if m_ver:
+        ver_code = int(m_ver.group(1)) * 10000 + int(m_ver.group(2)) * 100 + int(m_ver.group(3))
+    else:
+        ver_code = 702
+
+    # Stamp versionCode + versionName into a temporary copy of AndroidManifest.xml
     manifest_tmp = AND_BUILD / "AndroidManifest.xml"
     mtxt = (HOST_AND / "AndroidManifest.xml").read_text(encoding="utf-8")
-    mtxt = mtxt.replace('android:versionName="0.1.0"', f'android:versionName="{version}"')
+    mtxt = re.sub(r'android:versionCode="[^"]+"', f'android:versionCode="{ver_code}"', mtxt)
+    mtxt = re.sub(r'android:versionName="[^"]+"', f'android:versionName="{version}"', mtxt)
     manifest_tmp.write_text(mtxt, encoding="utf-8")
 
     aapt2 = str(build_tools / "aapt2")
@@ -213,9 +223,9 @@ def main():
     run([zipalign, "-f", "-p", "4", str(unaligned_apk), str(aligned_apk)])
 
     # 5. Sign APK (use user-supplied keystore env vars if configured, else generate dev release keystore)
-    ks_path = os.environ.get("ANDROID_KEYSTORE_PATH")
-    ks_pass = os.environ.get("ANDROID_KEYSTORE_PASS", "pszdecomp")
-    ks_alias = os.environ.get("ANDROID_KEY_ALIAS", "psz")
+    ks_path = os.environ.get("ANDROID_KEYSTORE_PATH") or ""
+    ks_pass = os.environ.get("ANDROID_KEYSTORE_PASS") or "pszdecomp"
+    ks_alias = os.environ.get("ANDROID_KEY_ALIAS") or "psz"
     if not ks_path or not pathlib.Path(ks_path).is_file():
         ks_path = str(AND_BUILD / "psz-release.jks")
         if not pathlib.Path(ks_path).is_file():

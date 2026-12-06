@@ -127,6 +127,8 @@ static uint32_t  g_fps_win_frames  = 0;
 static uint32_t  g_fps_tenths      = 0;
 static int       g_show_fps        = 1;
 static int       g_swap_xo         = 0; /* 0: X=Accept O=Cancel in menus, 1: O=Accept X=Cancel in menus */
+static int       g_cam_auto_follow = 1; /* 1: classic auto-follow behind movement, 0: free manual camera */
+static int       g_cam_rstick_sens = 100; /* 50..200% right-stick orbit speed */
 static int       g_skip_intro      = 0; /* 1: auto-skip GS 14 boot logos straight to Title Screen */
 static int       g_skip_intro_done = 0;
 static int       g_vita_in_game_opt = 0; /* 1: Port Settings overlay opened via TRIANGLE from Start Menu */
@@ -156,14 +158,20 @@ static void vita_cfg_load(void) {
     if ((p = strstr(buf, "skip_intro=")) != NULL && sscanf(p + 11, "%d", &v) == 1) {
         g_skip_intro = v ? 1 : 0;
     }
+    if ((p = strstr(buf, "cam_auto_follow=")) != NULL && sscanf(p + 16, "%d", &v) == 1) {
+        g_cam_auto_follow = v ? 1 : 0;
+    }
+    if ((p = strstr(buf, "cam_rstick_sens=")) != NULL && sscanf(p + 16, "%d", &v) == 1) {
+        if (v >= 50 && v <= 200) g_cam_rstick_sens = v;
+    }
 }
 
 static void vita_cfg_save(void) {
     SceUID fd = sceIoOpen(PSZ_CFG_PATH, SCE_O_WRONLY | SCE_O_CREAT | SCE_O_TRUNC, 0777);
     if (fd < 0) return;
-    char buf[160];
-    int n = snprintf(buf, sizeof(buf), "swap_xo=%d\nshow_fps=%d\nskip_intro=%d\n",
-                     g_swap_xo, g_show_fps, g_skip_intro);
+    char buf[224];
+    int n = snprintf(buf, sizeof(buf), "swap_xo=%d\nshow_fps=%d\nskip_intro=%d\ncam_auto_follow=%d\ncam_rstick_sens=%d\n",
+                     g_swap_xo, g_show_fps, g_skip_intro, g_cam_auto_follow, g_cam_rstick_sens);
     if (n > 0) sceIoWrite(fd, buf, (SceSize)n);
     sceIoClose(fd);
 }
@@ -1308,6 +1316,7 @@ static const char *sm_item_name(int id) {
         case 10: return "SYSTEM";
         case 11: return "SAVE";
         case 12: return "TITLE";
+        case 13: return "PORT OPTIONS";
         default: return "MENU";
     }
 }
@@ -1475,15 +1484,20 @@ static void render_vita_overlays(uint32_t *fb, const PszFrontendUiState *fe, uin
     }
 
     if (fe->gs == 10 || g_vita_in_game_opt) {
-        draw_psz_win(fb, 24, 28, 480, 322, g_vita_in_game_opt ? "PORT SETTINGS - PS VITA" : "OPTIONS");
-        const char *xo_val   = g_swap_xo    ? "< O / X >" : "< X / O >";
-        const char *skip_val = g_skip_intro ? "< ON >"    : "< OFF >";
-        const char *fps_val  = g_show_fps   ? "< SHOW >"  : "< HIDE >";
-        const char *back_lbl = g_swap_xo    ? "X: BACK"   : "O: BACK";
-        draw_psz_pill(fb, 34, 78,  460, 50, g_vita_opt_cur == 0, "MENU ACCEPT / CANCEL",  xo_val,   "MENUS ONLY - COMBAT STAYS SQ/X/O");
-        draw_psz_pill(fb, 34, 136, 460, 46, g_vita_opt_cur == 1, "SKIP INTRO LOGOS",      skip_val, "");
-        draw_psz_pill(fb, 34, 190, 460, 46, g_vita_opt_cur == 2, "FPS COUNTER",           fps_val,  "");
-        draw_psz_pill(fb, 34, 244, 460, 46, g_vita_opt_cur == 3,
+        draw_psz_win(fb, 24, 20, 500, 412, g_vita_in_game_opt ? "PORT SETTINGS - PS VITA" : "OPTIONS");
+        const char *xo_val   = g_swap_xo         ? "< O / X >"          : "< X / O >";
+        const char *cam_val  = g_cam_auto_follow ? "< ON (CLASSIC) >"   : "< OFF (FREE) >";
+        char sens_val[32];
+        snprintf(sens_val, sizeof(sens_val), "< %d%% >", g_cam_rstick_sens);
+        const char *skip_val = g_skip_intro      ? "< ON >"             : "< OFF >";
+        const char *fps_val  = g_show_fps        ? "< SHOW >"           : "< HIDE >";
+        const char *back_lbl = g_swap_xo         ? "X: BACK"            : "O: BACK";
+        draw_psz_pill(fb, 34, 68,  480, 48, g_vita_opt_cur == 0, "MENU ACCEPT / CANCEL",  xo_val,   "MENUS ONLY - COMBAT STAYS SQ/X/O");
+        draw_psz_pill(fb, 34, 122, 480, 44, g_vita_opt_cur == 1, "CAMERA AUTO-FOLLOW",    cam_val,  "");
+        draw_psz_pill(fb, 34, 172, 480, 44, g_vita_opt_cur == 2, "RIGHT-STICK CAMERA",    sens_val, "");
+        draw_psz_pill(fb, 34, 222, 480, 44, g_vita_opt_cur == 3, "SKIP INTRO LOGOS",      skip_val, "");
+        draw_psz_pill(fb, 34, 272, 480, 44, g_vita_opt_cur == 4, "FPS COUNTER",           fps_val,  "");
+        draw_psz_pill(fb, 34, 322, 480, 44, g_vita_opt_cur == 5,
                       g_vita_in_game_opt ? "CLOSE SETTINGS" : "RETURN TO SELECT FILE", back_lbl, "");
         draw_hint_bar(fb, g_swap_xo
             ? "UP/DOWN: MOVE   LEFT/RIGHT/O: CHANGE   X: BACK"
@@ -1845,8 +1859,9 @@ static void poll_vita_input(struct w2c_env *env) {
 
         uint32_t btn_accept = g_swap_xo ? SCE_CTRL_CIRCLE : SCE_CTRL_CROSS;
         uint32_t btn_cancel = g_swap_xo ? SCE_CTRL_CROSS  : SCE_CTRL_CIRCLE;
-        if ((newly & SCE_CTRL_UP)   || (snew & 1)) g_vita_opt_cur = (g_vita_opt_cur + 3) % 4;
-        if ((newly & SCE_CTRL_DOWN) || (snew & 2)) g_vita_opt_cur = (g_vita_opt_cur + 1) % 4;
+        if ((newly & SCE_CTRL_UP)   || (snew & 1)) g_vita_opt_cur = (g_vita_opt_cur + 5) % 6;
+        if ((newly & SCE_CTRL_DOWN) || (snew & 2)) g_vita_opt_cur = (g_vita_opt_cur + 1) % 6;
+        int dir = ((newly & SCE_CTRL_LEFT) || (snew & 4)) ? -1 : 1;
         int do_toggle = ((newly & (SCE_CTRL_LEFT | SCE_CTRL_RIGHT | btn_accept)) != 0u) || ((snew & (4 | 8)) != 0);
         if (do_toggle) {
             if (g_vita_opt_cur == 0) {
@@ -1856,16 +1871,31 @@ static void poll_vita_input(struct w2c_env *env) {
                          g_swap_xo ? "O" : "X", g_swap_xo ? "X" : "O");
                 g_toast_frames = 75;
             } else if (g_vita_opt_cur == 1) {
+                g_cam_auto_follow = !g_cam_auto_follow;
+                w2c_psz__game_psz_port_set_camera_opts(&g_game_inst, (u32)g_cam_auto_follow, (u32)g_cam_rstick_sens);
+                vita_cfg_save();
+                snprintf(g_toast_msg, sizeof(g_toast_msg), "CAMERA AUTO-FOLLOW: %s", g_cam_auto_follow ? "ON" : "OFF (FREE)");
+                g_toast_frames = 60;
+            } else if (g_vita_opt_cur == 2) {
+                static const int k_sens[6] = { 50, 75, 100, 125, 150, 200 };
+                int idx = 2;
+                for (int si = 0; si < 6; si++) if (k_sens[si] == g_cam_rstick_sens) { idx = si; break; }
+                g_cam_rstick_sens = k_sens[(idx + dir + 6) % 6];
+                w2c_psz__game_psz_port_set_camera_opts(&g_game_inst, (u32)g_cam_auto_follow, (u32)g_cam_rstick_sens);
+                vita_cfg_save();
+                snprintf(g_toast_msg, sizeof(g_toast_msg), "RIGHT-STICK CAMERA: %d%%", g_cam_rstick_sens);
+                g_toast_frames = 60;
+            } else if (g_vita_opt_cur == 3) {
                 g_skip_intro = !g_skip_intro;
                 vita_cfg_save();
                 snprintf(g_toast_msg, sizeof(g_toast_msg), "SKIP INTRO LOGOS: %s", g_skip_intro ? "ON" : "OFF");
                 g_toast_frames = 60;
-            } else if (g_vita_opt_cur == 2) {
+            } else if (g_vita_opt_cur == 4) {
                 g_show_fps = !g_show_fps;
                 vita_cfg_save();
                 snprintf(g_toast_msg, sizeof(g_toast_msg), "FPS COUNTER: %s", g_show_fps ? "SHOW" : "HIDE");
                 g_toast_frames = 60;
-            } else if (g_vita_opt_cur == 3 && (newly & btn_accept)) {
+            } else if (g_vita_opt_cur == 5 && (newly & btn_accept)) {
                 if (g_vita_in_game_opt) g_vita_in_game_opt = 0;
                 else s_opt_exit_frames = 5;
             }
@@ -2834,6 +2864,7 @@ static int boot_psz_from_rom(SceUID rom_fd, uint32_t rom_size) {
         psz_ds_update_entropy(m->data, (uint64_t)time(NULL), sceKernelGetProcessTimeWide(), 0u, 1);
     }
     psz_vita_log("[vita] Relocations applied; booting Phantasy Star Zero...\n");
+    w2c_psz__game_psz_port_set_camera_opts(&g_game_inst, (u32)g_cam_auto_follow, (u32)g_cam_rstick_sens);
     u32 ok = w2c_psz__game_psz_boot_init(&g_game_inst);
     return (ok == 1u) ? 1 : -10;
 }
@@ -2886,7 +2917,7 @@ int main(int argc, char *argv[]) {
     show_status_screen("PHANTASY STAR ZERO - LOADING",
                        "DECOMPRESSING ARM9 + 32 OVERLAYS...",
                        rom_path,
-                       "SINGLE-SCREEN PS VITA EDITION V0.6.0",
+                       "SINGLE-SCREEN PS VITA EDITION V0.7.2",
                        "PLEASE WAIT...");
 
     g_aud_mtx = sceKernelCreateMutex("psz_aud_mtx", 0, 0, NULL);
@@ -2917,6 +2948,10 @@ int main(int argc, char *argv[]) {
         if (!g_env.vblank_pumped_this_frame) {
             poll_vita_input(&g_env);
             present_vita_frame(&g_env);
+        }
+        if (!g_autotest_active && w2c_psz__game_psz_port_consume_options_request(&g_game_inst) != 0u) {
+            g_vita_in_game_opt = 1;
+            g_vita_opt_cur = 0;
         }
         uint32_t tot = (uint32_t)(sceKernelGetProcessTimeWide() - tf0);
         uint32_t non_game = g_gx_us_frame + g_pres_us_frame;

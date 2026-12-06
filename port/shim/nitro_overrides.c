@@ -613,6 +613,35 @@ void FUN_020203fc(int a, int b, int c) { FUN_0205ebb8(a, b, c); }
 void FUN_02020460(int a, int b, int c) { FUN_0205ed14(a, b, c); }
 void FUN_0202046c(int a, int b, int c) { FUN_0205edc4(a, b, c); }
 
+/* ---- ABI return-type override: FUN_020b5e54 (Total DFP stat calculation) ----
+ * src/arm9/FUN_020b5e54.c was matched as void (ARM tailcall leaves FUN_020b5eec's
+ * int result in r0), whereas wasm32 void discards it so signature_mismatch returned 0,
+ * making Armor/Shield/Mag/Status current DFP display as 0 (issue #54). */
+extern void FUN_020b6200(void *, void *);
+extern s32  FUN_0204db98(void *, s32);
+extern void FUN_02039534(void *, void *);
+extern s32  FUN_020b5eec(void *, void *, void *, void *, void *);
+
+s32 FUN_020b5e54(void *s, void *p, s32 idx) {
+    typedef s32 (*vget_fn)(void *, void *);
+    void **vt = *(void ***)s;
+    s32 arr[20];
+    s32 a[4], b[4], c[4];
+    ((vget_fn)vt[2])(s, a);
+    ((vget_fn)vt[4])(s, b);
+    ((vget_fn)vt[3])(s, c);
+    FUN_020b6200(s, arr);
+    if (FUN_0204db98(p, 2) || idx != -1) {
+        if (idx < 0 || idx >= 4) idx = 4;
+        FUN_02039534(&arr[idx * 4], p);
+        return FUN_020b5eec(s, a, c, b, arr);
+    } else if (FUN_0204db98(p, 0)) {
+        return FUN_020b5eec(s, p, c, b, arr);
+    } else {
+        return FUN_020b5eec(s, a, c, p, arr);
+    }
+}
+
 /* ---- Non-extern duplicate data fixes (FUN_020bac04, FUN_020bac54, FUN_020bd0dc) ----
  * Handled via --allow-multiple-definition, with psz_data_arenas_wasm.o placed FIRST!
  */

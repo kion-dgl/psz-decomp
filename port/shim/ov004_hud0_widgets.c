@@ -652,6 +652,40 @@ void FUN_overlay_4__0211fb08(u8 *self) {
     FUN_02014714();
 }
 
+/* 0x0211ffbc: Map Action Palette slot icon ID (27..41) -> packed 4-byte ItemKey.
+ * Overrides src/ov004/FUN_overlay_4__0211ffbc.c which returns a 4-byte struct by value:
+ * ARM EABI returns 4-byte structs in r0 (matching caller FUN_overlay_4__02120084's u32),
+ * whereas wasm32 ABI converts struct returns to hidden sret+void, causing signature_mismatch
+ * to return 0 so Action Palette item counts always displayed 0 (issue #54). */
+u32 FUN_overlay_4__0211ffbc(void *unused, s32 id) {
+    u8 key[4];
+    (void)unused;
+    key[0] = 3;
+    key[1] = 0;
+    key[2] = 0xff;
+    key[3] = 0;
+    switch (id) {
+    case 27: key[2] = 0;  break;
+    case 28: key[2] = 1;  break;
+    case 29: key[2] = 2;  break;
+    case 30: key[2] = 8;  break;
+    case 31: key[2] = 3;  break;
+    case 32: key[2] = 4;  break;
+    case 33: key[2] = 5;  break;
+    case 34: key[2] = 6;  break;
+    case 35: key[2] = 7;  break;
+    case 36: key[2] = 11; break;
+    case 37: key[2] = 9;  break;
+    case 38: key[1] = 2; key[2] = 0; break;
+    case 39: key[1] = 2; key[2] = 1; break;
+    case 40: key[1] = 2; key[2] = 2; break;
+    case 41: key[1] = 2; key[2] = 3; break;
+    default:
+        return 0xffffffffu;
+    }
+    return (u32)key[0] | ((u32)key[1] << 8) | ((u32)key[2] << 16) | ((u32)key[3] << 24);
+}
+
 /* 0x0211fc94: Switch Action Palette icon ID to charged variant */
 void FUN_overlay_4__0211fc94(u8 *self, s32 *p_id) {
     switch (*p_id) {

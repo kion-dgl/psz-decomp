@@ -354,6 +354,8 @@ void FUN_overlay_4__02121628(int id) {
     }
 }
 
+extern void  psz_port_request_options(void);
+
 void FUN_overlay_4__02121794(int id) {
     u8 *sm = (u8 *)OV4_PV(0x02192d4cu);
     if (!sm) return;
@@ -367,6 +369,9 @@ void FUN_overlay_4__02121794(int id) {
     } else if (id == 12) {
         FUN_020c193c(0, 0, 0, 0, -1);
         FUN_overlay_4__02121a8c(sm, 13);
+    } else if (id == 13) {
+        FUN_020c193c(0, 0, 0, 0, -1);
+        psz_port_request_options();
     }
 }
 
@@ -433,14 +438,19 @@ void FUN_overlay_4__0212198c(u8 *self) {
 void FUN_overlay_4__02121a18(u8 *self) {
     const u8 *tbl = OV4_PTR(0x0212d688u);
     int i;
-    *(s32 *)(self + 0x158) = 2;
+    *(s32 *)(self + 0x158) = 3;
     for (i = 0; i < 9; i++) {
         u8 *dst = self + 0xa4 + i * 20;
-        if (i < *(s32 *)(self + 0x158)) {
+        if (i < 2) {
             FUN_overlay_4__02121974(dst, tbl + i * 20);
             if (*(u32 *)dst == 11u && !FUN_overlay_4__02121abc(self)) {
                 *(u16 *)(dst + 12) = 0x2bu;
             }
+        } else if (i == 2) {
+            /* Port Options (Camera, Controls & Display) entry under Start -> System */
+            FUN_overlay_4__02121974(dst, tbl + 20);
+            *(u32 *)dst = 13u;
+            *(u16 *)(dst + 12) = 0x27u; /* System gear/label glyph for dual-screen DS view */
         } else {
             FUN_overlay_4__0212058c(dst);
         }

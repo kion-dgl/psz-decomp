@@ -35,6 +35,10 @@ README_TEXT = """Phantasy Star Zero — Native Apple Silicon (macOS arm64) Port
 Quick Start (Bring Your Own Legal ROM)
 --------------------------------------
 1. Double-click "Phantasy Star Zero.app" (or install via RecompLauncher).
+   Note (Gatekeeper / ad-hoc signature): macOS may warn that the app is from an
+   unidentified developer on first launch. Either Control-click (Right-click)
+   the app and choose "Open", or run in Terminal:
+     xattr -cr "Phantasy Star Zero.app"
 2. On first launch, select your legally obtained retail dump of:
      Phantasy Star 0 (USA).nds   (Nintendo DS game code: C24E)
    The app verifies the ROM and saves a copy in your app data folder so every
@@ -140,13 +144,19 @@ def main():
         print(f"[ERROR] {BUILD_BIN} not found; run python3 tools/port/build_mac.py first.", file=sys.stderr)
         sys.exit(1)
 
+    sdl2_prefix_env = os.environ.get("PSZ_SDL2_PREFIX")
     brew = find_brew_prefix()
-    sdl2_src = brew / "opt" / "sdl2-compat" / "lib" / "libSDL2-2.0.0.dylib"
-    sdl3_src = brew / "opt" / "sdl3" / "lib" / "libSDL3.0.dylib"
-    if not sdl2_src.is_file():
-        sdl2_src = brew / "lib" / "libSDL2-2.0.0.dylib"
-    if not sdl3_src.is_file():
-        sdl3_src = brew / "lib" / "libSDL3.dylib"
+    sdl3_src = Path()
+    if sdl2_prefix_env:
+        sdl2_src = Path(sdl2_prefix_env) / "lib" / "libSDL2-2.0.0.dylib"
+    else:
+        sdl2_src = brew / "opt" / "sdl2-compat" / "lib" / "libSDL2-2.0.0.dylib"
+        if sdl2_src.is_file():
+            sdl3_src = brew / "opt" / "sdl3" / "lib" / "libSDL3.0.dylib"
+            if not sdl3_src.is_file():
+                sdl3_src = brew / "lib" / "libSDL3.dylib"
+        else:
+            sdl2_src = brew / "lib" / "libSDL2-2.0.0.dylib"
 
     if STAGE_DIR.exists():
         shutil.rmtree(STAGE_DIR)

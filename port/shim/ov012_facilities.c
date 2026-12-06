@@ -93,7 +93,7 @@ extern void *FUN_overlay_12__02124e0c(void);
 extern void  FUN_overlay_12__021279a8(void *);
 extern void *FUN_overlay_12__02127b04(void *);
 extern void  FUN_overlay_12__021280a0(void *, int, int);
-extern void  FUN_overlay_12__02128228(void *);
+extern void *FUN_overlay_12__02128228(void *, int);
 extern int   FUN_overlay_12__0212947c(void *);
 extern void  FUN_overlay_12__021296f0(void *);
 extern int   FUN_overlay_12__02129708(void *);
@@ -727,8 +727,8 @@ void FUN_overlay_12__02128920(void) {
     FUN_overlay_12__02120d58(FUN_overlay_12__0212144c(), DAT_overlay_12__0213df80);
 }
 
-void FUN_overlay_12__02128a1c(u8 *self) {
-    FUN_overlay_12__02128228(*(void **)(self + 4));
+void *FUN_overlay_12__02128a1c(u8 *self, int index) {
+    return FUN_overlay_12__02128228(*(void **)(self + 4), index);
 }
 
 void *FUN_overlay_12__02128d4c(void) {
