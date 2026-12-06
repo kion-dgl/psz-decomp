@@ -36,6 +36,7 @@ extern void  FUN_020144f0(void);
 extern void  FUN_02014714(void);
 extern s32   FUN_02032854(void *);
 extern void  FUN_02032dfc(void *, void *);
+extern const char *FUN_02033724(u32);
 extern u32   FUN_020390d4(void *);
 extern void *FUN_0203955c(void *);
 extern s32   FUN_0203b674(void *);
@@ -48,11 +49,13 @@ extern void *FUN_02077930(void);
 extern void  FUN_0207797c(void *, const void *);
 extern void  FUN_02077b30(void *, void *);
 extern void  FUN_02077b40(void *, void *);
+extern s32   FUN_02077d98(void *);
 extern void *FUN_02077f3c(void);
 extern s32   FUN_02077fec(void *);
 extern s32   FUN_02078038(void *);
 extern void *FUN_02079114(void);
 extern void  FUN_02079160(void *, const s32 *, u32, s32, s32, s32, s32, s32, s32);
+extern s32   FUN_020849d4(void *);
 extern s32   FUN_02084c1c(const void *);
 extern s32   FUN_0208546c(void);
 extern void *FUN_0208555c(s32);
@@ -60,6 +63,10 @@ extern void *FUN_02086e3c(void);
 extern void *FUN_020870c4(void *);
 extern s32   FUN_02087138(void *);
 extern void *FUN_0208bda0(void);
+extern const char *FUN_0208efa8(void *, s32, s32, s32);
+extern void *FUN_0208f068(void);
+extern int   FUN_0209ca8c(char *, u8 *);
+extern void *FUN_0209e0b0(u8 *);
 extern s32   FUN_020afdf4(s32);
 extern s32   FUN_020afe00(s32);
 extern void *FUN_020b77e4(void);
@@ -106,6 +113,7 @@ extern s32   FUN_overlay_4__0212b2a4(void *, void *);
 extern s32   FUN_overlay_4__0212b2d0(void *, void *);
 extern void  FUN_overlay_4__0212b3ec(void *, void *);
 extern void  FUN_overlay_4__0212b480(void *, void *);
+extern s32   FUN_overlay_4__0212b664(void *, void *);
 extern s32   FUN_overlay_4__0212b780(void *);
 
 /* Forward declarations for functions defined in this file */
@@ -975,14 +983,80 @@ void *FUN_overlay_4__0212afdc(void) {
     return OV4_PV(0x02197f3cu);
 }
 
-/* Read-only query for Single-Screen HUD[0]: 1 iff bottom-left target info banner is active */
+/* Native Single-Screen Target Info shadow state (immune to Start Menu VRAM resets) */
+static s32  g_tgt_mode = 0;
+static s32  g_tgt_attr = -1;
+static s32  g_tgt_extra = 0;
+static char g_tgt_name[32];
+static char g_tgt_desc[64];
+
+static void tgt_copy_clean(char *dst, int cap, const char *src) {
+    int out = 0;
+    int prev_sp = 0;
+    if (!dst || cap <= 0) return;
+    dst[0] = '\0';
+    if (!src) return;
+    while (*src && out + 1 < cap) {
+        u8 c = (u8)*src++;
+        if (c == '\r' || c == '\n' || c == '\t') {
+            if (out > 0 && !prev_sp) { dst[out++] = ' '; prev_sp = 1; }
+        } else if (c >= 0x20u && c <= 0x7eu) {
+            if (c == ' ') {
+                if (out > 0 && !prev_sp) { dst[out++] = ' '; prev_sp = 1; }
+            } else {
+                dst[out++] = (char)c;
+                prev_sp = 0;
+            }
+        }
+    }
+    while (out > 0 && dst[out - 1] == ' ') out--;
+    dst[out] = '\0';
+}
+
+static void tgt_fmt_meseta(char *dst, int cap, s32 amt) {
+    char rev[16];
+    int rn = 0, out = 0;
+    u32 v = (amt > 0) ? (u32)amt : 0u;
+    const char *suf = " Meseta";
+    if (v == 0u) {
+        rev[rn++] = '0';
+    } else {
+        while (v > 0u && rn < 15) {
+            rev[rn++] = (char)('0' + (v % 10u));
+            v /= 10u;
+        }
+    }
+    while (rn > 0 && out + 1 < cap) dst[out++] = rev[--rn];
+    while (*suf && out + 1 < cap) dst[out++] = *suf++;
+    dst[out] = '\0';
+}
+
+static void tgt_clear_shadow(void) {
+    g_tgt_mode = 0;
+    g_tgt_attr = -1;
+    g_tgt_extra = 0;
+    g_tgt_name[0] = '\0';
+    g_tgt_desc[0] = '\0';
+}
+
+/* Read-only query for Single-Screen HUD[0]: 1 iff target info card is active */
 s32 psz_ov4_target_info_active(void) {
-    u8 *tgt = (u8 *)OV4_PV(0x02197f3cu);
-    return (tgt != (u8 *)0 && *(s32 *)(tgt + 0x0c) != 0) ? 1 : 0;
+    return (g_tgt_mode > 0) ? 1 : 0;
+}
+
+void psz_ov4_query_target_info(s32 *out_mode, s32 *out_attr, s32 *out_extra,
+                               char *out_name, int name_cap,
+                               char *out_desc, int desc_cap) {
+    if (out_mode)  *out_mode  = g_tgt_mode;
+    if (out_attr)  *out_attr  = g_tgt_attr;
+    if (out_extra) *out_extra = g_tgt_extra;
+    tgt_copy_clean(out_name, name_cap, g_tgt_name);
+    tgt_copy_clean(out_desc, desc_cap, g_tgt_desc);
 }
 
 /* 0x0212b004: Allocate/init Target/Chat HUD singleton and assign sprite handle */
 void FUN_overlay_4__0212b004(s32 handle) {
+    u8 *tgt;
     if (OV4_PV(0x02197f3cu) == (void *)0) {
         void *p = FUN_020ba894(0x84u);
         if (p != (void *)0) {
@@ -990,7 +1064,17 @@ void FUN_overlay_4__0212b004(s32 handle) {
         }
         OV4_PV(0x02197f3cu) = p;
     }
-    *(s32 *)((u8 *)OV4_PV(0x02197f3cu) + 8) = handle;
+    tgt = (u8 *)OV4_PV(0x02197f3cu);
+    if (tgt != (u8 *)0) {
+        *(s32 *)(tgt + 8) = handle;
+        /* Invalidate cached text flag whenever HUD[0] re-enters (e.g. after Start Menu) */
+        FUN_overlay_4__0212b06c(tgt);
+        *(s32 *)(tgt + 0x0c) = 0;
+        *(s32 *)(tgt + 0x10) = 0;
+        *(s32 *)(tgt + 0x44) = 0;
+        FUN_overlay_4__0212b1f0(tgt + 0x5c);
+    }
+    tgt_clear_shadow();
 }
 
 /* 0x0212b0a8: Per-frame update/draw for Target/Chat HUD bar */
@@ -998,6 +1082,7 @@ void FUN_overlay_4__0212b0a8(u8 *self) {
     s32 shown = 0;
     s32 prev_mode = *(s32 *)(self + 0x0c);
     void *player;
+    void *target = (void *)0;
 
     if (FUN_02084c1c(ARM9_PTR(0x0211a51cu)) != 0) {
         (void)FUN_overlay_4__0212b34c(self);
@@ -1005,7 +1090,7 @@ void FUN_overlay_4__0212b0a8(u8 *self) {
 
     player = ARM9_PV(0x02108d04u);
     if (player != (void *)0) {
-        void *target = FUN_020ac3f0(player);
+        target = FUN_020ac3f0(player);
         if (FUN_overlay_4__0212b2d0(self, target) == 1) {
             shown = 1;
             *(s32 *)(self + 0x10) = 1;
@@ -1048,6 +1133,7 @@ void FUN_overlay_4__0212b0a8(u8 *self) {
                 *(s32 *)(self + 0x44) = 0;
             } else {
                 FUN_overlay_4__0212b3ec(self, self + 0x5c);
+                *(s32 *)(self + 0x0c) = 1;
                 shown = 1;
             }
         } else if (sticky == 3) {
@@ -1059,6 +1145,7 @@ void FUN_overlay_4__0212b0a8(u8 *self) {
                 *(s32 *)(self + 0x44) = 0;
             } else {
                 FUN_overlay_4__0212b480(self, self + 0x4c);
+                *(s32 *)(self + 0x0c) = 3;
                 shown = 1;
             }
         }
@@ -1070,16 +1157,88 @@ void FUN_overlay_4__0212b0a8(u8 *self) {
         (void)FUN_0203955c(self + 0x4c);
         FUN_overlay_4__0212b1f0(self + 0x5c);
         *(s32 *)(self + 0x44) = 0;
+        *(s32 *)(self + 0x0c) = 0;
+        tgt_clear_shadow();
+        return;
     }
 
     if (*(s32 *)(self + 0x0c) != prev_mode) {
         *(s32 *)(self + 0x44) = 0;
-        FUN_overlay_4__0212b06c(self);
+        if (prev_mode != 0) {
+            /* Clear stale DS text only when switching between two active modes;
+             * allow next frame's renderer to repaint cleanly. */
+            FUN_overlay_4__0212b06c(self);
+        }
     }
 
-    if (shown == 0) {
-        *(s32 *)(self + 0x44) = 0;
-        *(s32 *)(self + 0x0c) = 0;
+    /* Populate authoritative native Target Info shadow state for Single-Screen hosts */
+    {
+        s32 mode = *(s32 *)(self + 0x0c);
+        if (mode == 1) {
+            /* Enemy */
+            s32 attr = *(s32 *)(self + 116);
+            s32 scnt = *(s32 *)(self + 120);
+            s32 s0 = *(s32 *)(self + 124);
+            s32 s1 = *(s32 *)(self + 128);
+            g_tgt_mode = 1;
+            g_tgt_attr = attr;
+            g_tgt_extra = (scnt & 0xff) | ((s0 & 0xff) << 8) | ((s1 & 0xff) << 16);
+            tgt_copy_clean(g_tgt_name, (int)sizeof(g_tgt_name), (const char *)(self + 0x5c));
+            g_tgt_desc[0] = '\0';
+        } else if (mode == 3) {
+            /* Dropped Field Item / Meseta */
+            u8 *entry = self + 0x4c;
+            u32 key_w = ((u32)entry[0] << 24) | ((u32)entry[1] << 16) | ((u32)entry[2] << 8) | entry[3];
+            if (key_w != 0xffffffffu) {
+                g_tgt_mode = 3;
+                g_tgt_attr = (s32)entry[0];
+                if (entry[0] == 4u) {
+                    s32 amt = FUN_020849d4(entry);
+                    g_tgt_extra = amt;
+                    tgt_fmt_meseta(g_tgt_name, (int)sizeof(g_tgt_name), amt);
+                    tgt_copy_clean(g_tgt_desc, (int)sizeof(g_tgt_desc), "Meseta dropped on the field.");
+                } else {
+                    char ibuf[32];
+                    const char *desc;
+                    s32 extra;
+                    ibuf[0] = '\0';
+                    if (FUN_0209ca8c(ibuf, entry) == 1) {
+                        tgt_copy_clean(g_tgt_name, (int)sizeof(g_tgt_name), ibuf);
+                    } else {
+                        tgt_copy_clean(g_tgt_name, (int)sizeof(g_tgt_name), "Item");
+                    }
+                    desc = (const char *)FUN_0209e0b0(entry);
+                    tgt_copy_clean(g_tgt_desc, (int)sizeof(g_tgt_desc), desc ? desc : "");
+                    extra = FUN_overlay_4__0212b664(self, entry);
+                    if (extra == 0 && entry[0] == 3u) {
+                        extra = FUN_020849d4(entry);
+                    }
+                    g_tgt_extra = extra;
+                }
+            } else {
+                tgt_clear_shadow();
+            }
+        } else if (mode == 2 && target != (void *)0) {
+            /* Field Object (Warp, Switch, Container, Telepipe, etc.) */
+            u32 oid = *(u32 *)((u8 *)target + 64);
+            const char *txt = FUN_02033724(oid);
+            g_tgt_mode = 2;
+            g_tgt_attr = 0;
+            g_tgt_extra = (s32)oid;
+            tgt_copy_clean(g_tgt_name, (int)sizeof(g_tgt_name), txt ? txt : "Object");
+            g_tgt_desc[0] = '\0';
+        } else if (mode == 4) {
+            /* NPC / Event / Interact prompt */
+            void *m = FUN_0208f068();
+            const char *txt = m ? FUN_0208efa8(m, FUN_02077d98(FUN_02077930()), 0, 36) : (const char *)0;
+            g_tgt_mode = 4;
+            g_tgt_attr = 0;
+            g_tgt_extra = 0;
+            tgt_copy_clean(g_tgt_name, (int)sizeof(g_tgt_name), txt ? txt : "Interact");
+            g_tgt_desc[0] = '\0';
+        } else {
+            tgt_clear_shadow();
+        }
     }
 }
 

@@ -1571,6 +1571,11 @@ static void fe_decode_psz_name(char *dst, int cap, const u8 *rec16) {
 
 extern u32 DAT_0211a3c0;
 extern s32 psz_ov4_target_info_active(void);
+extern void psz_ov4_query_target_info(s32 *out_mode, s32 *out_attr, s32 *out_extra,
+                                      char *out_name, int name_cap,
+                                      char *out_desc, int desc_cap);
+extern void *FUN_02077794(void *);
+extern void  FUN_02077b40(void *, void *);
 
 __attribute__((export_name("psz_port_query_frontend_ui")))
 u32 psz_port_query_frontend_ui(void) {
@@ -1617,6 +1622,22 @@ u32 psz_port_query_frontend_ui(void) {
         for (si = 0; si < 9; si++) { st->sm_ids[si] = -1; st->sm_enabled[si] = 0; }
     }
     st->target_active = 0;
+    st->target_mode = 0;
+    st->target_attr = -1;
+    st->target_extra = 0;
+    st->target_name[0] = '\0';
+    st->target_desc[0] = '\0';
+    st->party_count = 0;
+    {
+        int pi;
+        for (pi = 0; pi < 3; pi++) {
+            st->party[pi].hp = 0;
+            st->party[pi].max_hp = 0;
+            st->party[pi].flags = 0;
+            st->party[pi].status = 0;
+            st->party[pi].name[0] = '\0';
+        }
+    }
     st->frame_tick++;
 
     if (sm && FUN_02087138(sm) != 0) {
@@ -1628,7 +1649,31 @@ u32 psz_port_query_frontend_ui(void) {
         s32 *hm = (s32 *)FUN_02072af0();
         void *hud_src = FUN_02077930();
         if (hm) st->hud_id = hm[2];
-        st->target_active = (st->hud_id <= 0) ? psz_ov4_target_info_active() : 0;
+        if (st->hud_id <= 0) {
+            psz_ov4_query_target_info(&st->target_mode, &st->target_attr, &st->target_extra,
+                                      st->target_name, (int)sizeof(st->target_name),
+                                      st->target_desc, (int)sizeof(st->target_desc));
+            st->target_active = (st->target_mode > 0) ? 1 : 0;
+        }
+        if (hud_src) {
+            u8 prec[0x88];
+            s32 pcnt;
+            int pi;
+            FUN_02077794(prec);
+            FUN_02077b40(hud_src, prec);
+            pcnt = *(s32 *)(prec + 0x84);
+            if (pcnt < 0) pcnt = 0;
+            if (pcnt > 3) pcnt = 3;
+            st->party_count = pcnt;
+            for (pi = 0; pi < pcnt; pi++) {
+                const u8 *r = prec + pi * 0x2c;
+                st->party[pi].max_hp = *(const s32 *)(r + 0x00);
+                st->party[pi].hp     = *(const s32 *)(r + 0x04);
+                st->party[pi].flags  = (s32)((*(const u32 *)(r + 0x08) >> 5) & 3u);
+                st->party[pi].status = (*(const s32 *)(r + 0x10) > 0) ? *(const s32 *)(r + 0x14) : 0;
+                fe_decode_psz_name(st->party[pi].name, (int)sizeof(st->party[pi].name), r + 0x1c);
+            }
+        }
         if (DAT_02108d04 && hud_src) {
             u32 stats_buf[10];
             const u8 *sb = (const u8 *)stats_buf;
@@ -1819,6 +1864,18 @@ static int g_cam_manual_cooldown = 0;
 static int g_cam_auto_follow = 1;  /* 1 = classic auto-follow behind movement, 0 = manual/free camera */
 static int g_cam_rstick_sens = 100;/* right-stick orbit sensitivity % (50..200, default 100) */
 static int g_port_options_request = 0;
+static u32 g_extra_btns = 0u;
+static u32 g_extra_btns_prev = 0u;
+static int g_dodge_pending = 0; /* >0 countdown frames after L2/Shift rising edge */
+
+__attribute__((export_name("psz_port_set_extra_btns")))
+void psz_port_set_extra_btns(u32 mask) {
+    if ((mask & 1u) != 0u && (g_extra_btns_prev & 1u) == 0u) {
+        g_dodge_pending = 6; /* buffer tap across 30/60Hz tick boundary */
+    }
+    g_extra_btns = mask;
+    g_extra_btns_prev = mask;
+}
 
 __attribute__((export_name("psz_port_set_analog")))
 void psz_port_set_analog(s32 lx, s32 ly, s32 rx) {
@@ -2031,4 +2088,139 @@ void FUN_0207137c(u8 *self) {
         break;
     }
     vt[30](self);
+}
+
+/* Override 0x020adb08: Player action/combat input tick with direct L2 Dodge Roll.
+ * Allows triggering authentic dodge roll (FUN_0208f690 -> FUN_0206f1e0, with full
+ * i-frames, directional heading, safe-zone check, and netplay sync) from L2 / LT / Shift
+ * without requiring Dodge Roll to occupy a slot on the 6-slot Action Palette. */
+extern u32  FUN_02035b60(u32);
+extern int  FUN_0203d27c(void *);
+extern int  FUN_020ae168(void *);
+extern int  FUN_0203b41c(void *);
+extern int  FUN_02038774(void *);
+extern int  FUN_020bbf6c(u32);
+extern int  FUN_0203b6c4(void *);
+extern int  FUN_0203d2a4(void *);
+extern void FUN_020add24(void *);
+extern void FUN_020472bc(void *);
+extern void FUN_020ad2c4(void *);
+extern void FUN_020acdcc(void *);
+extern void FUN_0203e038(void *);
+extern void FUN_020ad660(void *);
+extern void FUN_02049138(void *, int);
+extern void FUN_02049228(void *);
+extern int  FUN_0208f690(void *, int, int, int);
+
+static int psz_try_direct_dodge(u8 *s) {
+    u32 state;
+    u16 dir;
+    if (g_dodge_pending <= 0) return 0;
+    g_dodge_pending--;
+    if (!s || s != (u8 *)DAT_02108d04) return 0;
+    if ((*(u32 *)(s + 248) & 2048u) != 0u) return 0;
+    state = *(u32 *)(s + 0x240);
+    if (state == 15u || state == 14u || state == 16u || FUN_020390f4(s)) return 0;
+
+    /* Compute desired roll heading from left stick -> D-pad -> current facing */
+    if (g_analog_lx * g_analog_lx + g_analog_ly * g_analog_ly >= 24 * 24) {
+        dir = FUN_0203d388(s, 0);
+    } else if (FUN_020bbfa8(16u)) {
+        dir = FUN_0203d388(s, 16);
+    } else if (FUN_020bbfa8(32u)) {
+        dir = FUN_0203d388(s, 32);
+    } else if (FUN_020bbfa8(64u)) {
+        dir = FUN_0203d388(s, 64);
+    } else if (FUN_020bbfa8(128u)) {
+        dir = FUN_0203d388(s, 128);
+    } else {
+        dir = *(u16 *)(s + 192);
+    }
+    *(u16 *)(s + 316) = dir;
+
+    /* Exact FUN_0208f09c pre-action cleanup */
+    *(u16 *)(s + 0x254) = 0u;
+    if (*(void **)(s + 0x294) != (void *)0) {
+        FUN_02049138(*(void **)(s + 0x294), 0);
+        FUN_02049228(*(void **)(s + 0x294));
+    }
+    s[0x258] = 0u;
+    s[0x259] = 0u;
+    s[0x25a] = 0u;
+    s[0x25b] = 0u;
+    s[0x1fd] = 1u;
+    s[0x1fe] = 1u;
+    *(u32 *)(s + 0xf8) &= ~0x400000u;
+
+    g_dodge_pending = 0;
+    return FUN_0208f690(s, 0, 0, 0);
+}
+
+void FUN_020adb08(char *self) {
+    u32 item[4];
+    if ((*(u32 *)(self + 248) & 4096u) != 0u) {
+        if (*(s16 *)(self + 3614) <= 0) {
+            self[3613] = (char)FUN_02035b60(9u);
+            *(s16 *)(self + 3614) = (s16)FUN_02035b60(15u);
+        } else {
+            (*(s16 *)(self + 3614))--;
+        }
+    } else {
+        self[3613] = 0;
+        *(s16 *)(self + 3614) = 0;
+    }
+    if (FUN_0203d27c(self) == 1) {
+        if ((*(u32 *)(self + 248) & 2048u) == 0u)
+            FUN_020add24(self);
+        if (FUN_020ae168(self) || FUN_0203b41c(self)) {
+            if (*(void **)(self + 660)) {
+                FUN_020472bc(*(void **)(self + 660));
+                *(void **)(self + 660) = (void *)0;
+            }
+            self[508] = 0;
+            g_dodge_pending = 0;
+            return;
+        }
+        if (*(u16 *)(self + 596) >= 6u && !FUN_02038774(self)) {
+            self[508] = 0;
+            if (!FUN_020bbfa8(1024u) && FUN_020bbfa8(512u) && !FUN_0203b6c4(self)) {
+                item[0] = *(u32 *)(self + 384);
+                item[1] = *(u32 *)(self + 388);
+                item[2] = *(u32 *)(self + 392);
+                item[3] = *(u32 *)(self + 396);
+                if (*(u32 *)(self + 604) > 10u ||
+                    (((u8 *)item)[1] == 10u && *(s32 *)(self + 576) != 3) ||
+                    (((u8 *)item)[1] == 6u && *(s32 *)(self + 576) != 3)) {
+                    if (FUN_0203d2a4(self) == 1) self[508] = 2;
+                    else self[508] = 1;
+                }
+                (*(s32 *)(self + 604))++;
+            } else {
+                *(s32 *)(self + 604) = 0;
+            }
+            *(u16 *)(self + 656) = 0u;
+            if (FUN_020bbf6c(512u) || !FUN_020bbfa8(512u))
+                *(u16 *)(self + 318) = *(u16 *)(self + 194);
+            *(u32 *)(self + 248) &= ~128u;
+            if ((*(u32 *)(self + 248) & 16384u) == 0u)
+                *(s32 *)(self + 212) = *(s32 *)(self + 216);
+            if (((*(u16 *)((u8 *)DAT_02108c64 + 4) & 1024u) != 0u)) {
+                if (FUN_0203b6c4(self) == 1) {
+                    g_dodge_pending = 0;
+                    FUN_020ad2c4(self);
+                } else if (!psz_try_direct_dodge((u8 *)self)) {
+                    FUN_020acdcc(self);
+                }
+            } else {
+                g_dodge_pending = 0;
+            }
+            FUN_0203e038(self);
+        } else {
+            g_dodge_pending = 0;
+            FUN_020ad660(self);
+            if (*(void **)(self + 660)) FUN_02049138(*(void **)(self + 660), 0);
+        }
+    } else {
+        ((void (**)(void *))(*(void ***)self))[50](self);
+    }
 }

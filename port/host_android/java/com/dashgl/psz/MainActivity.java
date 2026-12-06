@@ -114,6 +114,7 @@ public class MainActivity extends Activity {
     private native int nativeGetActiveRenderer();
     private native int nativeGetSwapLcd();
     private native void nativeSetAnalog(int lx, int ly, int rx);
+    private native void nativeSetExtraBtns(int mask);
     private native void nativeSetCameraOpts(int autoFollow, int rstickSens);
     private native int nativeConsumeOptionsRequest();
     private native int nativeStepFrame(int keyLo, int keyXy, int touchX, int touchY, int touchDown,
@@ -142,6 +143,8 @@ public class MainActivity extends Activity {
     private volatile int vpadLoMask = 0;
     private volatile int vpadXyMask = 0;
     private volatile int analogLx = 0;
+    private volatile boolean physL2KeyDown = false;
+    private volatile boolean physL2AxisDown = false;
     private volatile int analogLy = 0;
     private volatile int analogRx = 0;
     private volatile int touchX = 0;
@@ -644,6 +647,11 @@ public class MainActivity extends Activity {
         if (keyCode == KeyEvent.KEYCODE_BUTTON_X) physWestDown = down;
         if (keyCode == KeyEvent.KEYCODE_BUTTON_Y) physNorthDown = down;
 
+        if (keyCode == KeyEvent.KEYCODE_BUTTON_L2 || keyCode == KeyEvent.KEYCODE_SHIFT_LEFT) {
+            if (down) { hasPhysicalGamepad = true; showOverlay = false; }
+            physL2KeyDown = down;
+            return true;
+        }
         if (keyCode == KeyEvent.KEYCODE_BUTTON_A) {
             if (down) { hasPhysicalGamepad = true; showOverlay = false; }
             physSouthDown = down;
@@ -712,6 +720,9 @@ public class MainActivity extends Activity {
             if (Math.abs(rx) < 0.05f) rx = event.getAxisValue(MotionEvent.AXIS_RX);
             float hx = event.getAxisValue(MotionEvent.AXIS_HAT_X);
             float hy = event.getAxisValue(MotionEvent.AXIS_HAT_Y);
+            float ltrig = Math.max(event.getAxisValue(MotionEvent.AXIS_LTRIGGER),
+                                   event.getAxisValue(MotionEvent.AXIS_BRAKE));
+            physL2AxisDown = (ltrig > 0.4f);
 
             // Stick navigation inside Android native Options (GS 10 or in-game Start Menu Settings)
             if (singleScreen && !singleSwapped && (curGs == 10 || inGameOptions)) {
@@ -870,8 +881,8 @@ public class MainActivity extends Activity {
         private final Bitmap eng1Bmp = Bitmap.createBitmap(DS_W, DS_H, Bitmap.Config.ARGB_8888);
         private final Bitmap eng1AlphaBmp = Bitmap.createBitmap(DS_W, DS_H, Bitmap.Config.ARGB_8888);
 
-        private final int[] feInts = new int[80];
-        private final byte[] feNames = new byte[64];
+        private final int[] feInts = new int[96];
+        private final byte[] feNames = new byte[208];
         private volatile boolean hasFe = false;
         private final int[] fmapHdr = new int[10];
         private final byte[] fmapRooms = new byte[36 * 8];
@@ -1741,14 +1752,17 @@ public class MainActivity extends Activity {
                 drawTxt(c, "Y  LOG", vnLogBtn.centerX(), vnLogBtn.centerY() + 5f, 13.5f, Color.WHITE, Paint.Align.CENTER);
             } else if (gs == 1) {
                 if (hud <= 0) {
-                    // Live Field/City Gameplay HUD[0]: 3 crisp extracted DS Engine B widgets!
+                    // Live Field/City Gameplay HUD[0]: crisp extracted DS Engine B widgets + native Party & Target cards!
+                    boolean mapExpanded = (hasFieldMap && fmapHdr[0] != 0);
                     tmpSrc.set(0, 2, 128, 60);
                     tmpDst.set(12f, 10f, 12f + 256f, 10f + 116f);
                     c.drawBitmap(eng1AlphaBmp, tmpSrc, tmpDst, crispPaint);
 
-                    tmpSrc.set(128, 98, 219, 192);
-                    tmpDst.set(VW - 136f - 12f, 10f, VW - 12f, 10f + 141f);
-                    c.drawBitmap(eng1AlphaBmp, tmpSrc, tmpDst, crispPaint);
+                    if (!mapExpanded) {
+                        tmpSrc.set(128, 98, 219, 192);
+                        tmpDst.set(VW - 136f - 12f, 10f, VW - 12f, 10f + 141f);
+                        c.drawBitmap(eng1AlphaBmp, tmpSrc, tmpDst, crispPaint);
+                    }
 
                     tmpSrc.set(128, 2, 256, 60);
                     tmpDst.set(VW - 256f - 12f, VH - 116f - 12f, VW - 12f, VH - 12f);
@@ -1768,11 +1782,124 @@ public class MainActivity extends Activity {
                         }
                     }
 
-                    // Bottom-Left: Official PSZ Target Enemy/Object/Item Info panel (ONLY when targeted!)
-                    if (feInts[78] != 0) {
-                        tmpSrc.set(0, 97, 128, 162);
-                        tmpDst.set(12f, VH - 130f - 12f, 12f + 256f, VH - 12f);
-                        c.drawBitmap(eng1AlphaBmp, tmpSrc, tmpDst, crispPaint);
+                    // Native Party Member HP Bars (Kai, Sarisa, Ogi, Reve, Co-op allies) below Player Status HUD
+                    {
+                        int pcnt = Math.max(0, Math.min(3, feInts[82]));
+                        int[] allyCols = { Color.rgb(255, 120, 184), Color.rgb(255, 214, 88), Color.rgb(96, 242, 148) };
+                        float px0 = 12f, py0 = 134f, cw = 212f, rh = 30f, rgap = 5f;
+                        for (int pi = 0; pi < pcnt; pi++) {
+                            int b = 83 + pi * 4;
+                            int mhp = Math.max(1, feInts[b + 1]);
+                            int hp = Math.max(0, Math.min(feInts[b + 0], mhp));
+                            int pflags = feInts[b + 2];
+                            int pct = (hp * 100) / mhp;
+                            boolean isKo = (hp == 0 && feInts[b + 1] > 0);
+                            boolean isAway = (pflags != 0 && !isKo);
+                            String aname = readCstr(feNames, 160 + pi * 16, 16);
+                            if (aname.isEmpty()) aname = "ALLY";
+                            float ry = py0 + pi * (rh + rgap);
+
+                            drawRoundBox(c, px0, ry, cw, rh, 4f,
+                                    Color.argb(isAway ? 172 : 216, 12, 26, 52),
+                                    isKo ? Color.argb(215, 220, 72, 82) : Color.argb(205, 104, 178, 232), 1.3f);
+                            pFill.setColor(allyCols[pi]);
+                            pFill.setAlpha(isAway ? 140 : 242);
+                            c.drawRect(px0 + 1f, ry + 1f, px0 + 5f, ry + rh - 1f, pFill);
+                            pFill.setAlpha(255);
+
+                            drawTxt(c, aname, px0 + 10f, ry + 13.5f, 11f,
+                                    isKo ? Color.rgb(255, 148, 148) : (isAway ? Color.rgb(176, 202, 228) : Color.rgb(238, 248, 255)),
+                                    Paint.Align.LEFT);
+                            String valStr = isKo ? "KO" : (isAway ? "AWAY" : (hp + "/" + feInts[b + 1]));
+                            drawTxt(c, valStr, px0 + cw - 7f, ry + 13.5f, 10f,
+                                    isKo ? Color.rgb(255, 110, 110) : (pct <= 25 ? Color.rgb(255, 128, 118) : Color.rgb(204, 232, 255)),
+                                    Paint.Align.RIGHT);
+
+                            float bx = px0 + 10f, bw = cw - 17f, bh = 6f, by = ry + rh - 9.5f;
+                            pFill.setColor(Color.argb(235, 8, 16, 30));
+                            c.drawRect(bx, by, bx + bw, by + bh, pFill);
+                            float fw = (bw * pct) / 100f;
+                            if (fw > 0f) {
+                                int hc = (pct <= 25) ? Color.rgb(245, 74, 82)
+                                        : (pct <= 50 ? Color.rgb(248, 196, 64) : Color.rgb(68, 232, 132));
+                                pFill.setColor(hc);
+                                pFill.setAlpha(isAway ? 150 : 245);
+                                c.drawRect(bx, by, bx + fw, by + bh, pFill);
+                                pFill.setAlpha(255);
+                            }
+                            pStroke.setColor(Color.argb(180, 84, 146, 198));
+                            pStroke.setStrokeWidth(1f);
+                            c.drawRect(bx, by, bx + bw, by + bh, pStroke);
+                        }
+                    }
+
+                    // Bottom-Left: Native Target / Enemy / Dropped Item / Object / NPC Info HUD (never sliced from VRAM!)
+                    {
+                        int tmode = feInts[79];
+                        String tname = (tmode > 0) ? readCstr(feNames, 64, 32) : "";
+                        if (tmode > 0 && !tname.isEmpty()) {
+                            int tattr = feInts[80];
+                            int textra = feInts[81];
+                            String tdesc = readCstr(feNames, 96, 64);
+                            boolean hasDesc = !tdesc.isEmpty();
+                            float cw = 314f, hdrH = 20f, ch = hdrH + (hasDesc ? 52f : 30f);
+                            float tx0 = 12f, ty0 = VH - ch - 12f;
+
+                            int acc = Color.rgb(96, 204, 255);
+                            String tag = "TARGET";
+                            String pill = "";
+                            int pCol = Color.rgb(110, 200, 255);
+                            if (tmode == 1) {
+                                acc = Color.rgb(248, 92, 92); tag = "ENEMY";
+                                if (tattr == 0)      { pill = "NATIVE";  pCol = Color.rgb(96, 232, 132); }
+                                else if (tattr == 1) { pill = "BEAST";   pCol = Color.rgb(255, 188, 72); }
+                                else if (tattr == 2) { pill = "MACHINE"; pCol = Color.rgb(96, 216, 255); }
+                                else if (tattr == 3) { pill = "DARK";    pCol = Color.rgb(196, 120, 255); }
+                            } else if (tmode == 3) {
+                                if (tattr == 4) { acc = Color.rgb(255, 212, 72); tag = "MESETA"; }
+                                else {
+                                    if (tattr == 0)      { tag = "WEAPON"; acc = Color.rgb(255, 144, 76); }
+                                    else if (tattr == 1) { tag = "ARMOR";  acc = Color.rgb(104, 184, 255); }
+                                    else if (tattr == 2) { tag = "UNIT";   acc = Color.rgb(188, 136, 255); }
+                                    else                 { tag = "ITEM";   acc = Color.rgb(84, 232, 168); }
+                                    if (textra > 1) { pill = "x" + textra; pCol = acc; }
+                                }
+                            } else if (tmode == 2) { acc = Color.rgb(92, 214, 255); tag = "OBJECT"; }
+                            else if (tmode == 4)   { acc = Color.rgb(112, 242, 182); tag = "INTERACT"; }
+
+                            drawRoundBox(c, tx0, ty0, cw, ch, 4f, Color.argb(226, 10, 22, 46), acc, 1.5f);
+                            pFill.setColor(Color.argb(232, 18, 40, 78));
+                            c.drawRect(tx0 + 1f, ty0 + 1f, tx0 + cw - 1f, ty0 + hdrH, pFill);
+                            pFill.setColor(acc);
+                            c.drawRect(tx0 + 1f, ty0 + 1f, tx0 + 5f, ty0 + ch - 1f, pFill);
+                            drawTxt(c, tag, tx0 + 11f, ty0 + 14f, 10.5f, acc, Paint.Align.LEFT);
+
+                            if (!pill.isEmpty()) {
+                                pText.setTextSize(10f);
+                                float ppw = pText.measureText(pill) + 12f;
+                                float ppx = tx0 + cw - ppw - 6f;
+                                drawRoundBox(c, ppx, ty0 + 3f, ppw, hdrH - 6f, 3f, Color.argb(230, 14, 28, 54), pCol, 1f);
+                                drawTxt(c, pill, ppx + ppw * 0.5f, ty0 + 13.5f, 10f, pCol, Paint.Align.CENTER);
+                            }
+
+                            drawTxt(c, tname, tx0 + 11f, ty0 + hdrH + 17f, 13.5f, Color.rgb(246, 250, 255), Paint.Align.LEFT);
+                            if (hasDesc) {
+                                int maxC = 44;
+                                String l1 = tdesc, l2 = "";
+                                if (tdesc.length() > maxC) {
+                                    int brk = maxC;
+                                    while (brk > 8 && tdesc.charAt(brk) != ' ') brk--;
+                                    if (brk <= 8) brk = maxC;
+                                    l1 = tdesc.substring(0, brk).trim();
+                                    l2 = tdesc.substring(brk).trim();
+                                    if (l2.length() > maxC) l2 = l2.substring(0, maxC - 3) + "...";
+                                }
+                                drawTxt(c, l1, tx0 + 11f, ty0 + hdrH + 33f, 10.5f, Color.rgb(186, 224, 252), Paint.Align.LEFT);
+                                if (!l2.isEmpty()) {
+                                    drawTxt(c, l2, tx0 + 11f, ty0 + hdrH + 46f, 10.5f, Color.rgb(186, 224, 252), Paint.Align.LEFT);
+                                }
+                            }
+                        }
                     }
 
                     // Character Name shelf
@@ -1788,120 +1915,158 @@ public class MainActivity extends Activity {
                         drawTxt(c, shelf, 184f, 24.5f, 12.5f, Color.rgb(236, 248, 255), Paint.Align.LEFT);
                     }
 
-                    // Live non-blocking PSO Field Grid Map overlay (toggled via SELECT during gameplay)
-                    if (hasFieldMap && fmapHdr[0] != 0) {
+                    // Adapted SELECT Map Overlay: replaces compact corner radar with Zone Radar (city/boss) or Grid+Radar (dungeons)
+                    if (mapExpanded) {
                         boolean isGrid = fmapHdr[1] != 0;
-                        int rcnt = Math.max(0, Math.min(36, fmapHdr[2]));
-                        int minCol = fmapHdr[5], maxCol = fmapHdr[6];
-                        int minRow = fmapHdr[7], maxRow = fmapHdr[8];
-                        int yaw = fmapHdr[9];
-                        int cols = Math.max(1, isGrid ? (maxCol - minCol + 1) : 1);
-                        int rows = Math.max(1, isGrid ? (maxRow - minRow + 1) : 1);
-                        float padX = 18f, hdrH = 26f, ftrH = 18f;
-                        float cell = 42f, gap = 10f;
-                        while (cell > 16f) {
-                            float gw = cols * cell + (cols - 1) * gap + padX * 2f;
-                            float gh = rows * cell + (rows - 1) * gap + hdrH + ftrH + padX;
-                            if (gw <= 490f && gh <= 350f) break;
-                            cell -= 2f;
-                            gap = Math.max(4f, cell * 0.24f);
-                        }
-                        float gridW = cols * cell + (cols - 1) * gap;
-                        float gridH = rows * cell + (rows - 1) * gap;
-                        float pw = Math.max(210f, gridW + padX * 2f);
-                        float ph = gridH + hdrH + ftrH + padX;
-                        float px = (VW - pw) * 0.5f;
-                        float py = (VH - ph) * 0.5f;
-                        float gx0 = px + (pw - gridW) * 0.5f;
-                        float gy0 = py + hdrH + padX * 0.5f;
+                        float hdrH = 24f, ftrH = 18f;
+                        if (!isGrid) {
+                            float rw = 200f, rh = (rw * 94f) / 91f, inner = 10f;
+                            float pw = rw + inner * 2f, ph = hdrH + rh + ftrH + inner * 2f;
+                            float px = VW - pw - 12f, py = 10f;
+                            drawRoundBox(c, px, py, pw, ph, 5f,
+                                    Color.argb(182, 8, 22, 48), Color.argb(220, 108, 208, 255), 1.6f);
+                            drawRoundBox(c, px + 1f, py + 1f, pw - 2f, hdrH, 4f,
+                                    Color.argb(208, 16, 44, 88), 0, 0f);
+                            drawTxt(c, "ZONE RADAR", px + 9f, py + 16.5f, 11.5f, Color.rgb(228, 246, 255), Paint.Align.LEFT);
+                            drawTxt(c, "N", px + pw - 9f, py + 16.5f, 11.5f, Color.rgb(255, 224, 112), Paint.Align.RIGHT);
+                            tmpSrc.set(128, 98, 219, 192);
+                            tmpDst.set(px + inner, py + hdrH + inner, px + inner + rw, py + hdrH + inner + rh);
+                            c.drawBitmap(eng1AlphaBmp, tmpSrc, tmpDst, crispPaint);
+                            drawTxt(c, "SELECT: COMPACT", px + pw - 9f, py + ph - 5f, 9.5f,
+                                    Color.argb(235, 178, 224, 255), Paint.Align.RIGHT);
+                        } else {
+                            int rcnt = Math.max(0, Math.min(36, fmapHdr[2]));
+                            int minCol = fmapHdr[5], maxCol = fmapHdr[6];
+                            int minRow = fmapHdr[7], maxRow = fmapHdr[8];
+                            int yaw = fmapHdr[9];
+                            int cols = Math.max(1, maxCol - minCol + 1);
+                            int rows = Math.max(1, maxRow - minRow + 1);
+                            float padX = 14f, radW = 150f, radH = (radW * 94f) / 91f;
+                            float cell = 38f, gap = 10f;
+                            while (cell > 14f) {
+                                float gw = cols * cell + (cols - 1) * gap;
+                                float gh = rows * cell + (rows - 1) * gap;
+                                if (gw <= 380f && gh <= 290f) break;
+                                cell -= 2f;
+                                gap = Math.max(4f, cell * 0.28f);
+                            }
+                            float gridW = cols * cell + (cols - 1) * gap;
+                            float gridH = rows * cell + (rows - 1) * gap;
+                            float paneGw = Math.max(156f, gridW);
+                            float contentH = Math.max(gridH, radH);
+                            float pw = padX + paneGw + padX + radW + padX;
+                            float ph = hdrH + padX + contentH + padX + ftrH;
+                            float px = VW - pw - 12f, py = 10f;
+                            float gx0 = px + padX + (paneGw - gridW) * 0.5f;
+                            float gy0 = py + hdrH + padX + (contentH - gridH) * 0.5f;
 
-                        drawRoundBox(c, px, py, pw, ph, 6f,
-                                Color.argb(136, 8, 20, 44), Color.argb(185, 110, 205, 255), 1.6f);
-                        drawRoundBox(c, px + 1f, py + 1f, pw - 2f, hdrH, 4f,
-                                Color.argb(165, 18, 44, 86), 0, 0f);
-                        drawTxt(c, isGrid ? "AREA MAP" : "SINGLE ZONE", px + 10f, py + 18f, 12.5f,
-                                Color.argb(245, 224, 244, 255), Paint.Align.LEFT);
-                        drawTxt(c, "SELECT: HIDE", px + pw - 10f, py + ph - 5f, 10.5f,
-                                Color.argb(225, 178, 222, 255), Paint.Align.RIGHT);
+                            drawRoundBox(c, px, py, pw, ph, 5f,
+                                    Color.argb(176, 8, 20, 44), Color.argb(218, 108, 208, 255), 1.6f);
+                            drawRoundBox(c, px + 1f, py + 1f, pw - 2f, hdrH, 4f,
+                                    Color.argb(205, 16, 42, 84), 0, 0f);
+                            drawTxt(c, "AREA MAP (" + rcnt + ")", px + 9f, py + 16.5f, 11.5f,
+                                    Color.rgb(228, 246, 255), Paint.Align.LEFT);
 
-                        int[] pCols = {
-                                Color.WHITE, Color.rgb(255, 120, 184),
-                                Color.rgb(255, 228, 94), Color.rgb(92, 255, 141)
-                        };
-                        for (int ri = 0; ri < rcnt; ri++) {
-                            int o = ri * 8;
-                            int col = fmapRooms[o];
-                            int row = fmapRooms[o + 1];
-                            int flags = fmapRooms[o + 2] & 0xff;
-                            int doors = fmapRooms[o + 3] & 0xff;
-                            int adir  = fmapRooms[o + 4] & 0xff;
-                            int pmask = fmapRooms[o + 5] & 0xff;
-                            float rx = gx0 + (col - minCol) * (cell + gap);
-                            float ry = gy0 + (row - minRow) * (cell + gap);
-                            boolean isCur = (flags & 0x01) != 0;
+                            float fy = py + ph - 5f;
+                            pFill.setColor(Color.rgb(72, 245, 168)); c.drawRect(px + 9f, fy - 7f, px + 15f, fy - 1f, pFill);
+                            drawTxt(c, "OPEN", px + 17f, fy, 9.5f, Color.argb(225, 178, 224, 255), Paint.Align.LEFT);
+                            pFill.setColor(Color.rgb(255, 76, 92));  c.drawRect(px + 51f, fy - 7f, px + 57f, fy - 1f, pFill);
+                            drawTxt(c, "LOCK", px + 59f, fy, 9.5f, Color.argb(225, 178, 224, 255), Paint.Align.LEFT);
+                            pFill.setColor(Color.rgb(255, 210, 76)); c.drawRect(px + 93f, fy - 7f, px + 99f, fy - 1f, pFill);
+                            drawTxt(c, "KEY", px + 101f, fy, 9.5f, Color.argb(225, 178, 224, 255), Paint.Align.LEFT);
+                            drawTxt(c, "SELECT: COMPACT", px + pw - 9f, fy, 9.5f,
+                                    Color.argb(235, 178, 224, 255), Paint.Align.RIGHT);
 
-                            drawRoundBox(c, rx, ry, cell, cell, 3f,
-                                    isCur ? Color.argb(190, 64, 184, 255) : Color.argb(138, 34, 108, 184),
-                                    isCur ? Color.argb(250, 235, 250, 255) : Color.argb(210, 120, 214, 255),
-                                    isCur ? 2.0f : 1.3f);
-
+                            int[] pCols = {
+                                    Color.WHITE, Color.rgb(255, 120, 184),
+                                    Color.rgb(255, 228, 94), Color.rgb(92, 255, 141)
+                            };
                             float dw = Math.max(4f, cell * 0.30f);
-                            float dh = Math.max(3f, gap * 0.5f + 2f);
-                            for (int d = 0; d < 4; d++) {
-                                int ds = (doors >> (d * 2)) & 3;
-                                if (ds == 0) continue;
-                                int dc = (ds == 1) ? Color.argb(235, 72, 245, 168)
-                                        : (ds == 2 ? Color.argb(245, 255, 76, 92) : Color.argb(245, 255, 210, 76));
-                                pFill.setColor(dc);
-                                if (d == 0)      c.drawRect(rx + (cell - dw) * 0.5f, ry - dh + 1f, rx + (cell + dw) * 0.5f, ry + 1f, pFill);
-                                else if (d == 1) c.drawRect(rx + cell - 1f, ry + (cell - dw) * 0.5f, rx + cell - 1f + dh, ry + (cell + dw) * 0.5f, pFill);
-                                else if (d == 2) c.drawRect(rx + (cell - dw) * 0.5f, ry + cell - 1f, rx + (cell + dw) * 0.5f, ry + cell - 1f + dh, pFill);
-                                else             c.drawRect(rx - dh + 1f, ry + (cell - dw) * 0.5f, rx + 1f, ry + (cell + dw) * 0.5f, pFill);
+                            float bhalf = (gap + 2f) * 0.5f + 1f;
+                            for (int ri = 0; ri < rcnt; ri++) {
+                                int o = ri * 8;
+                                int col = fmapRooms[o];
+                                int row = fmapRooms[o + 1];
+                                int flags = fmapRooms[o + 2] & 0xff;
+                                int doors = fmapRooms[o + 3] & 0xff;
+                                int adir  = fmapRooms[o + 4] & 0xff;
+                                int pmask = fmapRooms[o + 5] & 0xff;
+                                float rx = gx0 + (col - minCol) * (cell + gap);
+                                float ry = gy0 + (row - minRow) * (cell + gap);
+                                boolean isCur = (flags & 0x01) != 0;
+
+                                for (int d = 0; d < 4; d++) {
+                                    int ds = (doors >> (d * 2)) & 3;
+                                    if (ds == 0) continue;
+                                    int dc = (ds == 1) ? Color.argb(240, 72, 245, 168)
+                                            : (ds == 2 ? Color.argb(245, 255, 76, 92) : Color.argb(245, 255, 210, 76));
+                                    pFill.setColor(dc);
+                                    if (d == 0)      c.drawRect(rx + (cell - dw) * 0.5f, ry - bhalf, rx + (cell + dw) * 0.5f, ry + 1f, pFill);
+                                    else if (d == 1) c.drawRect(rx + cell - 1f, ry + (cell - dw) * 0.5f, rx + cell + bhalf, ry + (cell + dw) * 0.5f, pFill);
+                                    else if (d == 2) c.drawRect(rx + (cell - dw) * 0.5f, ry + cell - 1f, rx + (cell + dw) * 0.5f, ry + cell + bhalf, pFill);
+                                    else             c.drawRect(rx - bhalf, ry + (cell - dw) * 0.5f, rx + 1f, ry + (cell + dw) * 0.5f, pFill);
+                                }
+
+                                drawRoundBox(c, rx, ry, cell, cell, 3f,
+                                        isCur ? Color.argb(208, 56, 178, 255) : Color.argb(156, 26, 94, 168),
+                                        isCur ? Color.argb(250, 240, 252, 255) : Color.argb(215, 114, 208, 255),
+                                        isCur ? 2.0f : 1.3f);
+
+                                float mk = Math.max(4f, cell * 0.26f);
+                                if ((flags & 0x02) != 0) {
+                                    pFill.setColor(Color.argb(245, 255, 186, 66));
+                                    c.drawRect(rx + cell - mk - 3f, ry + 3f, rx + cell - 3f, ry + 3f + mk, pFill);
+                                }
+                                if ((flags & 0x04) != 0) {
+                                    pStroke.setColor(Color.argb(240, 88, 255, 178));
+                                    pStroke.setStrokeWidth(1.5f);
+                                    c.drawRect(rx + 3f, ry + 3f, rx + 3f + mk, ry + 3f + mk, pStroke);
+                                }
+                                if ((flags & 0x18) != 0) {
+                                    pFill.setColor((flags & 0x08) != 0 ? Color.argb(250, 255, 118, 56) : Color.argb(245, 96, 242, 255));
+                                    float aw = mk + 2f;
+                                    if (adir == 0)      c.drawRect(rx + (cell - aw) * 0.5f, ry + 2f, rx + (cell + aw) * 0.5f, ry + 6f, pFill);
+                                    else if (adir == 1) c.drawRect(rx + cell - 6f, ry + (cell - aw) * 0.5f, rx + cell - 2f, ry + (cell + aw) * 0.5f, pFill);
+                                    else if (adir == 2) c.drawRect(rx + (cell - aw) * 0.5f, ry + cell - 6f, rx + (cell + aw) * 0.5f, ry + cell - 2f, pFill);
+                                    else                c.drawRect(rx + 2f, ry + (cell - aw) * 0.5f, rx + 6f, ry + (cell + aw) * 0.5f, pFill);
+                                }
+                                if ((flags & 0x20) != 0) {
+                                    pFill.setColor(Color.argb(240, 96, 255, 148));
+                                    c.drawRect(rx + 3f, ry + cell - mk - 2f, rx + 3f + mk, ry + cell - 2f, pFill);
+                                }
+
+                                float dot = Math.max(4f, cell * 0.20f);
+                                if (isCur) {
+                                    float cx = rx + cell * 0.5f, cy = ry + cell * 0.5f;
+                                    double rad = (yaw & 0xffff) * (Math.PI * 2.0 / 65536.0);
+                                    float sx = (float)Math.sin(rad), sy = -(float)Math.cos(rad);
+                                    pFill.setColor(Color.WHITE);
+                                    c.drawRect(cx - dot * 0.5f, cy - dot * 0.5f, cx + dot * 0.5f, cy + dot * 0.5f, pFill);
+                                    pFill.setColor(Color.rgb(255, 234, 96));
+                                    c.drawRect(cx + sx * dot - 2f, cy + sy * dot - 2f, cx + sx * dot + 2f, cy + sy * dot + 2f, pFill);
+                                    pFill.setColor(Color.rgb(255, 210, 64));
+                                    c.drawRect(cx + sx * (dot + 4f) - 1.5f, cy + sy * (dot + 4f) - 1.5f, cx + sx * (dot + 4f) + 1.5f, cy + sy * (dot + 4f) + 1.5f, pFill);
+                                }
+                                int pslot = 0;
+                                for (int p = 1; p < 4; p++) {
+                                    if ((pmask & (1 << p)) == 0) continue;
+                                    pFill.setColor(pCols[p]);
+                                    float dx = rx + 4f + pslot * (dot + 2f);
+                                    float dy = ry + cell - dot - 3f;
+                                    c.drawRect(dx, dy, dx + dot, dy + dot, pFill);
+                                    pslot++;
+                                }
                             }
 
-                            float mk = Math.max(4f, cell * 0.26f);
-                            if ((flags & 0x02) != 0) {
-                                pFill.setColor(Color.argb(245, 255, 186, 66));
-                                c.drawRect(rx + cell - mk - 3f, ry + 3f, rx + cell - 3f, ry + 3f + mk, pFill);
-                            }
-                            if ((flags & 0x04) != 0) {
-                                pStroke.setColor(Color.argb(240, 88, 255, 178));
-                                pStroke.setStrokeWidth(1.5f);
-                                c.drawRect(rx + 3f, ry + 3f, rx + 3f + mk, ry + 3f + mk, pStroke);
-                            }
-                            if ((flags & 0x18) != 0) {
-                                pFill.setColor((flags & 0x08) != 0 ? Color.argb(250, 255, 118, 56) : Color.argb(245, 96, 242, 255));
-                                float aw = mk + 2f;
-                                if (adir == 0)      c.drawRect(rx + (cell - aw) * 0.5f, ry + 2f, rx + (cell + aw) * 0.5f, ry + 6f, pFill);
-                                else if (adir == 1) c.drawRect(rx + cell - 6f, ry + (cell - aw) * 0.5f, rx + cell - 2f, ry + (cell + aw) * 0.5f, pFill);
-                                else if (adir == 2) c.drawRect(rx + (cell - aw) * 0.5f, ry + cell - 6f, rx + (cell + aw) * 0.5f, ry + cell - 2f, pFill);
-                                else                c.drawRect(rx + 2f, ry + (cell - aw) * 0.5f, rx + 6f, ry + (cell + aw) * 0.5f, pFill);
-                            }
-                            if ((flags & 0x20) != 0) {
-                                pFill.setColor(Color.argb(240, 96, 255, 148));
-                                c.drawRect(rx + 3f, ry + cell - mk - 2f, rx + 3f + mk, ry + cell - 2f, pFill);
-                            }
-
-                            float dot = Math.max(4f, cell * 0.20f);
-                            if (isCur) {
-                                float cx = rx + cell * 0.5f, cy = ry + cell * 0.5f;
-                                pFill.setColor(Color.WHITE);
-                                c.drawRect(cx - dot * 0.5f, cy - dot * 0.5f, cx + dot * 0.5f, cy + dot * 0.5f, pFill);
-                                double rad = (yaw & 0xffff) * (Math.PI * 2.0 / 65536.0);
-                                float fx = cx + (float)(Math.sin(rad) * (dot + 2f));
-                                float fy = cy - (float)(Math.cos(rad) * (dot + 2f));
-                                pFill.setColor(Color.rgb(255, 232, 92));
-                                c.drawRect(fx - 2f, fy - 2f, fx + 2f, fy + 2f, pFill);
-                            }
-                            int pslot = 0;
-                            for (int p = 1; p < 4; p++) {
-                                if ((pmask & (1 << p)) == 0) continue;
-                                pFill.setColor(pCols[p]);
-                                float dx = rx + 4f + pslot * (dot + 2f);
-                                float dy = ry + cell - dot - 3f;
-                                c.drawRect(dx, dy, dx + dot, dy + dot, pFill);
-                                pslot++;
-                            }
+                            // Side-by-side live Room Radar inset
+                            float rx0 = px + padX + paneGw + padX;
+                            float ry0 = py + hdrH + padX + (contentH - radH) * 0.5f;
+                            pFill.setColor(Color.argb(140, 92, 178, 232));
+                            c.drawRect(rx0 - padX * 0.5f, py + hdrH + 6f, rx0 - padX * 0.5f + 1f, py + ph - ftrH - 6f, pFill);
+                            tmpSrc.set(128, 98, 219, 192);
+                            tmpDst.set(rx0, ry0, rx0 + radW, ry0 + radH);
+                            c.drawBitmap(eng1AlphaBmp, tmpSrc, tmpDst, crispPaint);
+                            drawTxt(c, "N", rx0 + radW - 4f, ry0 + 11f, 10f, Color.rgb(255, 224, 112), Paint.Align.RIGHT);
                         }
                     }
                 } else if (hud == 1) {
@@ -2166,6 +2331,8 @@ public class MainActivity extends Activity {
                 int klo = 0x03ff & ~effLo;
                 int kxy = 0x2c00 & ~effXy;
                 nativeSetAnalog(analogLx, analogLy, analogRx);
+                boolean dodgeFree = (curGs == 1 && curHudId <= 0 && !singleSwapped && !inGameOptions);
+                nativeSetExtraBtns((dodgeFree && (physL2KeyDown || physL2AxisDown)) ? 1 : 0);
                 int vblanks = nativeStepFrame(klo, kxy, touchX, touchY, touchDown, eng0Bmp, eng1Bmp);
                 if (vblanks == 0) break;
                 if (nativeConsumeOptionsRequest() != 0) {

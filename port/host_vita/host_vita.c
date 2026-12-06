@@ -1664,9 +1664,11 @@ static void render_vita_overlays(uint32_t *fb, const PszFrontendUiState *fe, uin
                              : "D-PAD: NAVIGATE   X: SELECT   O: BACK   L/R: DETAIL   START: CLOSE");
             return;
         }
-        /* Live Field Gameplay (HUD[0]): Official DS Engine B HUD[0] widgets on the 3 corners! */
+        /* Live Field Gameplay (HUD[0]): Official DS Engine B HUD[0] widgets on the corners! */
         gxm_blit_256(&g_gxm.e1_tex[slot], 1, 0, 2, 128, 58, 12, 10, 256, 116);
-        gxm_blit_256(&g_gxm.e1_tex[slot], 1, 128, 98, 91, 94, VITA_W - 136 - 12, 10, 136, 141);
+        if (!g_fmap.visible) {
+            gxm_blit_256(&g_gxm.e1_tex[slot], 1, 128, 98, 91, 94, VITA_W - 136 - 12, 10, 136, 141);
+        }
         gxm_blit_256(&g_gxm.e1_tex[slot], 1, 128, 2, 128, 58, VITA_W - 256 - 12, VITA_H - 116 - 12, 256, 116);
         /* Positional Action Palette button badges (PS Vita: SQ / X / O) */
         {
@@ -1682,8 +1684,124 @@ static void render_vita_overlays(uint32_t *fb, const PszFrontendUiState *fe, uin
                 fb_draw_text(fb, k_vx[bi] - tw / 2, k_vy[bi] - 3, 1, 255, 255, 255, 255, k_vpal[bi]);
             }
         }
-        if (fe->target_active) {
-            gxm_blit_256(&g_gxm.e1_tex[slot], 1, 0, 97, 128, 65, 12, VITA_H - 130 - 12, 256, 130);
+        /* Native Party Member HP Bars (Kai, Sarisa, Ogi, Reve, Co-op allies) below Player Status HUD */
+        if (fe->party_count > 0) {
+            static const uint8_t k_vacc[3][3] = {
+                { 255, 120, 184 }, { 255, 214, 88 }, { 96, 242, 148 }
+            };
+            int pcnt = fe->party_count > 3 ? 3 : fe->party_count;
+            int px0 = 12, py0 = 134, cw = 210, rh = 28, rgap = 4;
+            for (int pi = 0; pi < pcnt; pi++) {
+                const PszPartyMember *pm = &fe->party[pi];
+                int ry = py0 + pi * (rh + rgap);
+                int hp = pm->hp < 0 ? 0 : pm->hp;
+                int mhp = pm->max_hp > 0 ? pm->max_hp : 1;
+                if (hp > mhp) hp = mhp;
+                int pct = (hp * 100) / mhp;
+                int is_ko = (hp == 0 && pm->max_hp > 0);
+                int is_away = (pm->flags != 0 && !is_ko);
+                const char *nm = pm->name[0] ? pm->name : "ALLY";
+
+                fb_fill_rect(fb, px0, ry, cw, rh, 12, 26, 52, is_away ? 172 : 215);
+                fb_draw_rect(fb, px0, ry, cw, rh, is_ko ? 220 : 104, is_ko ? 72 : 178, is_ko ? 82 : 232, 205);
+                fb_fill_rect(fb, px0 + 1, ry + 1, 4, rh - 2, k_vacc[pi][0], k_vacc[pi][1], k_vacc[pi][2], is_away ? 140 : 240);
+                fb_draw_text(fb, px0 + 9, ry + 4, 1,
+                             is_ko ? 255 : (is_away ? 176 : 238),
+                             is_ko ? 148 : (is_away ? 202 : 248),
+                             is_ko ? 148 : (is_away ? 228 : 255), 255, nm);
+                char pval[24];
+                if (is_ko) snprintf(pval, sizeof(pval), "KO");
+                else if (is_away) snprintf(pval, sizeof(pval), "AWAY");
+                else snprintf(pval, sizeof(pval), "%d/%d", hp, pm->max_hp);
+                int pvw = fb_text_width(pval, 1);
+                fb_draw_text(fb, px0 + cw - pvw - 7, ry + 4, 1,
+                             is_ko ? 255 : (pct <= 25 ? 255 : 204),
+                             is_ko ? 110 : (pct <= 25 ? 128 : 232),
+                             is_ko ? 110 : (pct <= 25 ? 118 : 255), 245, pval);
+                int bx = px0 + 9, bw = cw - 16, bh = 6, by = ry + rh - 10;
+                fb_fill_rect(fb, bx, by, bw, bh, 8, 16, 30, 235);
+                int fw = (bw * pct) / 100;
+                if (fw > 0) {
+                    uint8_t hr = (pct <= 25) ? 245 : (pct <= 50 ? 248 : 68);
+                    uint8_t hg = (pct <= 25) ? 74  : (pct <= 50 ? 196 : 232);
+                    uint8_t hb = (pct <= 25) ? 82  : (pct <= 50 ? 64  : 132);
+                    fb_fill_rect(fb, bx, by, fw, bh, hr, hg, hb, is_away ? 150 : 245);
+                }
+                fb_draw_rect(fb, bx, by, bw, bh, 84, 146, 198, 185);
+            }
+        }
+        /* Native Target / Enemy / Dropped Item / Object / NPC Info HUD (never sliced from VRAM!) */
+        if (fe->target_mode > 0 && fe->target_name[0]) {
+            int mode = fe->target_mode;
+            int has_desc = (fe->target_desc[0] != '\0');
+            int cw = 308, hdr_h = 18, ch = hdr_h + (has_desc ? 50 : 28);
+            int tx0 = 12, ty0 = VITA_H - ch - 12;
+            uint8_t ar = 96, ag = 204, ab = 255;
+            const char *tag = "TARGET";
+            const char *pill = NULL;
+            uint8_t pr = 110, pg = 200, pb = 255;
+            char epill[20]; epill[0] = '\0';
+            if (mode == 1) {
+                ar = 248; ag = 92; ab = 92; tag = "ENEMY";
+                if (fe->target_attr == 0)      { pill = "NATIVE";  pr = 96;  pg = 232; pb = 132; }
+                else if (fe->target_attr == 1) { pill = "BEAST";   pr = 255; pg = 188; pb = 72; }
+                else if (fe->target_attr == 2) { pill = "MACHINE"; pr = 96;  pg = 216; pb = 255; }
+                else if (fe->target_attr == 3) { pill = "DARK";    pr = 196; pg = 120; pb = 255; }
+            } else if (mode == 3) {
+                if (fe->target_attr == 4) { ar = 255; ag = 212; ab = 72; tag = "MESETA"; }
+                else {
+                    if (fe->target_attr == 0)      { tag = "WEAPON"; ar = 255; ag = 144; ab = 76; }
+                    else if (fe->target_attr == 1) { tag = "ARMOR";  ar = 104; ag = 184; ab = 255; }
+                    else if (fe->target_attr == 2) { tag = "UNIT";   ar = 188; ag = 136; ab = 255; }
+                    else                           { tag = "ITEM";   ar = 84;  ag = 232; ab = 168; }
+                    if (fe->target_extra > 1) {
+                        snprintf(epill, sizeof(epill), "x%d", fe->target_extra);
+                        pill = epill; pr = ar; pg = ag; pb = ab;
+                    }
+                }
+            } else if (mode == 2) { ar = 92; ag = 214; ab = 255; tag = "OBJECT"; }
+            else if (mode == 4)   { ar = 112; ag = 242; ab = 182; tag = "INTERACT"; }
+
+            fb_fill_rect(fb, tx0, ty0, cw, ch, 10, 22, 46, 224);
+            fb_fill_rect(fb, tx0 + 1, ty0 + 1, cw - 2, hdr_h, 18, 40, 78, 232);
+            fb_draw_rect(fb, tx0, ty0, cw, ch, ar, ag, ab, 225);
+            fb_fill_rect(fb, tx0 + 1, ty0 + 1, 4, ch - 2, ar, ag, ab, 250);
+            fb_draw_text(fb, tx0 + 10, ty0 + 5, 1, ar, ag, ab, 255, tag);
+            if (pill && pill[0]) {
+                int ppw = fb_text_width(pill, 1) + 10;
+                int ppx = tx0 + cw - ppw - 6;
+                fb_fill_rect(fb, ppx, ty0 + 3, ppw, 12, 14, 28, 54, 230);
+                fb_draw_rect(fb, ppx, ty0 + 3, ppw, 12, pr, pg, pb, 220);
+                fb_draw_text(fb, ppx + 5, ty0 + 5, 1, pr, pg, pb, 255, pill);
+            }
+            fb_draw_text(fb, tx0 + 10, ty0 + hdr_h + 6, 1, 246, 250, 255, 255, fe->target_name);
+            if (has_desc) {
+                int max_c = 46;
+                const char *src = fe->target_desc;
+                int len = (int)strlen(src);
+                char l1[64], l2[64];
+                l1[0] = '\0'; l2[0] = '\0';
+                if (len <= max_c) {
+                    snprintf(l1, sizeof(l1), "%s", src);
+                } else {
+                    int brk = max_c;
+                    while (brk > 8 && src[brk] != ' ') brk--;
+                    if (brk <= 8) brk = max_c;
+                    if (brk > 62) brk = 62;
+                    memcpy(l1, src, (size_t)brk); l1[brk] = '\0';
+                    const char *rest = src + brk;
+                    while (*rest == ' ') rest++;
+                    if ((int)strlen(rest) > max_c) {
+                        int cut = max_c - 3;
+                        memcpy(l2, rest, (size_t)cut);
+                        l2[cut] = '.'; l2[cut + 1] = '.'; l2[cut + 2] = '.'; l2[cut + 3] = '\0';
+                    } else {
+                        snprintf(l2, sizeof(l2), "%s", rest);
+                    }
+                }
+                fb_draw_text(fb, tx0 + 10, ty0 + hdr_h + 20, 1, 186, 224, 252, 245, l1);
+                if (l2[0]) fb_draw_text(fb, tx0 + 10, ty0 + hdr_h + 32, 1, 186, 224, 252, 240, l2);
+            }
         }
         const char *pname = (fe->active_slot >= 0 && fe->active_slot < 3 && fe->slots[fe->active_slot].name[0])
                           ? fe->slots[fe->active_slot].name : "HUNTER";
@@ -1694,105 +1812,127 @@ static void render_vita_overlays(uint32_t *fb, const PszFrontendUiState *fe, uin
         fb_draw_rect(fb, 174, 9, sw, 16, 132, 188, 232, 200);
         fb_draw_text(fb, 181, 14, 1, 240, 248, 255, 255, shelf);
 
-        /* Live non-blocking PSO Field Grid Map overlay (toggled via SELECT during gameplay) */
+        /* Adapted SELECT Map Overlay: replaces corner radar with Zone Radar (city/boss) or Grid+Radar (dungeons) */
         if (g_fmap.visible) {
-            int cols = g_fmap.is_grid ? (g_fmap.max_col - g_fmap.min_col + 1) : 1;
-            int rows = g_fmap.is_grid ? (g_fmap.max_row - g_fmap.min_row + 1) : 1;
-            if (cols < 1) cols = 1;
-            if (rows < 1) rows = 1;
-            int pad_x = 18, hdr_h = 24, ftr_h = 18;
-            int cell = 42, gap = 10;
-            while (cell > 16) {
-                int gw = cols * cell + (cols - 1) * gap + pad_x * 2;
-                int gh = rows * cell + (rows - 1) * gap + hdr_h + ftr_h + pad_x;
-                if (gw <= 490 && gh <= 350) break;
-                cell -= 2;
-                gap = (cell * 24) / 100; if (gap < 4) gap = 4;
-            }
-            int grid_w = cols * cell + (cols - 1) * gap;
-            int grid_h = rows * cell + (rows - 1) * gap;
-            int pw = grid_w + pad_x * 2;
-            if (pw < 210) pw = 210;
-            int ph = grid_h + hdr_h + ftr_h + pad_x;
-            int px = (VITA_W - pw) / 2;
-            int py = (VITA_H - ph) / 2;
-            int gx0 = px + (pw - grid_w) / 2;
-            int gy0 = py + hdr_h + pad_x / 2;
-
-            fb_fill_rect(fb, px, py, pw, ph, 8, 20, 44, 135);
-            fb_draw_rect(fb, px, py, pw, ph, 110, 205, 255, 185);
-            fb_fill_rect(fb, px + 1, py + 1, pw - 2, hdr_h, 18, 44, 86, 165);
-            const char *mtitle = g_fmap.is_grid ? "AREA MAP" : "SINGLE ZONE";
-            fb_draw_text(fb, px + 10, py + 8, 1, 224, 244, 255, 250, mtitle);
-            const char *mhint = "SELECT: HIDE";
-            fb_draw_text(fb, px + pw - fb_text_width(mhint, 1) - 10, py + ph - ftr_h + 5, 1,
-                         178, 222, 255, 225, mhint);
-
-            static const uint8_t kPCol[4][3] = {
-                { 255, 255, 255 }, { 255, 120, 184 }, { 255, 228, 94 }, { 92, 255, 141 }
-            };
-            for (int ri = 0; ri < g_fmap.room_count && ri < PSZ_MAP_MAX_ROOMS; ri++) {
-                const PszMapRoom *rm = &g_fmap.rooms[ri];
-                int rx = gx0 + (rm->col - g_fmap.min_col) * (cell + gap);
-                int ry = gy0 + (rm->row - g_fmap.min_row) * (cell + gap);
-                int is_cur = (rm->flags & PSZ_MAP_FLAG_CURRENT) != 0;
-                if (is_cur) {
-                    fb_fill_rect(fb, rx, ry, cell, cell, 64, 184, 255, 190);
-                    fb_draw_rect(fb, rx, ry, cell, cell, 235, 250, 255, 250);
-                    if (cell >= 16) fb_draw_rect(fb, rx + 1, ry + 1, cell - 2, cell - 2, 160, 235, 255, 220);
-                } else {
-                    fb_fill_rect(fb, rx, ry, cell, cell, 34, 108, 184, 138);
-                    fb_draw_rect(fb, rx, ry, cell, cell, 120, 214, 255, 210);
+            int hdr_h = 22, ftr_h = 18;
+            if (!g_fmap.is_grid) {
+                int rw = 198, rh = (rw * 94) / 91, inner = 10;
+                int pw = rw + inner * 2, ph = hdr_h + rh + ftr_h + inner * 2;
+                int px = VITA_W - pw - 12, py = 10;
+                fb_fill_rect(fb, px, py, pw, ph, 8, 22, 48, 178);
+                fb_fill_rect(fb, px + 1, py + 1, pw - 2, hdr_h, 16, 44, 88, 205);
+                fb_draw_rect(fb, px, py, pw, ph, 108, 208, 255, 220);
+                fb_draw_text(fb, px + 8, py + 7, 1, 228, 246, 255, 250, "ZONE RADAR");
+                fb_draw_text(fb, px + pw - 14, py + 7, 1, 255, 224, 112, 245, "N");
+                gxm_blit_256(&g_gxm.e1_tex[slot], 1, 128, 98, 91, 94, px + inner, py + hdr_h + inner, rw, rh);
+                const char *mhint = "SELECT: COMPACT";
+                fb_draw_text(fb, px + pw - fb_text_width(mhint, 1) - 8, py + ph - ftr_h + 5, 1,
+                             178, 224, 255, 235, mhint);
+            } else {
+                int cols = g_fmap.max_col - g_fmap.min_col + 1;
+                int rows = g_fmap.max_row - g_fmap.min_row + 1;
+                if (cols < 1) cols = 1;
+                if (rows < 1) rows = 1;
+                int pad_x = 12, rad_w = 148, rad_h = (rad_w * 94) / 91;
+                int cell = 36, gap = 10;
+                while (cell > 14) {
+                    int gw = cols * cell + (cols - 1) * gap;
+                    int gh = rows * cell + (rows - 1) * gap;
+                    if (gw <= 380 && gh <= 290) break;
+                    cell -= 2;
+                    gap = (cell * 28) / 100; if (gap < 4) gap = 4;
                 }
+                int grid_w = cols * cell + (cols - 1) * gap;
+                int grid_h = rows * cell + (rows - 1) * gap;
+                int pane_gw = grid_w > 150 ? grid_w : 150;
+                int ch = grid_h > rad_h ? grid_h : rad_h;
+                int pw = pad_x + pane_gw + pad_x + rad_w + pad_x;
+                int ph = hdr_h + pad_x + ch + pad_x + ftr_h;
+                int px = VITA_W - pw - 12, py = 10;
+                int gx0 = px + pad_x + (pane_gw - grid_w) / 2;
+                int gy0 = py + hdr_h + pad_x + (ch - grid_h) / 2;
+
+                fb_fill_rect(fb, px, py, pw, ph, 8, 20, 44, 172);
+                fb_fill_rect(fb, px + 1, py + 1, pw - 2, hdr_h, 16, 42, 84, 202);
+                fb_draw_rect(fb, px, py, pw, ph, 108, 208, 255, 215);
+                char mhdr[40];
+                snprintf(mhdr, sizeof(mhdr), "AREA MAP (%d)", g_fmap.room_count);
+                fb_draw_text(fb, px + 8, py + 7, 1, 228, 246, 255, 250, mhdr);
+                int fy = py + ph - ftr_h + 5;
+                fb_fill_rect(fb, px + 8, fy + 1, 5, 5, 72, 245, 168, 235);
+                fb_draw_text(fb, px + 15, fy, 1, 178, 224, 255, 220, "OPEN");
+                fb_fill_rect(fb, px + 46, fy + 1, 5, 5, 255, 76, 92, 240);
+                fb_draw_text(fb, px + 53, fy, 1, 178, 224, 255, 220, "LOCK");
+                fb_fill_rect(fb, px + 84, fy + 1, 5, 5, 255, 210, 76, 240);
+                fb_draw_text(fb, px + 91, fy, 1, 178, 224, 255, 220, "KEY");
+                const char *mhint = "SELECT: COMPACT";
+                fb_draw_text(fb, px + pw - fb_text_width(mhint, 1) - 8, fy, 1, 178, 224, 255, 235, mhint);
+
+                static const uint8_t kPCol[4][3] = {
+                    { 255, 255, 255 }, { 255, 120, 184 }, { 255, 228, 94 }, { 92, 255, 141 }
+                };
                 int dw = (cell * 30) / 100; if (dw < 4) dw = 4;
-                int dh = gap / 2 + 2;       if (dh < 3) dh = 3;
-                for (int d = 0; d < 4; d++) {
-                    uint8_t ds = (rm->doors >> (d * 2)) & 3u;
-                    if (ds == PSZ_MAP_DOOR_NONE) continue;
-                    uint8_t cr = 72, cg = 245, cb = 168;
-                    if (ds == PSZ_MAP_DOOR_LOCKED) { cr = 255; cg = 76;  cb = 92; }
-                    else if (ds == PSZ_MAP_DOOR_KEY) { cr = 255; cg = 210; cb = 76; }
-                    if (d == 0)      fb_fill_rect(fb, rx + (cell - dw) / 2, ry - dh + 1, dw, dh, cr, cg, cb, 235);
-                    else if (d == 1) fb_fill_rect(fb, rx + cell - 1, ry + (cell - dw) / 2, dh, dw, cr, cg, cb, 235);
-                    else if (d == 2) fb_fill_rect(fb, rx + (cell - dw) / 2, ry + cell - 1, dw, dh, cr, cg, cb, 235);
-                    else             fb_fill_rect(fb, rx - dh + 1, ry + (cell - dw) / 2, dh, dw, cr, cg, cb, 235);
+                int bhalf = (gap + 2) / 2 + 1;
+                for (int ri = 0; ri < g_fmap.room_count && ri < PSZ_MAP_MAX_ROOMS; ri++) {
+                    const PszMapRoom *rm = &g_fmap.rooms[ri];
+                    int rx = gx0 + (rm->col - g_fmap.min_col) * (cell + gap);
+                    int ry = gy0 + (rm->row - g_fmap.min_row) * (cell + gap);
+                    int is_cur = (rm->flags & PSZ_MAP_FLAG_CURRENT) != 0;
+                    for (int d = 0; d < 4; d++) {
+                        uint8_t ds = (rm->doors >> (d * 2)) & 3u;
+                        if (ds == PSZ_MAP_DOOR_NONE) continue;
+                        uint8_t cr = 72, cg = 245, cb = 168;
+                        if (ds == PSZ_MAP_DOOR_LOCKED) { cr = 255; cg = 76;  cb = 92; }
+                        else if (ds == PSZ_MAP_DOOR_KEY) { cr = 255; cg = 210; cb = 76; }
+                        if (d == 0)      fb_fill_rect(fb, rx + (cell - dw) / 2, ry - bhalf, dw, bhalf + 1, cr, cg, cb, 235);
+                        else if (d == 1) fb_fill_rect(fb, rx + cell - 1, ry + (cell - dw) / 2, bhalf + 1, dw, cr, cg, cb, 235);
+                        else if (d == 2) fb_fill_rect(fb, rx + (cell - dw) / 2, ry + cell - 1, dw, bhalf + 1, cr, cg, cb, 235);
+                        else             fb_fill_rect(fb, rx - bhalf, ry + (cell - dw) / 2, bhalf + 1, dw, cr, cg, cb, 235);
+                    }
+                    if (is_cur) {
+                        fb_fill_rect(fb, rx, ry, cell, cell, 56, 178, 255, 205);
+                        fb_draw_rect(fb, rx, ry, cell, cell, 240, 252, 255, 250);
+                        if (cell >= 16) fb_draw_rect(fb, rx + 1, ry + 1, cell - 2, cell - 2, 160, 236, 255, 230);
+                    } else {
+                        fb_fill_rect(fb, rx, ry, cell, cell, 26, 94, 168, 152);
+                        fb_draw_rect(fb, rx, ry, cell, cell, 114, 208, 255, 215);
+                    }
+                    int mk = (cell * 26) / 100; if (mk < 4) mk = 4;
+                    if (rm->flags & PSZ_MAP_FLAG_WARP_NEXT) fb_fill_rect(fb, rx + cell - mk - 3, ry + 3, mk, mk, 255, 186, 66, 245);
+                    if (rm->flags & PSZ_MAP_FLAG_WARP_BACK) fb_draw_rect(fb, rx + 3, ry + 3, mk, mk, 88, 255, 178, 240);
+                    if (rm->flags & (PSZ_MAP_FLAG_ARROW_BOSS | PSZ_MAP_FLAG_ARROW_EXIT)) {
+                        uint8_t cr = (rm->flags & PSZ_MAP_FLAG_ARROW_BOSS) ? 255 : 96;
+                        uint8_t cg = (rm->flags & PSZ_MAP_FLAG_ARROW_BOSS) ? 118 : 242;
+                        uint8_t cb = (rm->flags & PSZ_MAP_FLAG_ARROW_BOSS) ? 56  : 255;
+                        int aw = mk + 2;
+                        if (rm->arrow_dir == 0)      fb_fill_rect(fb, rx + (cell - aw) / 2, ry + 2, aw, 4, cr, cg, cb, 250);
+                        else if (rm->arrow_dir == 1) fb_fill_rect(fb, rx + cell - 6, ry + (cell - aw) / 2, 4, aw, cr, cg, cb, 250);
+                        else if (rm->arrow_dir == 2) fb_fill_rect(fb, rx + (cell - aw) / 2, ry + cell - 6, aw, 4, cr, cg, cb, 250);
+                        else                         fb_fill_rect(fb, rx + 2, ry + (cell - aw) / 2, 4, aw, cr, cg, cb, 250);
+                    }
+                    if (rm->flags & PSZ_MAP_FLAG_STATE_HEAL) fb_fill_rect(fb, rx + 3, ry + cell - mk - 2, mk, mk, 96, 255, 148, 240);
+                    int dot = (cell * 20) / 100; if (dot < 4) dot = 4;
+                    if (is_cur) {
+                        int cx = rx + cell / 2, cy = ry + cell / 2;
+                        float rad = (float)(g_fmap.player_yaw & 0xffff) * (6.2831853f / 65536.0f);
+                        float sx = sinf(rad), sy = -cosf(rad);
+                        fb_fill_rect(fb, cx - dot / 2, cy - dot / 2, dot, dot, 255, 255, 255, 255);
+                        fb_fill_rect(fb, cx + (int)(sx * (float)dot) - 2, cy + (int)(sy * (float)dot) - 2, 4, 4, 255, 234, 96, 255);
+                        fb_fill_rect(fb, cx + (int)(sx * (float)(dot + 4)) - 1, cy + (int)(sy * (float)(dot + 4)) - 1, 3, 3, 255, 210, 64, 255);
+                    }
+                    int pslot = 0;
+                    for (int p = 1; p < 4; p++) {
+                        if (!(rm->party_mask & (1u << p))) continue;
+                        fb_fill_rect(fb, rx + 4 + pslot * (dot + 2), ry + cell - dot - 3, dot, dot,
+                                     kPCol[p][0], kPCol[p][1], kPCol[p][2], 250);
+                        pslot++;
+                    }
                 }
-                int mk = (cell * 26) / 100; if (mk < 4) mk = 4;
-                if (rm->flags & PSZ_MAP_FLAG_WARP_NEXT) {
-                    fb_fill_rect(fb, rx + cell - mk - 3, ry + 3, mk, mk, 255, 186, 66, 245);
-                }
-                if (rm->flags & PSZ_MAP_FLAG_WARP_BACK) {
-                    fb_draw_rect(fb, rx + 3, ry + 3, mk, mk, 88, 255, 178, 240);
-                }
-                if (rm->flags & (PSZ_MAP_FLAG_ARROW_BOSS | PSZ_MAP_FLAG_ARROW_EXIT)) {
-                    uint8_t cr = (rm->flags & PSZ_MAP_FLAG_ARROW_BOSS) ? 255 : 96;
-                    uint8_t cg = (rm->flags & PSZ_MAP_FLAG_ARROW_BOSS) ? 118 : 242;
-                    uint8_t cb = (rm->flags & PSZ_MAP_FLAG_ARROW_BOSS) ? 56  : 255;
-                    int aw = mk + 2;
-                    if (rm->arrow_dir == 0)      fb_fill_rect(fb, rx + (cell - aw) / 2, ry + 2, aw, 4, cr, cg, cb, 250);
-                    else if (rm->arrow_dir == 1) fb_fill_rect(fb, rx + cell - 6, ry + (cell - aw) / 2, 4, aw, cr, cg, cb, 250);
-                    else if (rm->arrow_dir == 2) fb_fill_rect(fb, rx + (cell - aw) / 2, ry + cell - 6, aw, 4, cr, cg, cb, 250);
-                    else                         fb_fill_rect(fb, rx + 2, ry + (cell - aw) / 2, 4, aw, cr, cg, cb, 250);
-                }
-                if (rm->flags & PSZ_MAP_FLAG_STATE_HEAL) {
-                    fb_fill_rect(fb, rx + 3, ry + cell - mk - 2, mk, mk, 96, 255, 148, 240);
-                }
-                int dot = (cell * 20) / 100; if (dot < 4) dot = 4;
-                if (is_cur) {
-                    int cx = rx + cell / 2, cy = ry + cell / 2;
-                    fb_fill_rect(fb, cx - dot / 2, cy - dot / 2, dot, dot, 255, 255, 255, 255);
-                    float rad = (float)(g_fmap.player_yaw & 0xffff) * (6.2831853f / 65536.0f);
-                    int fx = cx + (int)(sinf(rad) * (float)(dot + 2));
-                    int fy = cy - (int)(cosf(rad) * (float)(dot + 2));
-                    fb_fill_rect(fb, fx - 2, fy - 2, 4, 4, 255, 232, 92, 255);
-                }
-                int pslot = 0;
-                for (int p = 1; p < 4; p++) {
-                    if (!(rm->party_mask & (1u << p))) continue;
-                    fb_fill_rect(fb, rx + 4 + pslot * (dot + 2), ry + cell - dot - 3, dot, dot,
-                                 kPCol[p][0], kPCol[p][1], kPCol[p][2], 250);
-                    pslot++;
-                }
+                int rx0 = px + pad_x + pane_gw + pad_x;
+                int ry0 = py + hdr_h + pad_x + (ch - rad_h) / 2;
+                fb_fill_rect(fb, rx0 - pad_x / 2, py + hdr_h + 6, 1, ch + pad_x * 2 - 12, 92, 178, 232, 140);
+                gxm_blit_256(&g_gxm.e1_tex[slot], 1, 128, 98, 91, 94, rx0, ry0, rad_w, rad_h);
+                fb_draw_text(fb, rx0 + rad_w - 10, ry0 + 2, 1, 255, 224, 112, 245, "N");
             }
         }
     }
@@ -2186,6 +2326,21 @@ static void poll_vita_input(struct w2c_env *env) {
             }
         }
         w2c_psz__game_psz_port_set_analog(env->game, (u32)alx, (u32)aly, (u32)arx);
+        {
+            u32 extra_btns = 0u;
+            if (!g_autotest_active && g_fe.gs == 1 && g_fe.hud_id <= 0 && !g_single_swapped && !g_vita_in_game_opt) {
+                /* Direct L2 Dodge Roll: PSTV/DS4 L2 trigger OR Back Touchpad Left Half on handheld Vita */
+                if ((b & SCE_CTRL_L2) != 0u) extra_btns |= 1u;
+                SceTouchData btd;
+                memset(&btd, 0, sizeof(btd));
+                if (sceTouchPeek(SCE_TOUCH_PORT_BACK, &btd, 1) > 0 && btd.reportNum > 0) {
+                    for (int ti = 0; ti < (int)btd.reportNum && ti < 4; ti++) {
+                        if (btd.report[ti].x < 960) { extra_btns |= 1u; break; }
+                    }
+                }
+            }
+            w2c_psz__game_psz_port_set_extra_btns(env->game, extra_btns);
+        }
     }
 
     env->cur_keyinput = ki;
@@ -2877,6 +3032,7 @@ int main(int argc, char *argv[]) {
     scePowerSetGpuXbarClockFrequency(166);
     sceCtrlSetSamplingMode(SCE_CTRL_MODE_ANALOG_WIDE);
     sceTouchSetSamplingState(SCE_TOUCH_PORT_FRONT, SCE_TOUCH_SAMPLING_STATE_START);
+    sceTouchSetSamplingState(SCE_TOUCH_PORT_BACK, SCE_TOUCH_SAMPLING_STATE_START);
     sceIoMkdir("ux0:data", 0777);
     sceIoMkdir(PSZ_DATA_DIR, 0777);
     {
