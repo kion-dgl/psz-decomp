@@ -139,14 +139,19 @@ typedef struct {
     int fps_mode;          /* 60 or 30 */
     int gpu_backend;       /* PSZ_GPU_AUTO / D3D11 / D3D12 / VULKAN / OPENGL / METAL / SOFTWARE */
     int rom_ready;         /* 1 if a valid ROM is already configured */
+    int assets_ready;      /* 1 if extracted assets (GLB/PNG/OGG/MPV) manifest is ready */
     int in_game_overlay;   /* 1 if opened via F1 while game is running */
     char rom_display[256]; /* basename or status string */
+    char assets_display[128]; /* extracted asset counts or prompt */
     char status_msg[256];
     int status_is_err;
 } PszSetupState;
 
 typedef int (*PszRomCandidateCb)(void *userdata, const char *path, char *err_out, size_t err_cap);
 typedef int (*PszRomBrowseCb)(void *userdata, char *out_path, size_t out_cap);
+typedef int (*PszExtractAssetsCb)(void *userdata, SDL_Window *win, SDL_Renderer *ren,
+                                  char *assets_disp_out, size_t disp_cap,
+                                  char *status_out, size_t status_cap);
 
 static const char *psz_layout_label(int m) {
     if (m == PSZ_LAYOUT_SINGLE) return "SINGLE SCREEN";
@@ -241,16 +246,203 @@ static SDL_Texture *psz_create_prompt_tex(SDL_Renderer *ren, int plat, int icon)
     return t;
 }
 
+#ifdef PSZ_EXTRACT_MAIN_H
+typedef struct {
+    const char      *rom_path;
+    const char      *out_dir;
+    PszExtractOpts   opts;
+    PszExtractStats  stats;
+    SDL_mutex       *mu;
+    int              stage;
+    int              done;
+    int              total;
+    char             stage_label[96];
+    char             item[256];
+    volatile int     cancel_flag;
+    volatile int     finished;
+} PszExtractThreadCtx;
+
+static void psz_extract_ui_prog_cb(int stage, const char *stage_label,
+                                   int done, int total, const char *item, void *user) {
+    PszExtractThreadCtx *c = (PszExtractThreadCtx *)user;
+    if (!c || !c->mu) return;
+    SDL_LockMutex(c->mu);
+    c->stage = stage;
+    c->done = done;
+    c->total = total > 0 ? total : 1;
+    snprintf(c->stage_label, sizeof(c->stage_label), "%s", stage_label ? stage_label : "");
+    snprintf(c->item, sizeof(c->item), "%s", item ? item : "");
+    SDL_UnlockMutex(c->mu);
+}
+
+static int SDLCALL psz_extract_worker_thread(void *data) {
+    PszExtractThreadCtx *c = (PszExtractThreadCtx *)data;
+    psz_extract_all_assets(c->rom_path, c->out_dir, &c->opts,
+                           psz_extract_ui_prog_cb, c, &c->cancel_flag, &c->stats);
+    c->finished = 1;
+    return 0;
+}
+
+/* Modal SDL2 Progress Screen for One-Step ROM Asset Extraction (GLB / PNG / OGG / MPV).
+ * Returns 1 if completed cleanly, 0 if cancelled or failed.
+ */
+static int psz_run_extract_progress_ui(SDL_Window *win, SDL_Renderer *ren,
+                                       const char *rom_path, const char *out_dir,
+                                       const PszExtractOpts *opts_in, PszExtractStats *stats_out) {
+    if (!win || !ren || !rom_path || !out_dir) return 0;
+    PszExtractThreadCtx *ctx = (PszExtractThreadCtx *)calloc(1, sizeof(PszExtractThreadCtx));
+    if (!ctx) return 0;
+    ctx->rom_path = rom_path;
+    ctx->out_dir = out_dir;
+    ctx->opts = opts_in ? *opts_in : psz_extract_default_opts();
+    ctx->mu = SDL_CreateMutex();
+    snprintf(ctx->stage_label, sizeof(ctx->stage_label), "PREPARING ASSET EXTRACTION...");
+    ctx->total = 1;
+
+    uint32_t t0_ms = SDL_GetTicks();
+    SDL_Thread *th = SDL_CreateThread(psz_extract_worker_thread, "psz_extract", ctx);
+    if (!th) {
+        psz_extract_all_assets(rom_path, out_dir, &ctx->opts, NULL, NULL, NULL, &ctx->stats);
+        ctx->finished = 1;
+    }
+
+    SDL_SetRenderDrawBlendMode(ren, SDL_BLENDMODE_BLEND);
+    while (!ctx->finished) {
+        SDL_Event ev;
+        while (SDL_PollEvent(&ev)) {
+            if (ev.type == SDL_QUIT) {
+                ctx->cancel_flag = 1;
+            } else if (ev.type == SDL_KEYDOWN && ev.key.keysym.sym == SDLK_ESCAPE) {
+                ctx->cancel_flag = 1;
+            } else if (ev.type == SDL_CONTROLLERBUTTONDOWN && ev.cbutton.button == SDL_CONTROLLER_BUTTON_B) {
+                ctx->cancel_flag = 1;
+            }
+        }
+
+        int stage = 0, done = 0, total = 1;
+        char slbl[96], itm[256];
+        SDL_LockMutex(ctx->mu);
+        stage = ctx->stage;
+        done = ctx->done;
+        total = ctx->total > 0 ? ctx->total : 1;
+        snprintf(slbl, sizeof(slbl), "%s", ctx->stage_label);
+        snprintf(itm, sizeof(itm), "%s", ctx->item);
+        SDL_UnlockMutex(ctx->mu);
+
+        int ww = 960, wh = 544;
+        SDL_GetRendererOutputSize(ren, &ww, &wh);
+        int pw = (ww * 80) / 100;
+        if (pw > 820) pw = 820;
+        if (pw < 420) pw = ww - 24;
+        int ph = (wh * 62) / 100;
+        if (ph > 380) ph = 380;
+        if (ph < 260) ph = wh - 24;
+        int px = (ww - pw) / 2;
+        int py = (wh - ph) / 2;
+        int ts = (pw >= 640 && ph >= 300) ? 2 : 1;
+
+        SDL_SetRenderDrawColor(ren, 10, 15, 28, 255);
+        SDL_RenderClear(ren);
+        SDL_Rect top_glow = { 0, 0, ww, 4 };
+        SDL_SetRenderDrawColor(ren, 56, 189, 248, 255);
+        SDL_RenderFillRect(ren, &top_glow);
+
+        SDL_Rect card = { px, py, pw, ph };
+        SDL_SetRenderDrawColor(ren, 18, 26, 44, 255);
+        SDL_RenderFillRect(ren, &card);
+        SDL_SetRenderDrawColor(ren, 56, 189, 248, 255);
+        SDL_RenderDrawRect(ren, &card);
+
+        psz_ui_draw_text(ren, px + 24, py + 20, ts, 56, 189, 248, 255, "PHANTASY STAR ZERO - ONE-STEP ASSET SETUP");
+        psz_ui_draw_text(ren, px + 24, py + 20 + 12 * ts, 1, 148, 163, 184, 255,
+                         "EXTRACTING GLB 3D MODELS, PNG TEXTURES, OGG AUDIO & MPV CUTSCENES FROM YOUR ROM");
+
+        /* Stage progress math (weighted across 4 stages: PNG 15%, GLB 15%, OGG 55%, MPV 15%) */
+        float st_frac = (float)done / (float)total;
+        if (st_frac < 0.0f) st_frac = 0.0f;
+        if (st_frac > 1.0f) st_frac = 1.0f;
+        float overall = 0.0f;
+        if (stage == PSZ_EXTRACT_STAGE_PNG)      overall = 0.02f + 0.14f * st_frac;
+        else if (stage == PSZ_EXTRACT_STAGE_GLB) overall = 0.16f + 0.14f * st_frac;
+        else if (stage == PSZ_EXTRACT_STAGE_OGG) overall = 0.30f + 0.55f * st_frac;
+        else if (stage == PSZ_EXTRACT_STAGE_MPV) overall = 0.85f + 0.14f * st_frac;
+        else if (stage >= PSZ_EXTRACT_STAGE_DONE) overall = 1.0f;
+        else overall = 0.02f;
+        int pct = (int)(overall * 100.0f + 0.5f);
+        if (pct > 100) pct = 100;
+
+        uint32_t elapsed_s = (SDL_GetTicks() - t0_ms) / 1000u;
+        char step_hdr[160];
+        int st_num = (stage >= 1 && stage <= 4) ? stage : (stage >= 5 ? 4 : 1);
+        snprintf(step_hdr, sizeof(step_hdr), "STAGE %d/4: %s  (%d%% - %02u:%02u)",
+                 st_num, slbl, pct, elapsed_s / 60u, elapsed_s % 60u);
+        int by = py + ph / 2 - 36;
+        psz_ui_draw_text(ren, px + 24, by - 22, ts > 1 ? 2 : 1, 240, 248, 255, 255, step_hdr);
+
+        /* Overall progress bar */
+        SDL_Rect bar_bg = { px + 24, by + 6, pw - 48, 26 };
+        SDL_SetRenderDrawColor(ren, 12, 20, 36, 255);
+        SDL_RenderFillRect(ren, &bar_bg);
+        SDL_SetRenderDrawColor(ren, 45, 72, 118, 255);
+        SDL_RenderDrawRect(ren, &bar_bg);
+
+        int fill_w = (int)((float)(bar_bg.w - 4) * overall);
+        if (fill_w > 0) {
+            SDL_Rect bar_fg = { bar_bg.x + 2, bar_bg.y + 2, fill_w, bar_bg.h - 4 };
+            SDL_SetRenderDrawColor(ren, ctx->cancel_flag ? 245 : 56, ctx->cancel_flag ? 158 : 189, ctx->cancel_flag ? 11 : 248, 255);
+            SDL_RenderFillRect(ren, &bar_fg);
+        }
+
+        /* Stage sub-bar */
+        SDL_Rect sbar_bg = { px + 24, by + 40, pw - 48, 10 };
+        SDL_SetRenderDrawColor(ren, 12, 20, 36, 255);
+        SDL_RenderFillRect(ren, &sbar_bg);
+        int sfill_w = (int)((float)(sbar_bg.w - 2) * st_frac);
+        if (sfill_w > 0) {
+            SDL_Rect sbar_fg = { sbar_bg.x + 1, sbar_bg.y + 1, sfill_w, sbar_bg.h - 2 };
+            SDL_SetRenderDrawColor(ren, 74, 222, 128, 255);
+            SDL_RenderFillRect(ren, &sbar_fg);
+        }
+
+        /* Current item line (truncate from left if long) */
+        char item_disp[112];
+        size_t ilen = strlen(itm);
+        if (ilen > 76) snprintf(item_disp, sizeof(item_disp), "[%d/%d] ...%s", done, total, itm + (ilen - 70));
+        else           snprintf(item_disp, sizeof(item_disp), "[%d/%d] %s", done, total, itm);
+        psz_ui_draw_text(ren, px + 24, by + 62, 1, 148, 163, 184, 255, item_disp);
+
+        const char *foot = ctx->cancel_flag ? "CANCELLING... FINISHING CURRENT FILE"
+                                            : "PRESS ESC OR CONTROLLER B TO SKIP/CANCEL (YOU CAN RE-RUN ANYTIME IN F1 SETUP)";
+        psz_ui_draw_text(ren, px + 24, py + ph - 28, 1,
+                         ctx->cancel_flag ? 250 : 120,
+                         ctx->cancel_flag ? 204 : 140,
+                         ctx->cancel_flag ? 21  : 170, 255, foot);
+
+        SDL_RenderPresent(ren);
+        SDL_Delay(16);
+    }
+
+    if (th) SDL_WaitThread(th, NULL);
+    int ok = ctx->stats.ok && !ctx->stats.cancelled;
+    if (stats_out) *stats_out = ctx->stats;
+    if (ctx->mu) SDL_DestroyMutex(ctx->mu);
+    free(ctx);
+    return ok;
+}
+#endif /* PSZ_EXTRACT_MAIN_H */
+
 /* Modal SDL2 Setup & Config Screen.
  * Returns: 1 = Launch / Resume game, 0 = Quit / Cancelled.
  */
 static int psz_run_setup_screen(SDL_Window *win, SDL_Renderer *ren, SDL_GameController *pad,
                                 PszSetupState *st, int max_scale,
-                                PszRomCandidateCb on_rom_file, PszRomBrowseCb on_browse, void *cb_ctx) {
+                                PszRomCandidateCb on_rom_file, PszRomBrowseCb on_browse,
+                                PszExtractAssetsCb on_extract_assets, void *cb_ctx) {
     if (!win || !ren || !st) return st && st->rom_ready ? 1 : 0;
 
     enum {
         ROW_ROM = 0,
+        ROW_EXTRACT_ASSETS,
         ROW_SCREEN_MODE,
         ROW_WIDESCREEN,
         ROW_HUD_PROMPTS,
@@ -354,7 +546,7 @@ static int psz_run_setup_screen(SDL_Window *win, SDL_Renderer *ren, SDL_GameCont
                 int my = (int)((float)ev.button.y * sy_scale);
                 if (mx >= px + 16 && mx <= px + panel_w - 16 && my >= list_y && my < list_y + ROW_COUNT * row_h) {
                     sel = (my - list_y) / row_h;
-                    if (sel == ROW_ROM || sel == ROW_LAUNCH) activate = 1;
+                    if (sel == ROW_ROM || sel == ROW_EXTRACT_ASSETS || sel == ROW_LAUNCH) activate = 1;
                     else move_x = 1;
                 }
             }
@@ -374,7 +566,7 @@ static int psz_run_setup_screen(SDL_Window *win, SDL_Renderer *ren, SDL_GameCont
 
         if (move_y != 0) sel = (sel + move_y + ROW_COUNT) % ROW_COUNT;
 
-        if (move_x != 0 || (activate && sel != ROW_ROM && sel != ROW_LAUNCH)) {
+        if (move_x != 0 || (activate && sel != ROW_ROM && sel != ROW_EXTRACT_ASSETS && sel != ROW_LAUNCH)) {
             int dir = (move_x < 0) ? -1 : 1;
             switch (sel) {
             case ROW_SCREEN_MODE:
@@ -425,8 +617,36 @@ static int psz_run_setup_screen(SDL_Window *win, SDL_Renderer *ren, SDL_GameCont
                     st->status_is_err = 1;
                 }
             }
+        } else if (activate && sel == ROW_EXTRACT_ASSETS) {
+            if (!st->rom_ready) {
+                snprintf(st->status_msg, sizeof(st->status_msg), "DROP OR BROWSE YOUR .NDS ROM FIRST BEFORE EXTRACTING!");
+                st->status_is_err = 1;
+                sel = ROW_ROM;
+            } else if (on_extract_assets) {
+                char disp[128] = {0}, smsg[256] = {0};
+                int ok = on_extract_assets(cb_ctx, win, ren, disp, sizeof(disp), smsg, sizeof(smsg));
+                if (disp[0]) snprintf(st->assets_display, sizeof(st->assets_display), "%s", disp);
+                if (ok) {
+                    st->assets_ready = 1;
+                    snprintf(st->status_msg, sizeof(st->status_msg), "%s",
+                             smsg[0] ? smsg : "ALL ASSETS EXTRACTED (GLB/PNG/OGG/MPV)!");
+                    st->status_is_err = 0;
+                    sel = ROW_LAUNCH;
+                } else {
+                    snprintf(st->status_msg, sizeof(st->status_msg), "%s",
+                             smsg[0] ? smsg : "ASSET EXTRACTION CANCELLED OR INCOMPLETE.");
+                    st->status_is_err = 1;
+                }
+            }
         } else if (activate && sel == ROW_LAUNCH) {
             if (st->rom_ready) {
+                if (!st->in_game_overlay && !st->assets_ready && on_extract_assets) {
+                    char disp[128] = {0}, smsg[256] = {0};
+                    if (on_extract_assets(cb_ctx, win, ren, disp, sizeof(disp), smsg, sizeof(smsg))) {
+                        st->assets_ready = 1;
+                    }
+                    if (disp[0]) snprintf(st->assets_display, sizeof(st->assets_display), "%s", disp);
+                }
                 ret_code = 1;
                 goto done;
             } else {
@@ -478,8 +698,11 @@ static int psz_run_setup_screen(SDL_Window *win, SDL_Renderer *ren, SDL_GameCont
                 SDL_SetRenderDrawColor(ren, is_sel ? 125 : 56, is_sel ? 211 : 189, 252, 255);
                 SDL_RenderDrawRect(ren, &rbox);
                 const char *ltxt = st->in_game_overlay ? "[ APPLY & RESUME GAME ]"
-                                                       : (st->rom_ready ? "[ LAUNCH PHANTASY STAR ZERO ]"
-                                                                        : "[ SELECT .NDS ROM TO LAUNCH ]");
+                                                       : (st->rom_ready
+                                                          ? ((!st->assets_ready && on_extract_assets)
+                                                             ? "[ EXTRACT ASSETS & LAUNCH ]"
+                                                             : "[ LAUNCH PHANTASY STAR ZERO ]")
+                                                          : "[ SELECT .NDS ROM TO LAUNCH ]");
                 int tw = psz_ui_text_width(ltxt, ts);
                 psz_ui_draw_text(ren, rbox.x + (rbox.w - tw) / 2, rbox.y + (rbox.h - 7 * ts) / 2, ts,
                                  255, 255, 255, 255, ltxt);
@@ -503,6 +726,13 @@ static int psz_run_setup_screen(SDL_Window *win, SDL_Renderer *ren, SDL_GameCont
                 lbl = "NDS ROM FILE";
                 snprintf(val_buf, sizeof(val_buf), "%s",
                          st->rom_ready ? st->rom_display : "DROP .NDS HERE OR PRESS ENTER TO BROWSE");
+                break;
+            case ROW_EXTRACT_ASSETS:
+                lbl = "GAME ASSETS";
+                snprintf(val_buf, sizeof(val_buf), "%s",
+                         st->assets_display[0] ? st->assets_display
+                                               : (st->assets_ready ? "EXTRACTED (ENTER TO RE-EXTRACT)"
+                                                                   : "NOT EXTRACTED (ENTER TO EXTRACT ALL)"));
                 break;
             case ROW_SCREEN_MODE:
                 lbl = "SCREEN MODE";
@@ -547,9 +777,10 @@ static int psz_run_setup_screen(SDL_Window *win, SDL_Renderer *ren, SDL_GameCont
             uint8_t lb = dimmed ? 139 : (is_sel ? 255 : 225);
             psz_ui_draw_text(ren, rbox.x + 14, ty, ts, lr, lg, lb, 255, lbl);
 
-            uint8_t vr = (r == ROW_ROM && st->rom_ready) ? 74 : (dimmed ? 90 : 56);
-            uint8_t vg = (r == ROW_ROM && st->rom_ready) ? 222 : (dimmed ? 105 : 189);
-            uint8_t vb = (r == ROW_ROM && st->rom_ready) ? 128 : (dimmed ? 128 : 248);
+            int is_ready_row = (r == ROW_ROM && st->rom_ready) || (r == ROW_EXTRACT_ASSETS && st->assets_ready);
+            uint8_t vr = is_ready_row ? 74 : (dimmed ? 90 : 56);
+            uint8_t vg = is_ready_row ? 222 : (dimmed ? 105 : 189);
+            uint8_t vb = is_ready_row ? 128 : (dimmed ? 128 : 248);
             int vw = psz_ui_text_width(val_buf, ts);
             int vx = rbox.x + rbox.w - vw - 14;
             if (vx < rbox.x + 180) vx = rbox.x + 180;

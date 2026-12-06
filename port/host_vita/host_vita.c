@@ -36,6 +36,7 @@
 #include "psz_gx3d.h"
 #include "vita_gxm.h"
 #include "psz_audio.h"
+#include "extract/psz_extract_main.h"
 #include "psz_frontend_state.h"
 void psz_vita_log(const char *msg);
 #define PSZ_VWS_LOG(msg) psz_vita_log(msg)
@@ -62,8 +63,9 @@ void psz_vita_log(const char *msg);
 #define SAVE_BYTES    65536u
 #define AUDIO_SAMPLES 1024
 
-#define PSZ_DATA_DIR  "ux0:data/psz"
-#define PSZ_SAVE_PATH "ux0:data/psz/psz_save.sav"
+#define PSZ_DATA_DIR   "ux0:data/psz"
+#define PSZ_ASSETS_DIR "ux0:data/psz/extracted"
+#define PSZ_SAVE_PATH  "ux0:data/psz/psz_save.sav"
 #define PSZ_LOG_PATH  "ux0:data/psz/psz_vita.log"
 #define PSZ_CFG_PATH  "ux0:data/psz/psz_vita.cfg"
 
@@ -2630,6 +2632,210 @@ static void show_status_screen(const char *title, const char *l1, const char *l2
     }
 }
 
+typedef struct {
+    const char      *rom_path;
+    const char      *out_dir;
+    PszExtractOpts   opts;
+    PszExtractStats  stats;
+    SceUID           mtx;
+    int              stage;
+    int              done;
+    int              total;
+    char             stage_label[96];
+    char             item[256];
+    volatile int     cancel_flag;
+    volatile int     finished;
+} VitaExtractCtx;
+
+static void vita_extract_prog_cb(int stage, const char *stage_label,
+                                 int done, int total, const char *item, void *user) {
+    VitaExtractCtx *c = (VitaExtractCtx *)user;
+    if (!c) return;
+    if (c->mtx >= 0) sceKernelLockMutex(c->mtx, 1, NULL);
+    c->stage = stage;
+    c->done = done;
+    c->total = total > 0 ? total : 1;
+    snprintf(c->stage_label, sizeof(c->stage_label), "%s", stage_label ? stage_label : "");
+    snprintf(c->item, sizeof(c->item), "%s", item ? item : "");
+    if (c->mtx >= 0) sceKernelUnlockMutex(c->mtx, 1);
+}
+
+static int vita_extract_worker(SceSize args, void *argp) {
+    (void)args;
+    VitaExtractCtx *c = *(VitaExtractCtx **)argp;
+    psz_extract_all_assets(c->rom_path, c->out_dir, &c->opts,
+                           vita_extract_prog_cb, c, &c->cancel_flag, &c->stats);
+    c->finished = 1;
+    return 0;
+}
+
+static void vita_run_asset_extraction_ui(const char *rom_path, const char *out_dir, int force_overwrite) {
+    VitaExtractCtx *ctx = (VitaExtractCtx *)calloc(1, sizeof(VitaExtractCtx));
+    if (!ctx) return;
+    ctx->rom_path = rom_path;
+    ctx->out_dir = out_dir;
+    ctx->opts = psz_extract_default_opts();
+    ctx->opts.fast_mode = 1;                  /* Compact fast audio set tailored for PS Vita flash storage */
+    ctx->opts.skip_existing = !force_overwrite; /* Resume seamlessly if a previous run was interrupted! */
+    ctx->mtx = sceKernelCreateMutex("psz_ext_mtx", 0, 0, NULL);
+    ctx->total = 1;
+    snprintf(ctx->stage_label, sizeof(ctx->stage_label), "OPENING ROM & NITROFS...");
+
+    /* Lock ALL Vita power timers (auto-suspend + OLED off + OLED dim) so Vita NEVER sleeps during setup! */
+    sceKernelPowerLock(SCE_KERNEL_POWER_TICK_DEFAULT);
+    sceKernelPowerTick(SCE_KERNEL_POWER_TICK_DEFAULT);
+
+    psz_vita_log("[extract] Starting one-step ROM asset extraction -> ux0:data/psz/extracted\n");
+    uint64_t t0_us = sceKernelGetProcessTimeWide();
+
+    /* Run extractor on Core 1 with 512 KiB stack so SceGxm UI stays responsive */
+    SceUID th = sceKernelCreateThread("psz_extract", vita_extract_worker, 0x60, 0x80000, 0,
+                                      SCE_KERNEL_CPU_MASK_USER_1, NULL);
+    if (th >= 0) {
+        sceKernelStartThread(th, sizeof(ctx), &ctx);
+    } else {
+        psz_extract_all_assets(rom_path, out_dir, &ctx->opts, NULL, NULL, NULL, &ctx->stats);
+        ctx->finished = 1;
+    }
+
+    uint32_t frame = 0;
+    while (!ctx->finished) {
+        frame++;
+        if ((frame % 8u) == 1u) {
+            /* Continuously reset EVERY Vita power/screen timer (~every 0.5s) */
+            sceKernelPowerTick(SCE_KERNEL_POWER_TICK_DEFAULT);
+            sceKernelPowerTick(SCE_KERNEL_POWER_TICK_DISABLE_AUTO_SUSPEND);
+            sceKernelPowerTick(SCE_KERNEL_POWER_TICK_DISABLE_OLED_OFF);
+            sceKernelPowerTick(SCE_KERNEL_POWER_TICK_DISABLE_OLED_DIMMING);
+        }
+
+        /* Allow skipping/cancelling with CIRCLE after 1s grace period */
+        if (frame > 16u && !ctx->cancel_flag) {
+            SceCtrlData pad;
+            memset(&pad, 0, sizeof(pad));
+            sceCtrlPeekBufferPositive(0, &pad, 1);
+            if (pad.buttons & SCE_CTRL_CIRCLE) {
+                ctx->cancel_flag = 1;
+            }
+        }
+
+        int stage = 0, done = 0, total = 1;
+        char slbl[96], itm[256];
+        if (ctx->mtx >= 0) sceKernelLockMutex(ctx->mtx, 1, NULL);
+        stage = ctx->stage;
+        done = ctx->done;
+        total = ctx->total > 0 ? ctx->total : 1;
+        snprintf(slbl, sizeof(slbl), "%s", ctx->stage_label);
+        snprintf(itm, sizeof(itm), "%s", ctx->item);
+        if (ctx->mtx >= 0) sceKernelUnlockMutex(ctx->mtx, 1);
+
+        float st_frac = (float)done / (float)total;
+        if (st_frac < 0.0f) st_frac = 0.0f;
+        if (st_frac > 1.0f) st_frac = 1.0f;
+        float overall = 0.02f;
+        if      (stage == PSZ_EXTRACT_STAGE_PNG) overall = 0.02f + 0.35f * st_frac;
+        else if (stage == PSZ_EXTRACT_STAGE_GLB) overall = 0.37f + 0.25f * st_frac;
+        else if (stage == PSZ_EXTRACT_STAGE_OGG) overall = 0.62f + 0.34f * st_frac;
+        else if (stage == PSZ_EXTRACT_STAGE_MPV) overall = 0.96f + 0.03f * st_frac;
+        else if (stage >= PSZ_EXTRACT_STAGE_DONE) overall = 1.0f;
+        int pct = (int)(overall * 100.0f + 0.5f);
+        if (pct > 100) pct = 100;
+
+        uint32_t elapsed_s = (uint32_t)((sceKernelGetProcessTimeWide() - t0_us) / 1000000ULL);
+        int st_num = (stage >= 1 && stage <= 4) ? stage : (stage >= 5 ? 4 : 1);
+
+        uint32_t slot = g_gxm.back_idx;
+        ensure_studio_bg_tex(slot, 0);
+        gxm_begin_frame(0.75f, 0.85f, 0.93f, 1.0f);
+        gxm_push_2d_quad(&g_gxm.bg_tex[slot], 0, 0, 0, (float)VITA_W, (float)VITA_H,
+                         0.0f, 0.0f, 340.0f / 344.0f, 1.0f, 0xffffffffu);
+
+        draw_psz_win(NULL, 90, 92, 780, 344, "PHANTASY STAR ZERO - ONE-STEP ASSET SETUP (V0.8.0)");
+        fb_fill_rect(NULL, 108, 146, 744, 272, 18, 28, 48, 236);
+        fb_draw_rect(NULL, 108, 146, 744, 272, 100, 165, 224, 230);
+
+        fb_draw_text(NULL, 128, 164, 1, 168, 212, 248, 255,
+                     "UNPACKING PNG TEXTURES, GLB 3D MODELS, OGG AUDIO & MOVIES FROM ROM");
+
+        char hdr[160];
+        snprintf(hdr, sizeof(hdr), "STAGE %d/4: %s  (%d%% - %02u:%02u)",
+                 st_num, slbl, pct, elapsed_s / 60u, elapsed_s % 60u);
+        fb_draw_text(NULL, 128, 194, 2, 244, 250, 255, 255, hdr);
+
+        /* Overall progress bar */
+        int bx = 128, by = 232, bw = 704, bh = 30;
+        fb_fill_rect(NULL, bx, by, bw, bh, 10, 18, 34, 255);
+        fb_draw_rect(NULL, bx, by, bw, bh, 72, 128, 188, 255);
+        int fw = (int)((float)(bw - 4) * overall);
+        if (fw > 0) {
+            fb_fill_rect(NULL, bx + 2, by + 2, fw, bh - 4,
+                         ctx->cancel_flag ? 245 : 56,
+                         ctx->cancel_flag ? 158 : 189,
+                         ctx->cancel_flag ? 11  : 248, 255);
+        }
+
+        /* Stage sub-bar */
+        int sby = by + 40;
+        fb_fill_rect(NULL, bx, sby, bw, 12, 10, 18, 34, 255);
+        int sfw = (int)((float)(bw - 2) * st_frac);
+        if (sfw > 0) {
+            fb_fill_rect(NULL, bx + 1, sby + 1, sfw, 10, 74, 222, 128, 255);
+        }
+
+        /* Current item line */
+        char item_disp[128];
+        size_t ilen = strlen(itm);
+        if (ilen > 64) snprintf(item_disp, sizeof(item_disp), "[%d/%d] ...%s", done, total, itm + (ilen - 58));
+        else           snprintf(item_disp, sizeof(item_disp), "[%d/%d] %s", done, total, itm);
+        fb_draw_text(NULL, 128, sby + 24, 1, 186, 210, 236, 255, item_disp);
+
+        fb_draw_text(NULL, 128, sby + 48, 1, 132, 178, 218, 255,
+                     "OUTPUT: UX0:DATA/PSZ/EXTRACTED   (FIRST LAUNCH ONLY - CACHED AFTERWARD)");
+        fb_draw_text(NULL, 128, sby + 70, 1,
+                     ctx->cancel_flag ? 250 : 148,
+                     ctx->cancel_flag ? 204 : 180,
+                     ctx->cancel_flag ? 21  : 210, 255,
+                     ctx->cancel_flag ? "CANCELLING... FINISHING CURRENT FILE"
+                                      : "KEEP VITA AWAKE - AUTO-SLEEP DISABLED DURING EXTRACTION");
+
+        draw_hint_bar(NULL, "CIRCLE: SKIP & LAUNCH GAME   (HOLD L+R ON BOOT TO RE-EXTRACT)");
+        gxm_end_frame();
+        sceKernelDelayThread(50000); /* ~15 FPS UI so Core 0 frees bus/I/O for Core 1 */
+    }
+
+    if (th >= 0) {
+        sceKernelWaitThreadEnd(th, NULL, NULL);
+        sceKernelDeleteThread(th);
+    }
+    sceKernelPowerUnlock(SCE_KERNEL_POWER_TICK_DEFAULT);
+
+    uint32_t total_s = (uint32_t)((sceKernelGetProcessTimeWide() - t0_us) / 1000000ULL);
+    char logmsg[256];
+    snprintf(logmsg, sizeof(logmsg),
+             "[extract] DONE ok=%d cancelled=%d time=%us png=%d glb=%d (tris=%d) ogg=%d mpv=%d mods=%d err='%s'\n",
+             ctx->stats.ok, ctx->stats.cancelled, total_s,
+             ctx->stats.png_count, ctx->stats.glb_count, ctx->stats.glb_tris,
+             ctx->stats.ogg_count, ctx->stats.mpv_count, ctx->stats.mpv_skipped_no_ffmpeg,
+             ctx->stats.error);
+    psz_vita_log(logmsg);
+
+    if (ctx->stats.ok && !ctx->stats.cancelled) {
+        char sum1[128], sum2[128];
+        snprintf(sum1, sizeof(sum1), "%d PNG  /  %d GLB  /  %d OGG  /  %d MOVIES",
+                 ctx->stats.png_count, ctx->stats.glb_count, ctx->stats.ogg_count,
+                 ctx->stats.mpv_count + ctx->stats.mpv_skipped_no_ffmpeg);
+        snprintf(sum2, sizeof(sum2), "COMPLETED IN %02u:%02u -> UX0:DATA/PSZ/EXTRACTED",
+                 total_s / 60u, total_s % 60u);
+        for (int i = 0; i < 75; i++) {
+            show_status_screen("ASSET EXTRACTION COMPLETE!", sum1, sum2,
+                               "BOOTING PHANTASY STAR ZERO...", "CACHED FOR INSTANT FUTURE BOOTS");
+        }
+    }
+
+    if (ctx->mtx >= 0) sceKernelDeleteMutex(ctx->mtx);
+    free(ctx);
+}
+
 static int boot_psz_from_rom(SceUID rom_fd, uint32_t rom_size) {
     memset(&g_env, 0, sizeof(g_env));
     memset(&g_game_inst, 0, sizeof(g_game_inst));
@@ -2797,11 +3003,39 @@ int main(int argc, char *argv[]) {
         if (pad.buttons & SCE_CTRL_CROSS) sceKernelDelayThread(250000);
     }
 
+    /* One-step ROM asset extraction on first boot (or hold L+R on boot to re-extract).
+     * Runs BEFORE boot_psz_from_rom() allocates the 128 MiB WASM heap so RAM usage stays < 4 MiB! */
+    {
+        SceCtrlData bpad;
+        memset(&bpad, 0, sizeof(bpad));
+        sceCtrlPeekBufferPositive(0, &bpad, 1);
+        int force_ext = ((bpad.buttons & (SCE_CTRL_LTRIGGER | SCE_CTRL_RTRIGGER)) ==
+                         (SCE_CTRL_LTRIGGER | SCE_CTRL_RTRIGGER));
+        int test_ext = 0;
+        {
+            SceUID tfd = sceIoOpen("ux0:data/psz/vita_autotest_extract.txt", SCE_O_RDONLY, 0);
+            if (tfd >= 0) { sceIoClose(tfd); test_ext = 1; }
+        }
+        PszExtractStats est;
+        int ready = psz_extract_check_ready(PSZ_ASSETS_DIR, &est);
+        if (test_ext || force_ext || (!ready && !g_autotest_active)) {
+            /* Close rom_fd before extraction and reopen after so OS suspend/resume never leaves a stale fd! */
+            if (rom_fd >= 0) { sceIoClose(rom_fd); rom_fd = -1; }
+            vita_run_asset_extraction_ui(rom_path, PSZ_ASSETS_DIR, force_ext);
+            rom_fd = sceIoOpen(rom_path, SCE_O_RDONLY, 0);
+        } else if (ready) {
+            char msg[160];
+            snprintf(msg, sizeof(msg), "[extract] Cached assets ready (png=%d glb=%d ogg=%d mpv=%d)\n",
+                     est.png_count, est.glb_count, est.ogg_count, est.mpv_count);
+            psz_vita_log(msg);
+        }
+    }
+
     show_status_screen("PHANTASY STAR ZERO - LOADING",
                        "DECOMPRESSING ARM9 + 32 OVERLAYS...",
                        rom_path,
-                       "SINGLE-SCREEN PS VITA EDITION V0.6.0",
-                       "PLEASE WAIT...");
+                       "SINGLE-SCREEN PS VITA EDITION V0.8.0",
+                       "HOLD L+R ON BOOT TO RE-EXTRACT ASSETS");
 
     g_aud_mtx = sceKernelCreateMutex("psz_aud_mtx", 0, 0, NULL);
     int boot_rc = boot_psz_from_rom(rom_fd, rom_size);

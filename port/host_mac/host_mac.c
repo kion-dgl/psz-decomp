@@ -57,6 +57,7 @@
 #include "psz_gx3d.h"
 #include "psz_gpu_3d.h"
 #include "psz_audio.h"
+#include "extract/psz_extract_main.h"
 #include "psz_setup_ui.h"
 #include "psz_frontend_ui.h"
 #include "psz_field_map.h"
@@ -1599,6 +1600,26 @@ static SDL_Rect fit_aspect_rect(int ww, int wh, int sw, int sh) {
     return r;
 }
 
+static void setup_format_assets_status(const char *data_dir, int *ready_out, char *disp_out, size_t disp_cap) {
+    char adir[1088];
+    snprintf(adir, sizeof(adir), "%s/extracted", data_dir);
+    PszExtractStats est;
+    int ready = psz_extract_check_ready(adir, &est);
+    if (ready_out) *ready_out = ready;
+    if (disp_out && disp_cap > 0) {
+        if (ready) {
+            snprintf(disp_out, disp_cap, "READY (%d GLB / %d PNG / %d OGG / %d MPV)",
+                     est.glb_count, est.png_count, est.ogg_count, est.mpv_count);
+        } else {
+            snprintf(disp_out, disp_cap, "NOT EXTRACTED (ENTER TO EXTRACT ALL)");
+        }
+    }
+}
+
+static int setup_on_extract_assets(void *userdata, SDL_Window *win, SDL_Renderer *ren,
+                                   char *disp_out, size_t disp_cap,
+                                   char *status_out, size_t status_cap);
+
 static void open_ingame_setup_overlay(struct w2c_env *env) {
     if (!env->win || !env->ren) return;
     PszSetupState st;
@@ -1617,13 +1638,15 @@ static void open_ingame_setup_overlay(struct w2c_env *env) {
     if (!bn) bn = strrchr(env->rom_path, '\\');
     snprintf(st.rom_display, sizeof(st.rom_display), "%s [ACTIVE]",
              (bn && bn[1]) ? (bn + 1) : (env->rom_path[0] ? env->rom_path : "EXTRACTED ROM"));
+    setup_format_assets_status(env->data_dir, &st.assets_ready, st.assets_display, sizeof(st.assets_display));
 
     int old_mode = env->screen_mode;
     int old_asp = env->aspect_mode;
     int old_scale = env->res_scale;
     int old_gpu = env->gpu_backend;
 
-    int rc = psz_run_setup_screen(env->win, env->ren, env->pad, &st, GX_MAX_SCALE, NULL, NULL, NULL);
+    int rc = psz_run_setup_screen(env->win, env->ren, env->pad, &st, GX_MAX_SCALE,
+                                  NULL, NULL, env->rom_path[0] ? setup_on_extract_assets : NULL, env);
     if (rc == 0) {
         env->running = 0;
         return;
@@ -3513,6 +3536,10 @@ static void print_usage(const char *prog) {
            "  --fullscreen | --windowed     Start fullscreen or windowed (toggle live with F11 / Cmd+F)\n"
            "  --save-path <file>            Override save file path\n"
            "  --rom-dir <dir>               Load from dsd-extracted folder instead of raw .nds\n"
+           "  --extract-assets              Extract all ROM assets (GLB, PNG, OGG, MPV) in one step and exit\n"
+           "  --extract-dir <dir>           Output folder for --extract-assets (default: <data>/extracted)\n"
+           "  --extract-fast                Faster audio preview mode for --extract-assets\n"
+           "  --extract-only <fmt>          Extract only one format: png | glb | ogg | mpv\n"
            "  --debug                       Enable developer debug hotkeys (3:1-Hit 4:3x 5:KillAll 9:Credits)\n"
            "  --self-test                   Verify SDL2, 3D renderer, and WASM runtime startup without a ROM\n"
            "  --headless <frames>           Run headless for N frames\n"
@@ -3552,6 +3579,58 @@ static int setup_on_browse(void *userdata, char *out_path, size_t out_cap) {
     return psz_mac_pick_rom_dialog(out_path, out_cap);
 }
 
+static int setup_on_extract_assets(void *userdata, SDL_Window *win, SDL_Renderer *ren,
+                                   char *disp_out, size_t disp_cap,
+                                   char *status_out, size_t status_cap) {
+    struct w2c_env *env = (struct w2c_env *)userdata;
+    if (!env || !env->rom_path[0]) return 0;
+    char adir[1088];
+    snprintf(adir, sizeof(adir), "%s/extracted", env->data_dir);
+    if (env->audio_dev) SDL_PauseAudioDevice(env->audio_dev, 1);
+    PszExtractOpts opts = psz_extract_default_opts();
+    PszExtractStats est;
+    memset(&est, 0, sizeof(est));
+    int ok = psz_run_extract_progress_ui(win, ren, env->rom_path, adir, &opts, &est);
+    if (env->audio_dev) SDL_PauseAudioDevice(env->audio_dev, 0);
+    if (ok) {
+        HOST_LOG("[extract] Extracted all assets -> %s (png=%d glb=%d tris=%d ogg=%d mpv=%d)\n",
+                 adir, est.png_count, est.glb_count, est.glb_tris, est.ogg_count, est.mpv_count);
+        if (disp_out && disp_cap > 0) {
+            snprintf(disp_out, disp_cap, "READY (%d GLB / %d PNG / %d OGG / %d MPV)",
+                     est.glb_count, est.png_count, est.ogg_count, est.mpv_count);
+        }
+        if (status_out && status_cap > 0) {
+            if (est.mpv_skipped_no_ffmpeg > 0) {
+                snprintf(status_out, status_cap,
+                         "EXTRACTED %d GLB, %d PNG, %d OGG! (INSTALL FFMPEG FOR %d MPV MOVIES)",
+                         est.glb_count, est.png_count, est.ogg_count, est.mpv_skipped_no_ffmpeg);
+            } else {
+                snprintf(status_out, status_cap,
+                         "EXTRACTED %d GLB, %d PNG, %d OGG, %d MPV! READY TO LAUNCH.",
+                         est.glb_count, est.png_count, est.ogg_count, est.mpv_count);
+            }
+        }
+        return 1;
+    }
+    if (status_out && status_cap > 0) {
+        snprintf(status_out, status_cap, "%s",
+                 est.cancelled ? "EXTRACTION SKIPPED (RE-RUN ANYTIME IN F1 SETUP)"
+                               : (est.error[0] ? est.error : "ASSET EXTRACTION FAILED"));
+    }
+    return 0;
+}
+
+static void cli_extract_prog_cb(int stage, const char *label, int done, int total, const char *item, void *user) {
+    int *last_stage = (int *)user;
+    if (*last_stage != stage) {
+        fprintf(stderr, "\n[extract] === %s ===\n", label ? label : "");
+        *last_stage = stage;
+    }
+    if (done <= 1 || done == total || (done % 50) == 0) {
+        fprintf(stderr, "[extract]   [%4d / %4d] %s\n", done, total, item ? item : "");
+    }
+}
+
 int psz_app_main(int argc, char **argv) {
     /* Keep the ~4 MiB w2c_env off the stack (Windows default stack is 2 MiB!) */
     static struct w2c_env env;
@@ -3574,6 +3653,12 @@ int psz_app_main(int argc, char **argv) {
     int cli_gpu = -1;
     int cli_vol = -1;
     int cli_mute = -1;
+    int cli_extract = 0;
+    int cli_extract_fast = 0;
+    char cli_extract_dir[1024];
+    char cli_extract_only[32];
+    cli_extract_dir[0] = '\0';
+    cli_extract_only[0] = '\0';
     env.screen_mode = PSZ_LAYOUT_SINGLE; /* Default Single-Screen on Desktop (F2 cycles Dual) */
     env.aspect_mode = PSZ_ASPECT_FIT;    /* Default Fit to Device (4:3, 16:10, 16:9, 21:9, Auto) */
     env.active_base_w = GX_WIDE_W;
@@ -3673,6 +3758,14 @@ int psz_app_main(int argc, char **argv) {
             cli_fullscreen = 0;
         } else if (strcmp(argv[i], "--debug") == 0) {
             env.debug_hotkeys = 1;
+        } else if (strcmp(argv[i], "--extract-assets") == 0) {
+            cli_extract = 1;
+        } else if (strcmp(argv[i], "--extract-dir") == 0 && i + 1 < argc) {
+            snprintf(cli_extract_dir, sizeof(cli_extract_dir), "%s", argv[++i]);
+        } else if (strcmp(argv[i], "--extract-fast") == 0) {
+            cli_extract_fast = 1;
+        } else if (strcmp(argv[i], "--extract-only") == 0 && i + 1 < argc) {
+            snprintf(cli_extract_only, sizeof(cli_extract_only), "%s", argv[++i]);
         } else if (strcmp(argv[i], "--self-test") == 0) {
             self_test = 1;
         } else if (strcmp(argv[i], "--press-start") == 0 && i + 1 < argc) {
@@ -3771,11 +3864,41 @@ int psz_app_main(int argc, char **argv) {
                 rom_ready = 1;
             }
         }
-        if (!rom_ready && (headless || under_recomp)) {
+        if (!rom_ready && (headless || under_recomp || cli_extract)) {
             HOST_LOG("[host] ERROR: No Phantasy Star 0 (USA).nds ROM found. Pass --rom <path> or select your ROM in RecompLauncher.\n");
             host_log_close();
             return PSZ_EXIT_NO_ROM;
         }
+    }
+
+    /* One-step headless ROM asset extraction mode (--extract-assets) */
+    if (cli_extract) {
+        if (!env.rom_path[0]) {
+            fprintf(stderr, "[extract] ERROR: --extract-assets requires a retail .nds ROM (--rom <path>).\n");
+            host_log_close();
+            return PSZ_EXIT_NO_ROM;
+        }
+        char out_dir[1088];
+        if (cli_extract_dir[0]) snprintf(out_dir, sizeof(out_dir), "%s", cli_extract_dir);
+        else snprintf(out_dir, sizeof(out_dir), "%s/extracted", env.data_dir);
+        PszExtractOpts opts = psz_extract_default_opts();
+        opts.fast_mode = cli_extract_fast;
+        if (cli_extract_only[0]) {
+            opts.do_png = (strcmp(cli_extract_only, "png") == 0);
+            opts.do_glb = (strcmp(cli_extract_only, "glb") == 0);
+            opts.do_ogg = (strcmp(cli_extract_only, "ogg") == 0);
+            opts.do_mpv = (strcmp(cli_extract_only, "mpv") == 0);
+        }
+        fprintf(stderr, "[extract] ROM: %s\n[extract] Out: %s\n", env.rom_path, out_dir);
+        int last_stage = -1;
+        PszExtractStats est;
+        int ok = psz_extract_all_assets(env.rom_path, out_dir, &opts, cli_extract_prog_cb, &last_stage, NULL, &est);
+        fprintf(stderr,
+                "\n[extract] DONE ok=%d png=%d glb=%d (tris=%d) ogg=%d mpv=%d (skipped_no_ffmpeg=%d) err='%s'\n",
+                ok, est.png_count, est.glb_count, est.glb_tris, est.ogg_count,
+                est.mpv_count, est.mpv_skipped_no_ffmpeg, est.error);
+        host_log_close();
+        return ok ? 0 : 1;
     }
 
 #ifdef _WIN32
@@ -3880,12 +4003,13 @@ int psz_app_main(int argc, char **argv) {
                 if (!bn) bn = strrchr(env.rom_path, '\\');
                 snprintf(st.rom_display, sizeof(st.rom_display), "%s [VERIFIED C24E]",
                          (bn && bn[1]) ? (bn + 1) : (env.rom_path[0] ? env.rom_path : "EXTRACTED ROM"));
-                snprintf(st.status_msg, sizeof(st.status_msg), "ROM READY! CHOOSE SCREEN MODE & LAUNCH.");
+                snprintf(st.status_msg, sizeof(st.status_msg), "ROM READY! EXTRACT ASSETS & LAUNCH BELOW.");
             } else {
                 snprintf(st.status_msg, sizeof(st.status_msg), "DROP YOUR PHANTASY STAR 0 (USA).NDS ROM HERE OR BROWSE.");
             }
+            setup_format_assets_status(env.data_dir, &st.assets_ready, st.assets_display, sizeof(st.assets_display));
             int rc = psz_run_setup_screen(env.win, env.ren, env.pad, &st, GX_MAX_SCALE,
-                                          setup_on_rom_candidate, setup_on_browse, &env);
+                                          setup_on_rom_candidate, setup_on_browse, setup_on_extract_assets, &env);
             if (rc == 0) {
                 HOST_LOG("[host] First-time setup cancelled by user.\n");
                 if (env.audio_dev) { SDL_CloseAudioDevice(env.audio_dev); env.audio_dev = 0; }
@@ -4005,7 +4129,7 @@ int psz_app_main(int argc, char **argv) {
     HOST_LOG("[host] Runtime relocator patched %u internal data/vtable/dispatch pointers.\n", patched);
     env.arm9_arena_ptr = w2c_psz__game_psz_port_arena_ptr(game, 0);
 
-    rl_ach_set_info("psz-decomp", "0.7.0");
+    rl_ach_set_info("psz-decomp", "0.8.0");
     if (rl_ach_init("nds", psz_ach_read_ds_ram, &env)) {
         HOST_LOG("[ach] Connected to RecompLauncher Achievements.\n");
     }

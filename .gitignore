@@ -11,6 +11,8 @@ Thumbs.db
 
 # User-supplied ROM, BIOS, and extracted game assets
 assets/
+extracted/
+extracted_assets/
 
 # User-supplied proprietary Metrowerks CodeWarrior ARM toolchain & license
 tools/mwccarm/

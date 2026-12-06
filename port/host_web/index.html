@@ -368,54 +368,50 @@
   #stage.single.sub-pso-sub #hudCanvas { display: block; z-index: 6; }
   /* Subtle complementary accents tucked into the official PSZ bezel notches */
   .psz-hud-shelf {
-    position: absolute; left: 176px; top: 9px;
+    position: absolute; left: 18.125%; top: 1.65%;
     display: inline-flex; align-items: center; gap: 6px;
     padding: 1px 7px; border-radius: 3px;
     background: rgba(24, 42, 72, 0.88);
     border: 1px solid rgba(132, 188, 232, 0.72);
-    color: #f0f7ff; font-size: 9.5px; font-weight: 800;
+    color: #f0f7ff; font-size: clamp(9px, 1.3vmin, 13px); font-weight: 800;
     font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
     pointer-events: none;
     box-shadow: 0 1px 4px rgba(0, 0, 0, 0.35);
   }
-  .psz-hud-shelf .mst { color: #ffd858; }
   .psz-hud-btn-tag {
     position: absolute;
-    width: 17px; height: 17px; border-radius: 50%;
+    width: clamp(16px, 2.4vmin, 22px); height: clamp(16px, 2.4vmin, 22px);
+    transform: translate(-50%, -50%);
+    border-radius: 50%;
     background: rgba(18, 32, 58, 0.92);
     border: 1.4px solid #7cd0ff;
-    color: #fff; font-size: 9px; font-weight: 800;
+    color: #fff; font-size: clamp(9px, 1.3vmin, 12px); font-weight: 800;
     font-family: system-ui, sans-serif;
     display: flex; align-items: center; justify-content: center;
     pointer-events: none;
     box-shadow: 0 1px 4px rgba(0, 0, 0, 0.55);
   }
   .psz-hud-btn-tag.p2 { border-color: #f8b830; background: rgba(68, 38, 12, 0.92); }
-  .psz-hud-menu-hint {
-    position: absolute; left: 16px; top: 129px;
-    padding: 1px 7px; border-radius: 3px;
-    background: rgba(18, 32, 58, 0.72);
-    border: 1px solid rgba(120, 176, 224, 0.45);
-    color: #cfe6ff; font-size: 9px; font-weight: 700; letter-spacing: 0.04em;
-    font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+  /* PSO L-Shaped Start Menu (seamless percentage L-frame matching 960x544 submenu slots) */
+  .pso-l-left {
+    position: absolute; z-index: 1; top: 0; bottom: 0; left: 0; width: 23.333%;
+    background: rgba(40, 60, 100, 0.82);
     pointer-events: none;
   }
-  /* PSO L-Shaped Start Menu (adapted directly from psz-godot/web/src/start-menu/StartMenu.tsx) */
-  .pso-l-left {
-    position: absolute; z-index: 1; top: 0; left: 0; width: 224px; height: 256px;
-    background: rgba(40, 60, 100, 0.82);
+  .pso-l-left::after {
+    content: ""; position: absolute; top: 0; right: 0; height: 47.059%; width: 0;
     border-right: 1.5px solid rgba(100, 150, 210, 0.6);
-    pointer-events: none;
   }
   .pso-l-bot {
-    position: absolute; z-index: 1; left: 0; right: 0; bottom: 0; height: 288px;
+    position: absolute; z-index: 1; left: 23.333%; right: 0; top: 47.059%; bottom: 0;
     background: rgba(40, 60, 100, 0.82);
     border-top: 1.5px solid rgba(100, 150, 210, 0.6);
     pointer-events: none;
   }
   .pso-col {
-    position: absolute; z-index: 2; top: 10px; left: 10px; width: 204px;
+    position: absolute; z-index: 2; top: 1.8%; left: 1.04%; width: calc(23.333% - 2.08%); bottom: 1.8%;
     display: flex; flex-direction: column; gap: 7px;
+    overflow-y: auto;
     pointer-events: auto;
   }
   .pso-card {
@@ -459,11 +455,11 @@
   .pso-menu-row.dis { opacity: 0.45; }
   .pso-desc { padding: 8px 10px; font-size: 11px; line-height: 1.4; color: #1a2540; min-height: 44px; }
   .pso-info-wrap {
-    position: absolute; z-index: 2; right: 18px; bottom: 32px; width: 356px; height: 234px;
+    position: absolute; z-index: 2; right: 1.8%; bottom: 5.5%; width: 37%; max-width: 420px; height: 43%;
     pointer-events: auto;
   }
   .pso-info-wrap.compact {
-    right: 12px; bottom: 26px; width: 248px; height: 254px;
+    right: 1.25%; bottom: 4.8%; width: 25.8%; max-width: 320px; height: 46.5%;
     z-index: 7;
   }
   .pso-info-wrap.compact .pso-info-row { padding: 4px 0; font-size: 12px; }
@@ -480,7 +476,7 @@
     background: rgba(50, 80, 130, 0.72); border: 1px solid rgba(100, 150, 210, 0.5);
     padding: 2px 10px; border-radius: 3px;
   }
-  .pso-info-body { padding: 8px 14px; }
+  .pso-info-body { padding: 8px 14px; overflow-y: auto; flex: 1; }
   .pso-info-row {
     display: flex; justify-content: space-between; padding: 5px 0; font-size: 13px;
     border-bottom: 1px solid rgba(100, 140, 190, 0.18);
@@ -489,7 +485,7 @@
   .pso-info-k { color: #4a5a78; font-weight: 600; }
   .pso-info-v { color: #1a2540; font-weight: 800; }
   .pso-foot-hint {
-    position: absolute; z-index: 2; left: 236px; bottom: 8px;
+    position: absolute; z-index: 2; left: 24.6%; bottom: 1.4%;
     display: flex; gap: 14px; font-size: 10.5px;
     font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
     color: rgba(200, 222, 248, 0.78); pointer-events: none;
@@ -854,14 +850,35 @@
   function applySingleCanvasSizing() {
     const bw = computeBaseWidth();
     if (screenMode === "single" && lastSubMode !== "lobby") {
-      const vw = Math.max(320, window.innerWidth - 24);
-      const vh = Math.max(240, window.innerHeight - 92);
+      const vw = Math.max(320, stage.clientWidth || (window.innerWidth - 24));
+      const vh = Math.max(240, stage.clientHeight || (window.innerHeight - 92));
       const fitW = Math.min(vw, Math.floor(vh * bw / 192));
+      const fitH = Math.min(vh, Math.round(fitW * 192 / bw));
       topCanvas.style.width = `${fitW}px`;
+      topCanvas.style.height = `${fitH}px`;
       topCanvas.style.aspectRatio = `${bw} / 192`;
+      for (const el of [hudCanvas, frontendUi]) {
+        el.style.width = `${fitW}px`;
+        el.style.height = `${fitH}px`;
+        el.style.left = "50%";
+        el.style.top = "50%";
+        el.style.right = "auto";
+        el.style.bottom = "auto";
+        el.style.transform = "translate(-50%, -50%)";
+      }
     } else {
       topCanvas.style.width = "";
+      topCanvas.style.height = "";
       topCanvas.style.aspectRatio = "";
+      for (const el of [hudCanvas, frontendUi]) {
+        el.style.width = "";
+        el.style.height = "";
+        el.style.left = "";
+        el.style.top = "";
+        el.style.right = "";
+        el.style.bottom = "";
+        el.style.transform = "";
+      }
     }
   }
 
@@ -1793,6 +1810,7 @@
 
     dropOverlay.style.display = "none";
     stage.style.display = "flex";
+    applySingleCanvasSizing();
     running = true;
 
     const fbEng0Ptr = wasmInst.exports.psz_web_fb_eng0_ptr();
@@ -1885,10 +1903,10 @@
         play_exp: dv.getInt32(220, true),
         play_next_exp: dv.getInt32(224, true),
         play_atp: dv.getInt32(228, true),
-        play_mst: dv.getInt32(232, true),
-        play_ata: dv.getInt32(236, true),
+        play_dfp: dv.getInt32(232, true),
+        play_mst: dv.getInt32(236, true),
         play_evp: dv.getInt32(240, true),
-        play_dfp: dv.getInt32(244, true),
+        play_ata: dv.getInt32(244, true),
         pal_page: dv.getInt32(248, true),
         pal_slots,
         pal_states,
@@ -1965,10 +1983,9 @@
         : ["Y", "B", "A"];
       return `
         <div class="psz-hud-shelf"><span>${escHtml(pname)}</span></div>
-        <div class="psz-hud-menu-hint">START: MENU &nbsp;·&nbsp; SELECT: MAP</div>
-        <div class="psz-hud-btn-tag${clsP2}" style="left:716px;top:472px">${slotBtns[0]}</div>
-        <div class="psz-hud-btn-tag${clsP2}" style="left:782px;top:502px">${slotBtns[1]}</div>
-        <div class="psz-hud-btn-tag${clsP2}" style="left:846px;top:472px">${slotBtns[2]}</div>`;
+        <div class="psz-hud-btn-tag${clsP2}" style="left:75.4%;top:89.3%">${slotBtns[0]}</div>
+        <div class="psz-hud-btn-tag${clsP2}" style="left:82.1%;top:94.5%">${slotBtns[1]}</div>
+        <div class="psz-hud-btn-tag${clsP2}" style="left:88.8%;top:89.3%">${slotBtns[2]}</div>`;
     }
     function readFieldMap() {
       if (!wasmInst || !wasmInst.exports.psz_web_field_map_ptr) return null;
@@ -2703,11 +2720,14 @@
         if (wantMode === "pso-sub" && fe) {
           blitStartSubmenuCanvas(fe.hud_id);
         } else if (wantMode) {
+          hudCtx.clearRect(0, 0, 960, 544);
           if (botCanvas.width !== 256 || botCanvas.height !== 192) { botCanvas.width = 256; botCanvas.height = 192; }
           const useOpaque = (wantMode === "opaque" || wantMode === "dialog" || wantMode === "lobby");
           botCtx.putImageData(useOpaque ? (isV0 ? eng1ImgV0 : eng1Img) : eng1AlphaImg, 0, 0);
         } else if (inGameplayNow && showHud) {
           blitNativeHudCanvas(fe);
+        } else {
+          hudCtx.clearRect(0, 0, 960, 544);
         }
         return;
       }
