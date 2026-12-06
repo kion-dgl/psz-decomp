@@ -322,7 +322,7 @@ def main():
 
     wasm_sha8 = hashlib.sha256(out_wasm.read_bytes()).hexdigest()[:8]
     build_stamp = time.strftime("%H:%M:%S")
-    build_tag = f"v0.7.0 · {wasm_sha8} · {build_stamp}"
+    build_tag = f"v0.7.1 · {wasm_sha8} · {build_stamp}"
     html_src = (HOST_WEB / "index.html").read_text(encoding="utf-8")
     html_out = (
         html_src
