@@ -830,8 +830,10 @@ static void psz_gpu_present_if_dirty(void) {
     } else {
         g_gpu.render_fail_cnt++;
         if (g_gpu.render_fail_cnt >= 3) {
+#ifndef __wasm__
             fprintf(stderr, "[gpu] %s render_frame failed %d times; falling back to Software CPU 3D!\n",
                     g_gpu.ops->name, g_gpu.render_fail_cnt);
+#endif
             psz_gpu_shutdown();
         }
     }
