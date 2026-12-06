@@ -1,0 +1,15 @@
+<?xml version="1.0" encoding="utf-8"?>
+<data-extraction-rules>
+    <cloud-backup>
+        <include domain="file" path="psz_save.sav" />
+        <include domain="sharedpref" path="." />
+        <exclude domain="file" path="psz-us.nds" />
+        <exclude domain="file" path="psz-us.nds.tmp" />
+    </cloud-backup>
+    <device-transfer>
+        <include domain="file" path="psz_save.sav" />
+        <include domain="sharedpref" path="." />
+        <exclude domain="file" path="psz-us.nds" />
+        <exclude domain="file" path="psz-us.nds.tmp" />
+    </device-transfer>
+</data-extraction-rules>

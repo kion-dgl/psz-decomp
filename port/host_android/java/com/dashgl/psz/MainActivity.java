@@ -29,15 +29,20 @@ import android.view.WindowManager;
 import android.widget.Button;
 import android.widget.LinearLayout;
 import android.widget.TextView;
+import android.widget.Toast;
 
 import java.io.File;
+import java.io.FileInputStream;
 import java.io.FileOutputStream;
 import java.io.InputStream;
+import java.io.OutputStream;
 import java.nio.charset.StandardCharsets;
 import java.util.Locale;
 
 public class MainActivity extends Activity {
     private static final int REQ_PICK_ROM = 1001;
+    private static final int REQ_EXPORT_SAVE = 1002;
+    private static final int REQ_IMPORT_SAVE = 1003;
     private static final int DS_W = 256;
     private static final int DS_WIDE_16_10_W = 308;
     private static final int DS_WIDE_W = 342;
@@ -89,9 +94,10 @@ public class MainActivity extends Activity {
             {"Abandon Quest",   "Cancel current quest and return to city."},
             {"Event",           "View personal story event options."},
             {"Party",           "Manage party and wireless connections."},
-            {"System",          "Save game progress or return to title."},
+            {"System",          "Save, title screen, or Port Options."},
             {"Save",            "Save your current character progress."},
-            {"Return to Title", "Save and return to the Title Screen."}
+            {"Return to Title", "Save and return to the Title Screen."},
+            {"Port Options",    "Camera Auto-Follow, controls, and display settings."}
     };
 
     static {
@@ -108,6 +114,8 @@ public class MainActivity extends Activity {
     private native int nativeGetActiveRenderer();
     private native int nativeGetSwapLcd();
     private native void nativeSetAnalog(int lx, int ly, int rx);
+    private native void nativeSetCameraOpts(int autoFollow, int rstickSens);
+    private native int nativeConsumeOptionsRequest();
     private native int nativeStepFrame(int keyLo, int keyXy, int touchX, int touchY, int touchDown,
                                        Bitmap eng0Bmp, Bitmap eng1Bmp);
     private native int nativeCopyMidpoint(Bitmap eng0Bmp, Bitmap eng1Bmp);
@@ -146,6 +154,8 @@ public class MainActivity extends Activity {
     private volatile boolean singleSwapped = false;
     private volatile int controllerStyle = 0; // 0=Auto, 1=Xbox, 2=PlayStation, 3=Switch, 4=Positional (N/S/E/W)
     private volatile boolean confirmSouth = true; // true = South confirms in menus, false = East confirms in menus (combat stays positional!)
+    private volatile boolean camAutoFollow = true; // true = classic auto-follow behind movement, false = free manual camera
+    private volatile int camRstickSens = 100;      // 50..200% right-stick horizontal camera orbit speed
     private volatile boolean skipIntro = false;
     private volatile boolean skipIntroDone = false;
     private volatile boolean showFps = false;
@@ -224,6 +234,9 @@ public class MainActivity extends Activity {
         } else {
             confirmSouth = (detectedStyle != 3); // Switch -> East confirm; Xbox/PS/Touch -> South confirm
         }
+        camAutoFollow = prefs.getBoolean("cam_auto_follow", true);
+        camRstickSens = prefs.getInt("cam_rstick_sens", 100);
+        if (camRstickSens < 50 || camRstickSens > 200) camRstickSens = 100;
         skipIntro = prefs.getBoolean("skip_intro", false);
         showFps = prefs.getBoolean("show_fps", false);
         fpsMode = prefs.getInt("fps_mode", 60);
@@ -260,6 +273,8 @@ public class MainActivity extends Activity {
                 .putInt("aspect_mode", aspectMode)
                 .putInt("controller_style", controllerStyle)
                 .putBoolean("confirm_south", confirmSouth)
+                .putBoolean("cam_auto_follow", camAutoFollow)
+                .putInt("cam_rstick_sens", camRstickSens)
                 .putBoolean("skip_intro", skipIntro)
                 .putBoolean("show_fps", showFps)
                 .putInt("fps_mode", fpsMode)
@@ -342,6 +357,11 @@ public class MainActivity extends Activity {
         pickBtn.setOnClickListener(v -> launchRomPicker());
         root.addView(pickBtn);
 
+        Button importBtn = new Button(this);
+        importBtn.setText("Import Existing Save (psz_save.sav)");
+        importBtn.setOnClickListener(v -> launchImportSave());
+        root.addView(importBtn);
+
         setContentView(root);
     }
 
@@ -352,12 +372,79 @@ public class MainActivity extends Activity {
         startActivityForResult(intent, REQ_PICK_ROM);
     }
 
+    private void launchExportSave() {
+        if (saveFile == null || !saveFile.isFile() || saveFile.length() == 0) {
+            runOnUiThread(() -> Toast.makeText(this, "No psz_save.sav found to export yet.", Toast.LENGTH_SHORT).show());
+            return;
+        }
+        Intent intent = new Intent(Intent.ACTION_CREATE_DOCUMENT);
+        intent.addCategory(Intent.CATEGORY_OPENABLE);
+        intent.setType("application/octet-stream");
+        intent.putExtra(Intent.EXTRA_TITLE, "psz_save.sav");
+        startActivityForResult(intent, REQ_EXPORT_SAVE);
+    }
+
+    private void launchImportSave() {
+        Intent intent = new Intent(Intent.ACTION_OPEN_DOCUMENT);
+        intent.addCategory(Intent.CATEGORY_OPENABLE);
+        intent.setType("*/*");
+        startActivityForResult(intent, REQ_IMPORT_SAVE);
+    }
+
     @Override
     protected void onActivityResult(int requestCode, int resultCode, Intent data) {
         super.onActivityResult(requestCode, resultCode, data);
-        if (requestCode != REQ_PICK_ROM || resultCode != RESULT_OK || data == null) return;
+        if (resultCode != RESULT_OK || data == null) return;
         Uri uri = data.getData();
         if (uri == null) return;
+
+        if (requestCode == REQ_EXPORT_SAVE) {
+            new Thread(() -> {
+                try (InputStream in = new FileInputStream(saveFile);
+                     OutputStream out = getContentResolver().openOutputStream(uri)) {
+                    if (out == null) throw new Exception("Could not open export destination.");
+                    byte[] buf = new byte[16384];
+                    int n;
+                    while ((n = in.read(buf)) > 0) out.write(buf, 0, n);
+                    runOnUiThread(() -> Toast.makeText(this, "Exported psz_save.sav!", Toast.LENGTH_SHORT).show());
+                } catch (Exception e) {
+                    String err = e.getMessage() != null ? e.getMessage() : e.toString();
+                    runOnUiThread(() -> Toast.makeText(this, "Export failed: " + err, Toast.LENGTH_LONG).show());
+                }
+            }).start();
+            return;
+        }
+        if (requestCode == REQ_IMPORT_SAVE) {
+            new Thread(() -> {
+                File tmp = new File(getFilesDir(), "psz_save.sav.tmp");
+                try (InputStream in = getContentResolver().openInputStream(uri);
+                     FileOutputStream out = new FileOutputStream(tmp)) {
+                    if (in == null) throw new Exception("Could not open selected save file.");
+                    byte[] buf = new byte[16384];
+                    long total = 0;
+                    int n;
+                    while ((n = in.read(buf)) > 0) {
+                        out.write(buf, 0, n);
+                        total += n;
+                        if (total > 512 * 1024) throw new Exception("File too large for DS save (max 512 KB).");
+                    }
+                    if (total < 1024) throw new Exception("File too small to be a PSZ save (" + total + " bytes).");
+                } catch (Exception e) {
+                    if (tmp.exists()) tmp.delete();
+                    String err = e.getMessage() != null ? e.getMessage() : e.toString();
+                    runOnUiThread(() -> Toast.makeText(this, "Import failed: " + err, Toast.LENGTH_LONG).show());
+                    return;
+                }
+                if (saveFile.exists()) saveFile.delete();
+                if (!tmp.renameTo(saveFile)) {
+                    runOnUiThread(() -> Toast.makeText(this, "Import failed: could not replace save.", Toast.LENGTH_LONG).show());
+                    return;
+                }
+                runOnUiThread(() -> Toast.makeText(this, "Imported psz_save.sav! Restart app to reload if in-game.", Toast.LENGTH_LONG).show());
+            }).start();
+            return;
+        }
+        if (requestCode != REQ_PICK_ROM) return;
 
         if (pickBtn != null) pickBtn.setEnabled(false);
         if (statusView != null) statusView.setText("Verifying & copying ROM...");
@@ -445,7 +532,7 @@ public class MainActivity extends Activity {
         return "CPU";
     }
 
-    private static final int OPT_ROW_COUNT = 9;
+    private static final int OPT_ROW_COUNT = 11;
 
     private void triggerOptionRow(int row, boolean isAccept) {
         if (row == 0) {
@@ -470,14 +557,25 @@ public class MainActivity extends Activity {
             confirmSouth = !confirmSouth;
             savePrefs();
         } else if (row == 5) {
-            skipIntro = !skipIntro;
+            camAutoFollow = !camAutoFollow;
+            nativeSetCameraOpts(camAutoFollow ? 1 : 0, camRstickSens);
             savePrefs();
         } else if (row == 6) {
-            showFps = !showFps;
+            final int[] speeds = {50, 75, 100, 125, 150, 200};
+            int idx = 2;
+            for (int i = 0; i < speeds.length; i++) if (speeds[i] == camRstickSens) { idx = i; break; }
+            camRstickSens = speeds[(idx + 1) % speeds.length];
+            nativeSetCameraOpts(camAutoFollow ? 1 : 0, camRstickSens);
             savePrefs();
         } else if (row == 7) {
+            skipIntro = !skipIntro;
+            savePrefs();
+        } else if (row == 8) {
+            showFps = !showFps;
+            savePrefs();
+        } else if (row == 9) {
             showOverlay = !showOverlay;
-        } else if (row == 8 && isAccept) {
+        } else if (row == 10 && isAccept) {
             if (inGameOptions) {
                 inGameOptions = false;
             } else {
@@ -1073,11 +1171,21 @@ public class MainActivity extends Activity {
                             return true;
                         }
                     }
-                    if ((gs == 10 || inGameOptions) && vx >= 28f && vx <= 452f && vy >= 82f && vy <= 487f) {
-                        int row = (int) ((vy - 82f) / 45f);
+                    if ((gs == 10 || inGameOptions) && vx >= 28f && vx <= 452f && vy >= 74f && vy <= 492f) {
+                        int row = (int) ((vy - 74f) / 38f);
                         if (row >= 0 && row < OPT_ROW_COUNT) {
                             optCursor = row;
                             triggerOptionRow(row, true);
+                            return true;
+                        }
+                    }
+                    if ((gs == 10 || inGameOptions) && vy >= 452f && vy <= 490f) {
+                        if (vx >= 488f && vx <= 696f) {
+                            launchExportSave();
+                            return true;
+                        }
+                        if (vx >= 708f && vx <= 916f) {
+                            launchImportSave();
                             return true;
                         }
                     }
@@ -1569,20 +1677,22 @@ public class MainActivity extends Activity {
                     drawHintBar(c, okLbl + ": CONFIRM   ·   " + backLbl + ": BACK");
                 }
             } else if (gs == 10 || inGameOptions) {
-                drawGlassWindow(c, 28f, 28f, 424f, 468f, inGameOptions ? "PORT SETTINGS · CONTROLS & DISPLAY" : "OPTIONS · ANDROID");
+                drawGlassWindow(c, 28f, 24f, 424f, 474f, inGameOptions ? "PORT SETTINGS · CAMERA & CONTROLS" : "OPTIONS · ANDROID");
                 String[][] rows = {
                         {"3D Resolution", resScale > 1 ? (resScale + "x HD") : "1x DS", "Shops always render >=2x crisp"},
                         {"Frame Rate", fpsMode + " FPS", "60 FPS interpolated or 30 FPS native"},
                         {"Graphics API", gpuBackendLabel(gpuBackend), "Active: " + gpuActiveTag(activeGpuBackend)},
                         {"Button Prompts", ctrlStyleLabel(controllerStyle), "Positional (N/S/E/W) for generic pads"},
                         {"Menu Confirm", confirmSouth ? ("South (" + southLbl + ")") : ("East (" + eastLbl + ")"), "Menus only — combat stays positional"},
+                        {"Camera Auto-Follow", camAutoFollow ? "ON (Classic)" : "OFF (Free)", "Decouple camera from movement"},
+                        {"Right-Stick Camera", camRstickSens + "% Speed", "Right-stick horizontal orbit speed"},
                         {"Skip Intro Logos", skipIntro ? "ON" : "OFF", "Boot straight to Title Screen"},
                         {"FPS Counter", showFps ? "SHOW" : "HIDE", "Display live FPS overlay"},
                         {"Touch Controls", showOverlay ? "SHOW" : "AUTO/HIDE", "Toggle on-screen virtual gamepad"},
                         {inGameOptions ? "Close Settings" : "Return to Select File", inGameOptions ? "RESUME" : "BACK", "Save preferences and continue"}
                 };
                 for (int i = 0; i < rows.length; i++) {
-                    drawGlassPill(c, 40f, 82f + i * 45f, 400f, 41f, optCursor == i, rows[i][0], rows[i][1], rows[i][2]);
+                    drawGlassPill(c, 40f, 74f + i * 38f, 400f, 35f, optCursor == i, rows[i][0], rows[i][1], "");
                 }
                 // Right-side Live Controller Alignment Diamond Card
                 drawGlassWindow(c, 472f, 28f, 460f, 468f, "CONTROLLER ALIGNMENT CHECK");
@@ -1610,11 +1720,13 @@ public class MainActivity extends Activity {
                             Paint.Align.CENTER);
                 }
                 drawTxt(c, "COMBAT PALETTE: " + westLbl + " (1) · " + southLbl + " (2) · " + eastLbl + " (3)",
-                        dcx, 424f, 13f, Color.rgb(24, 58, 108), Paint.Align.CENTER);
+                        dcx, 408f, 12.5f, Color.rgb(24, 58, 108), Paint.Align.CENTER);
                 drawTxt(c, "MENUS: " + okLbl + " CONFIRM  ·  " + backLbl + " CANCEL",
-                        dcx, 448f, 13f, Color.rgb(24, 58, 108), Paint.Align.CENTER);
-                drawTxt(c, "Tip: Switch to POSITIONAL (N/S/E/W) if labels differ",
-                        dcx, 474f, 11.5f, Color.rgb(86, 114, 152), Paint.Align.CENTER);
+                        dcx, 430f, 12.5f, Color.rgb(24, 58, 108), Paint.Align.CENTER);
+                drawRoundBox(c, 488f, 452f, 208f, 34f, 8f, Color.rgb(22, 62, 118), Color.rgb(96, 184, 248), 1.5f);
+                drawTxt(c, "EXPORT SAVE (.SAV)", 592f, 474f, 12f, Color.WHITE, Paint.Align.CENTER);
+                drawRoundBox(c, 708f, 452f, 208f, 34f, 8f, Color.rgb(22, 62, 118), Color.rgb(96, 184, 248), 1.5f);
+                drawTxt(c, "IMPORT SAVE (.SAV)", 812f, 474f, 12f, Color.WHITE, Paint.Align.CENTER);
                 drawHintBar(c, "↑↓: SELECT   ·   ◀▶ / " + okLbl + ": TOGGLE   ·   " + backLbl + ": RETURN");
             } else if (gs == 8) {
                 // Unified Seamless Shop (already rendered in eng0Bmp!)
@@ -1985,6 +2097,7 @@ public class MainActivity extends Activity {
             nativeSetScale(activeEng0Scale);
             nativeSetSingleMode(singleScreen ? 1 : 0, singleSwapped ? 1 : 0);
             nativeSetFpsMode(fpsMode);
+            nativeSetCameraOpts(camAutoFollow ? 1 : 0, camRstickSens);
             int appliedGpu = pendingGpuBackend;
             activeGpuBackend = nativeSetRenderer(appliedGpu);
             startAudioThread();
@@ -2055,6 +2168,10 @@ public class MainActivity extends Activity {
                 nativeSetAnalog(analogLx, analogLy, analogRx);
                 int vblanks = nativeStepFrame(klo, kxy, touchX, touchY, touchDown, eng0Bmp, eng1Bmp);
                 if (vblanks == 0) break;
+                if (nativeConsumeOptionsRequest() != 0) {
+                    inGameOptions = true;
+                    optCursor = 0;
+                }
 
                 boolean okFe = nativeGetFrontendUi(feInts, feNames) != 0;
                 hasFe = okFe;

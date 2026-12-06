@@ -1813,6 +1813,20 @@ Java_com_dashgl_psz_MainActivity_nativeSetAnalog(JNIEnv *jenv, jobject thiz, jin
     }
 }
 
+JNIEXPORT void JNICALL
+Java_com_dashgl_psz_MainActivity_nativeSetCameraOpts(JNIEnv *jenv, jobject thiz, jint autoFollow, jint rstickSens) {
+    (void)jenv; (void)thiz;
+    if (!g_booted || !g_game) return;
+    w2c_psz__game_psz_port_set_camera_opts(g_game, (u32)(autoFollow ? 1 : 0), (u32)rstickSens);
+}
+
+JNIEXPORT jint JNICALL
+Java_com_dashgl_psz_MainActivity_nativeConsumeOptionsRequest(JNIEnv *jenv, jobject thiz) {
+    (void)jenv; (void)thiz;
+    if (!g_booted || !g_game) return 0;
+    return (jint)w2c_psz__game_psz_port_consume_options_request(g_game);
+}
+
 JNIEXPORT jint JNICALL
 Java_com_dashgl_psz_MainActivity_nativeStepFrame(
     JNIEnv *jenv, jobject thiz,
