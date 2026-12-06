@@ -236,6 +236,7 @@ typedef struct {
     VkRenderPass          rpass;
     VkPipeline            pipe_opaque;
     VkPipeline            pipe_blend;
+    VkPipeline            pipe_blend_dw;
     VkSampler             samplers[9];
 
     /* Persistent mapped buffers */
@@ -514,8 +515,9 @@ static void vk_shutdown(void) {
         for (int i = 0; i < 9; i++) {
             if (s_vk.samplers[i]) s_vk.DestroySampler(s_vk.dev, s_vk.samplers[i], NULL);
         }
-        if (s_vk.pipe_opaque) s_vk.DestroyPipeline(s_vk.dev, s_vk.pipe_opaque, NULL);
-        if (s_vk.pipe_blend)  s_vk.DestroyPipeline(s_vk.dev, s_vk.pipe_blend, NULL);
+        if (s_vk.pipe_opaque)   s_vk.DestroyPipeline(s_vk.dev, s_vk.pipe_opaque, NULL);
+        if (s_vk.pipe_blend)    s_vk.DestroyPipeline(s_vk.dev, s_vk.pipe_blend, NULL);
+        if (s_vk.pipe_blend_dw) s_vk.DestroyPipeline(s_vk.dev, s_vk.pipe_blend_dw, NULL);
         if (s_vk.rpass)       s_vk.DestroyRenderPass(s_vk.dev, s_vk.rpass, NULL);
         if (s_vk.playout)     s_vk.DestroyPipelineLayout(s_vk.dev, s_vk.playout, NULL);
         if (s_vk.dpool)       s_vk.DestroyDescriptorPool(s_vk.dev, s_vk.dpool, NULL);
@@ -1007,9 +1009,11 @@ static int vk_init(void) {
     ds.depthWriteEnable = VK_FALSE;
     cba.blendEnable = VK_TRUE;
     VkResult pr2 = s_vk.CreateGraphicsPipelines(s_vk.dev, 0, 1, &gpci, NULL, &s_vk.pipe_blend);
+    ds.depthWriteEnable = VK_TRUE;
+    VkResult pr3 = s_vk.CreateGraphicsPipelines(s_vk.dev, 0, 1, &gpci, NULL, &s_vk.pipe_blend_dw);
     s_vk.DestroyShaderModule(s_vk.dev, vmod, NULL);
     s_vk.DestroyShaderModule(s_vk.dev, fmod, NULL);
-    if (pr1 != VK_SUCCESS || pr2 != VK_SUCCESS) { vk_shutdown(); return 0; }
+    if (pr1 != VK_SUCCESS || pr2 != VK_SUCCESS || pr3 != VK_SUCCESS) { vk_shutdown(); return 0; }
 
     /* 9 samplers (U/V CLAMP, REPEAT, MIRROR) */
     for (int u = 0; u < 3; u++) {
@@ -1129,15 +1133,17 @@ static int vk_render_frame(int w, int h, uint32_t clear_argb,
     if (vert_cnt > 0 && batch_cnt > 0) {
         VkDeviceSize voff = 0;
         s_vk.CmdBindVertexBuffers(s_vk.draw_cmd, 0, 1, &s_vk.vbuf, &voff);
-        int cur_pass = -1;
+        int cur_pipe = -1;
         int cur_slot = -2;
         for (uint32_t bi_i = 0; bi_i < batch_cnt; bi_i++) {
             const PszGpuBatch *b = &batches[bi_i];
             if (b->vert_count == 0) continue;
-            if ((int)b->pass_mode != cur_pass) {
-                cur_pass = (int)b->pass_mode;
-                s_vk.CmdBindPipeline(s_vk.draw_cmd, VK_PIPELINE_BIND_POINT_GRAPHICS,
-                                     cur_pass == 0 ? s_vk.pipe_opaque : s_vk.pipe_blend);
+            int want_pipe = (b->pass_mode == 0u) ? 0 : (b->depth_write ? 2 : 1);
+            if (want_pipe != cur_pipe) {
+                cur_pipe = want_pipe;
+                VkPipeline pipe = (want_pipe == 0) ? s_vk.pipe_opaque
+                                : (want_pipe == 2 ? s_vk.pipe_blend_dw : s_vk.pipe_blend);
+                s_vk.CmdBindPipeline(s_vk.draw_cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, pipe);
             }
             int slot = (b->tex_slot >= 0 && b->tex_slot < PSZ_GPU_MAX_TEX_SLOTS && s_vk.tex[b->tex_slot].view)
                      ? (int)b->tex_slot : PSZ_GPU_MAX_TEX_SLOTS;

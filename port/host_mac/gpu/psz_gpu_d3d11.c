@@ -186,16 +186,16 @@ static int d11_init(void) {
     PFN_D3DCompile fn_compile = (PFN_D3DCompile)GetProcAddress(s_d11.dll_d3dc, "D3DCompile");
     if (!fn_create || !fn_compile) { d11_shutdown(); return 0; }
 
-    D3D_FEATURE_LEVEL levels[3] = {
-        D3D_FEATURE_LEVEL_11_1, D3D_FEATURE_LEVEL_11_0, D3D_FEATURE_LEVEL_10_0
+    D3D_FEATURE_LEVEL levels[4] = {
+        D3D_FEATURE_LEVEL_11_1, D3D_FEATURE_LEVEL_11_0, D3D_FEATURE_LEVEL_10_1, D3D_FEATURE_LEVEL_10_0
     };
     D3D_FEATURE_LEVEL got_fl = D3D_FEATURE_LEVEL_11_0;
     HRESULT hr = fn_create(NULL, D3D_DRIVER_TYPE_HARDWARE, NULL, 0,
-                           levels, 3, D3D11_SDK_VERSION,
+                           levels, 4, D3D11_SDK_VERSION,
                            &s_d11.dev, &got_fl, &s_d11.ctx);
     if (FAILED(hr)) {
         hr = fn_create(NULL, D3D_DRIVER_TYPE_HARDWARE, NULL, 0,
-                       &levels[1], 2, D3D11_SDK_VERSION,
+                       &levels[1], 3, D3D11_SDK_VERSION,
                        &s_d11.dev, &got_fl, &s_d11.ctx);
     }
     if (FAILED(hr) || !s_d11.dev || !s_d11.ctx) { d11_shutdown(); return 0; }
@@ -315,6 +315,8 @@ static void d11_upload_texture(int slot, int w, int h, const uint32_t *rgba,
     if (!s_d11.tex_obj[slot] || s_d11.tex_w[slot] != w || s_d11.tex_h[slot] != h) {
         D11_RELEASE(s_d11.tex_srv[slot]);
         D11_RELEASE(s_d11.tex_obj[slot]);
+        s_d11.tex_w[slot] = 0;
+        s_d11.tex_h[slot] = 0;
         D3D11_TEXTURE2D_DESC td;
         memset(&td, 0, sizeof(td));
         td.Width = (UINT)w;
@@ -367,10 +369,12 @@ static int d11_render_frame(int w, int h, uint32_t clear_argb,
 
     if (vert_cnt > 0 && batch_cnt > 0) {
         D3D11_MAPPED_SUBRESOURCE mv;
-        if (SUCCEEDED(ID3D11DeviceContext_Map(s_d11.ctx, (ID3D11Resource *)s_d11.vbuf, 0, D3D11_MAP_WRITE_DISCARD, 0, &mv))) {
-            memcpy(mv.pData, verts, (size_t)vert_cnt * sizeof(PszGpuVert));
-            ID3D11DeviceContext_Unmap(s_d11.ctx, (ID3D11Resource *)s_d11.vbuf, 0);
+        if (FAILED(ID3D11DeviceContext_Map(s_d11.ctx, (ID3D11Resource *)s_d11.vbuf, 0, D3D11_MAP_WRITE_DISCARD, 0, &mv))) {
+            ID3D11DeviceContext_OMSetRenderTargets(s_d11.ctx, 0, NULL, NULL);
+            return 0;
         }
+        memcpy(mv.pData, verts, (size_t)vert_cnt * sizeof(PszGpuVert));
+        ID3D11DeviceContext_Unmap(s_d11.ctx, (ID3D11Resource *)s_d11.vbuf, 0);
 
         UINT stride = (UINT)sizeof(PszGpuVert), offset = 0;
         ID3D11DeviceContext_IASetInputLayout(s_d11.ctx, s_d11.layout);
@@ -410,6 +414,13 @@ static int d11_render_frame(int w, int h, uint32_t clear_argb,
             }
             ID3D11DeviceContext_Draw(s_d11.ctx, b->vert_count, b->first_vert);
         }
+    }
+
+    /* Explicitly unbind PS SRV and OM RTV/DSV before CopyResource / subsequent texture uploads */
+    {
+        ID3D11ShaderResourceView *null_srv = NULL;
+        ID3D11DeviceContext_PSSetShaderResources(s_d11.ctx, 0, 1, &null_srv);
+        ID3D11DeviceContext_OMSetRenderTargets(s_d11.ctx, 0, NULL, NULL);
     }
 
     ID3D11DeviceContext_CopyResource(s_d11.ctx, (ID3D11Resource *)s_d11.staging, (ID3D11Resource *)s_d11.rt_tex);

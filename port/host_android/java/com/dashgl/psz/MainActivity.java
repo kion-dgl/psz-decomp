@@ -126,6 +126,11 @@ public class MainActivity extends Activity {
     // Active-high bitmasks from physical gamepad & virtual touch buttons
     private volatile int padLoMask = 0;   // bits 0..9: A,B,Sel,Start,Right,Left,Up,Down,R,L
     private volatile int padXyMask = 0;   // bits 10..11: X,Y
+    private volatile boolean physSouthDown = false; // Physical South (Xbox A / PS Cross / Switch B)
+    private volatile boolean physEastDown = false;  // Physical East  (Xbox B / PS Circle / Switch A)
+    private volatile boolean physWestDown = false;  // Physical West  (Xbox X / PS Square / Switch Y)
+    private volatile boolean physNorthDown = false; // Physical North (Xbox Y / PS Triangle / Switch X)
+    private volatile int padCheckSeenMask = 0;      // Live controller diamond check in Options
     private volatile int vpadLoMask = 0;
     private volatile int vpadXyMask = 0;
     private volatile int analogLx = 0;
@@ -139,7 +144,10 @@ public class MainActivity extends Activity {
     private volatile boolean singleScreen = true;
     private volatile int aspectMode = 0; // 0=Fit to Device, 1=4:3, 2=16:10, 3=16:9, 4=21:9
     private volatile boolean singleSwapped = false;
-    private volatile boolean confirmSouth = false; // false = East/B confirms (DS/Nintendo), true = South/A confirms (Xbox)
+    private volatile int controllerStyle = 0; // 0=Auto, 1=Xbox, 2=PlayStation, 3=Switch, 4=Positional (N/S/E/W)
+    private volatile boolean confirmSouth = true; // true = South confirms in menus, false = East confirms in menus (combat stays positional!)
+    private volatile boolean skipIntro = false;
+    private volatile boolean skipIntroDone = false;
     private volatile boolean showFps = false;
     private volatile int fpsMode = 60;
     private volatile int gpuBackend = 0;       // 0=Auto, 7=GLES3, 3=Vulkan, 6=Software
@@ -148,6 +156,7 @@ public class MainActivity extends Activity {
     private volatile int psoInfoPage = 0;
     private volatile int optCursor = 0;
     private volatile int optExitFrames = 0;
+    private volatile boolean inGameOptions = false; // Opened from Start Menu (GS 1 HUD[1])
     private volatile int pulseLoMask = 0;
     private volatile int pulseXyMask = 0;
     private volatile int pulseFrames = 0;
@@ -155,7 +164,7 @@ public class MainActivity extends Activity {
     private volatile int curHudId = -1;
     private volatile int optStickPrev = 0;
 
-    private static boolean detectPhysicalGamepad() {
+    private static int detectGamepadVendorStyle() {
         int[] ids = InputDevice.getDeviceIds();
         for (int id : ids) {
             InputDevice dev = InputDevice.getDevice(id);
@@ -163,10 +172,39 @@ public class MainActivity extends Activity {
             int src = dev.getSources();
             if (((src & InputDevice.SOURCE_GAMEPAD) == InputDevice.SOURCE_GAMEPAD)
                     || ((src & InputDevice.SOURCE_JOYSTICK) == InputDevice.SOURCE_JOYSTICK)) {
-                return true;
+                String n = dev.getName();
+                if (n != null) {
+                    String lo = n.toLowerCase(Locale.US);
+                    if (lo.contains("switch") || lo.contains("nintendo") || lo.contains("joy-con") || lo.contains("pro controller")) {
+                        return 3; // Switch
+                    }
+                    if (lo.contains("dualshock") || lo.contains("dualsense") || lo.contains("playstation")
+                            || lo.contains("ps4") || lo.contains("ps5") || lo.contains("wireless controller")) {
+                        return 2; // PlayStation
+                    }
+                }
+                return 1; // Xbox / XInput default
             }
         }
-        return false;
+        return 0; // None detected
+    }
+
+    private int resolvePromptStyle() {
+        if (controllerStyle >= 1 && controllerStyle <= 4) return controllerStyle;
+        int det = detectGamepadVendorStyle();
+        return det > 0 ? det : 1;
+    }
+
+    private static String ctrlStyleLabel(int c) {
+        if (c == 1) return "Xbox";
+        if (c == 2) return "PlayStation";
+        if (c == 3) return "Switch";
+        if (c == 4) return "Positional (N/S/E/W)";
+        return "Auto-Detect";
+    }
+
+    private static boolean detectPhysicalGamepad() {
+        return detectGamepadVendorStyle() != 0;
     }
 
     @Override
@@ -178,12 +216,19 @@ public class MainActivity extends Activity {
         SharedPreferences prefs = getSharedPreferences("psz_prefs", MODE_PRIVATE);
         singleScreen = prefs.getBoolean("single_screen", true);
         aspectMode = prefs.getInt("aspect_mode", 0);
-        confirmSouth = prefs.getBoolean("confirm_south", false);
+        controllerStyle = prefs.getInt("controller_style", 0);
+        int detectedStyle = detectGamepadVendorStyle();
+        hasPhysicalGamepad = (detectedStyle != 0);
+        if (prefs.contains("confirm_south")) {
+            confirmSouth = prefs.getBoolean("confirm_south", true);
+        } else {
+            confirmSouth = (detectedStyle != 3); // Switch -> East confirm; Xbox/PS/Touch -> South confirm
+        }
+        skipIntro = prefs.getBoolean("skip_intro", false);
         showFps = prefs.getBoolean("show_fps", false);
         fpsMode = prefs.getInt("fps_mode", 60);
         gpuBackend = prefs.getInt("gpu_backend", 0);
         pendingGpuBackend = gpuBackend;
-        hasPhysicalGamepad = detectPhysicalGamepad();
         showOverlay = !hasPhysicalGamepad;
 
         romFile = new File(getFilesDir(), "psz-us.nds");
@@ -213,7 +258,9 @@ public class MainActivity extends Activity {
         getSharedPreferences("psz_prefs", MODE_PRIVATE).edit()
                 .putBoolean("single_screen", singleScreen)
                 .putInt("aspect_mode", aspectMode)
+                .putInt("controller_style", controllerStyle)
                 .putBoolean("confirm_south", confirmSouth)
+                .putBoolean("skip_intro", skipIntro)
                 .putBoolean("show_fps", showFps)
                 .putInt("fps_mode", fpsMode)
                 .putInt("gpu_backend", gpuBackend)
@@ -398,6 +445,8 @@ public class MainActivity extends Activity {
         return "CPU";
     }
 
+    private static final int OPT_ROW_COUNT = 9;
+
     private void triggerOptionRow(int row, boolean isAccept) {
         if (row == 0) {
             if (gameView != null) gameView.cycleResScale();
@@ -413,46 +462,64 @@ public class MainActivity extends Activity {
             pendingGpuBackend = gpuBackend;
             savePrefs();
         } else if (row == 3) {
-            confirmSouth = !confirmSouth;
+            controllerStyle = (controllerStyle + 1) % 5;
+            if (controllerStyle == 3) confirmSouth = false;
+            else if (controllerStyle == 1 || controllerStyle == 2) confirmSouth = true;
             savePrefs();
         } else if (row == 4) {
-            showFps = !showFps;
+            confirmSouth = !confirmSouth;
             savePrefs();
         } else if (row == 5) {
+            skipIntro = !skipIntro;
+            savePrefs();
+        } else if (row == 6) {
+            showFps = !showFps;
+            savePrefs();
+        } else if (row == 7) {
             showOverlay = !showOverlay;
-        } else if (row == 6 && isAccept) {
-            optExitFrames = 6;
+        } else if (row == 8 && isAccept) {
+            if (inGameOptions) {
+                inGameOptions = false;
+            } else {
+                optExitFrames = 6;
+            }
         }
     }
 
     // Physical Gamepad / Keyboard mapping
     private boolean handleKey(int keyCode, boolean down, int repeatCount) {
+        boolean optionsOpen = singleScreen && !singleSwapped && (curGs == 10 || inGameOptions);
         if (down && repeatCount == 0 && singleScreen && !singleSwapped) {
-            // Native Android Options menu (GS 10)
-            if (curGs == 10) {
+            // Native Android Options menu (GS 10 or in-game Start Menu Settings)
+            if (optionsOpen) {
                 boolean isAccept = confirmSouth
                         ? (keyCode == KeyEvent.KEYCODE_BUTTON_A || keyCode == KeyEvent.KEYCODE_Z || keyCode == KeyEvent.KEYCODE_ENTER)
                         : (keyCode == KeyEvent.KEYCODE_BUTTON_B || keyCode == KeyEvent.KEYCODE_Z || keyCode == KeyEvent.KEYCODE_ENTER);
                 boolean isCancel = confirmSouth
                         ? (keyCode == KeyEvent.KEYCODE_BUTTON_B || keyCode == KeyEvent.KEYCODE_X || keyCode == KeyEvent.KEYCODE_BACK)
                         : (keyCode == KeyEvent.KEYCODE_BUTTON_A || keyCode == KeyEvent.KEYCODE_X || keyCode == KeyEvent.KEYCODE_BACK);
-                if (keyCode == KeyEvent.KEYCODE_DPAD_UP) { optCursor = (optCursor + 6) % 7; return true; }
-                if (keyCode == KeyEvent.KEYCODE_DPAD_DOWN) { optCursor = (optCursor + 1) % 7; return true; }
+                if (keyCode == KeyEvent.KEYCODE_DPAD_UP) { optCursor = (optCursor + OPT_ROW_COUNT - 1) % OPT_ROW_COUNT; return true; }
+                if (keyCode == KeyEvent.KEYCODE_DPAD_DOWN) { optCursor = (optCursor + 1) % OPT_ROW_COUNT; return true; }
                 if (keyCode == KeyEvent.KEYCODE_DPAD_LEFT || keyCode == KeyEvent.KEYCODE_DPAD_RIGHT || isAccept) {
                     triggerOptionRow(optCursor, isAccept);
                     return true;
                 }
-                if (isCancel) {
-                    optExitFrames = 6;
+                if (isCancel || (inGameOptions && (keyCode == KeyEvent.KEYCODE_BUTTON_Y || keyCode == KeyEvent.KEYCODE_BUTTON_START))) {
+                    if (inGameOptions) inGameOptions = false;
+                    else optExitFrames = 6;
                     return true;
                 }
             }
-            // Info Panel page cycle on PSO Start Menu (GS 1 HUD[1])
+            // Info Panel page cycle + Port Settings shortcut on PSO Start Menu (GS 1 HUD[1])
             if (curGs == 1 && curHudId == 1) {
                 if (keyCode == KeyEvent.KEYCODE_BUTTON_L1 || keyCode == KeyEvent.KEYCODE_Q) {
                     psoInfoPage = (psoInfoPage + 3) & 3;
                 } else if (keyCode == KeyEvent.KEYCODE_BUTTON_R1 || keyCode == KeyEvent.KEYCODE_W) {
                     psoInfoPage = (psoInfoPage + 1) & 3;
+                } else if (keyCode == KeyEvent.KEYCODE_BUTTON_Y || keyCode == KeyEvent.KEYCODE_S) {
+                    inGameOptions = true;
+                    optCursor = 0;
+                    return true;
                 }
             }
             // R3 toggles swapped bottom screen view on physical controllers
@@ -461,22 +528,37 @@ public class MainActivity extends Activity {
                 return true;
             }
         }
-        if (singleScreen && !singleSwapped && curGs == 10) {
+        if (optionsOpen) {
+            // Update live controller alignment diamond state during Options
+            if (keyCode == KeyEvent.KEYCODE_BUTTON_X) { physWestDown = down; if (down) padCheckSeenMask |= 1; return true; }
+            if (keyCode == KeyEvent.KEYCODE_BUTTON_A) { physSouthDown = down; if (down) padCheckSeenMask |= 2; }
+            if (keyCode == KeyEvent.KEYCODE_BUTTON_B) { physEastDown = down; if (down) padCheckSeenMask |= 4; }
+            if (keyCode == KeyEvent.KEYCODE_BUTTON_Y) { physNorthDown = down; if (down) padCheckSeenMask |= 8; }
             // Swallow key-up in Options so DS never gets stray confirm presses
             if (keyCode == KeyEvent.KEYCODE_BUTTON_A || keyCode == KeyEvent.KEYCODE_BUTTON_B
+                    || keyCode == KeyEvent.KEYCODE_BUTTON_Y || keyCode == KeyEvent.KEYCODE_BUTTON_START
                     || keyCode == KeyEvent.KEYCODE_DPAD_UP || keyCode == KeyEvent.KEYCODE_DPAD_DOWN
                     || keyCode == KeyEvent.KEYCODE_DPAD_LEFT || keyCode == KeyEvent.KEYCODE_DPAD_RIGHT
                     || keyCode == KeyEvent.KEYCODE_Z || keyCode == KeyEvent.KEYCODE_X) {
                 return true;
             }
         }
+        if (keyCode == KeyEvent.KEYCODE_BUTTON_X) physWestDown = down;
+        if (keyCode == KeyEvent.KEYCODE_BUTTON_Y) physNorthDown = down;
+
+        if (keyCode == KeyEvent.KEYCODE_BUTTON_A) {
+            if (down) { hasPhysicalGamepad = true; showOverlay = false; }
+            physSouthDown = down;
+            return true;
+        }
+        if (keyCode == KeyEvent.KEYCODE_BUTTON_B) {
+            if (down) { hasPhysicalGamepad = true; showOverlay = false; }
+            physEastDown = down;
+            return true;
+        }
 
         int lo = 0, xy = 0;
         switch (keyCode) {
-            case KeyEvent.KEYCODE_BUTTON_B:
-                lo = confirmSouth ? (1 << 1) : (1 << 0); break;
-            case KeyEvent.KEYCODE_BUTTON_A:
-                lo = confirmSouth ? (1 << 0) : (1 << 1); break;
             case KeyEvent.KEYCODE_Z:            lo = 1 << 0; break;
             case KeyEvent.KEYCODE_X:            lo = 1 << 1; break;
             case KeyEvent.KEYCODE_BUTTON_SELECT:
@@ -533,8 +615,8 @@ public class MainActivity extends Activity {
             float hx = event.getAxisValue(MotionEvent.AXIS_HAT_X);
             float hy = event.getAxisValue(MotionEvent.AXIS_HAT_Y);
 
-            // Stick navigation inside Android native Options (GS 10)
-            if (singleScreen && !singleSwapped && curGs == 10) {
+            // Stick navigation inside Android native Options (GS 10 or in-game Start Menu Settings)
+            if (singleScreen && !singleSwapped && (curGs == 10 || inGameOptions)) {
                 int sdir = 0;
                 if (ly < -0.5f || hy < -0.5f) sdir |= 1;
                 if (ly >  0.5f || hy >  0.5f) sdir |= 2;
@@ -542,8 +624,8 @@ public class MainActivity extends Activity {
                 if (lx >  0.5f || hx >  0.5f) sdir |= 8;
                 int snew = sdir & ~optStickPrev;
                 optStickPrev = sdir;
-                if ((snew & 1) != 0) optCursor = (optCursor + 6) % 7;
-                if ((snew & 2) != 0) optCursor = (optCursor + 1) % 7;
+                if ((snew & 1) != 0) optCursor = (optCursor + OPT_ROW_COUNT - 1) % OPT_ROW_COUNT;
+                if ((snew & 2) != 0) optCursor = (optCursor + 1) % OPT_ROW_COUNT;
                 if ((snew & (4 | 8)) != 0) triggerOptionRow(optCursor, false);
                 analogLx = 0; analogLy = 0; analogRx = 0;
                 padLoMask &= ~0x00f0;
@@ -557,9 +639,24 @@ public class MainActivity extends Activity {
             boolean hatActive = (Math.abs(hx) > 0.5f || Math.abs(hy) > 0.5f);
             boolean inFreeRoam = (curGs == 1 && curHudId <= 0 && !singleSwapped);
             if (inFreeRoam) {
-                analogLx = (!hatActive && (ilx * ilx + ily * ily) >= 24 * 24) ? ilx : 0;
-                analogLy = (!hatActive && (ilx * ilx + ily * ily) >= 24 * 24) ? ily : 0;
-                analogRx = (Math.abs(irx) >= 18) ? irx : 0;
+                if (!hatActive && (ilx * ilx + ily * ily) >= 24 * 24) {
+                    /* Axial cardinal deadzone (~14 deg forward/back cone) prevents PSZ's auto-follow
+                     * camera from drifting when holding forward on an analog stick. */
+                    int ax = Math.abs(ilx), ay = Math.abs(ily);
+                    if (ay >= 24) {
+                        int xdead = Math.max(24, ay / 4);
+                        if (ax <= xdead) ilx = 0;
+                        else ilx = (ilx > 0) ? (ilx - xdead) : (ilx + xdead);
+                    } else if (ay <= 20) {
+                        ily = 0;
+                    }
+                    analogLx = ilx;
+                    analogLy = ily;
+                } else {
+                    analogLx = 0;
+                    analogLy = 0;
+                }
+                analogRx = (Math.abs(irx) >= 24) ? irx : 0;
                 int dpad = 0;
                 if (hx >  0.5f) dpad |= (1 << 4);
                 if (hx < -0.5f) dpad |= (1 << 5);
@@ -667,6 +764,7 @@ public class MainActivity extends Activity {
         private AudioTrack audioTrack;
         private volatile int resScale = 2;
         private volatile int pendingScale = 2;
+        private volatile int activeEng0Scale = 2;
         private volatile int activeBaseW = DS_WIDE_W;
         private volatile int surfaceW = 960;
         private volatile int surfaceH = 544;
@@ -700,6 +798,7 @@ public class MainActivity extends Activity {
         private final RectF tmpDst = new RectF();
         private final RectF vnSkipBtn = new RectF(748f, 14f, 844f, 46f);
         private final RectF vnLogBtn  = new RectF(854f, 14f, 946f, 46f);
+        private final RectF smSettingsBtn = new RectF(240f, 468f, 424f, 502f);
 
         private final RectF toggleBtn = new RectF();
         private final RectF resBtn = new RectF();
@@ -974,13 +1073,18 @@ public class MainActivity extends Activity {
                             return true;
                         }
                     }
-                    if (gs == 10 && vx >= 28f && vx <= 440f && vy >= 90f && vy <= 476f) {
-                        int row = (int) ((vy - 90f) / 54f);
-                        if (row >= 0 && row < 7) {
+                    if ((gs == 10 || inGameOptions) && vx >= 28f && vx <= 452f && vy >= 82f && vy <= 487f) {
+                        int row = (int) ((vy - 82f) / 45f);
+                        if (row >= 0 && row < OPT_ROW_COUNT) {
                             optCursor = row;
                             triggerOptionRow(row, true);
                             return true;
                         }
+                    }
+                    if (gs == 1 && curHudId == 1 && !inGameOptions && smSettingsBtn.contains(vx, vy)) {
+                        inGameOptions = true;
+                        optCursor = 0;
+                        return true;
                     }
                 }
             }
@@ -1258,8 +1362,13 @@ public class MainActivity extends Activity {
             int gs = hasFe ? feInts[0] : -1;
             int pg = hasFe ? feInts[1] : -1;
             int hud = hasFe ? feInts[31] : -1;
-            String okLbl = confirmSouth ? "A" : "B";
-            String backLbl = confirmSouth ? "B" : "A";
+            int pStyle = resolvePromptStyle();
+            String southLbl = (pStyle == 2) ? "×" : (pStyle == 3 ? "B" : (pStyle == 4 ? "S" : "A"));
+            String eastLbl  = (pStyle == 2) ? "○" : (pStyle == 3 ? "A" : (pStyle == 4 ? "E" : "B"));
+            String westLbl  = (pStyle == 2) ? "□" : (pStyle == 3 ? "Y" : (pStyle == 4 ? "W" : "X"));
+            String northLbl = (pStyle == 2) ? "△" : (pStyle == 3 ? "X" : (pStyle == 4 ? "N" : "Y"));
+            String okLbl = confirmSouth ? southLbl : eastLbl;
+            String backLbl = confirmSouth ? eastLbl : southLbl;
 
             if (singleSwapped) {
                 c.drawBitmap(swapLcd ? eng1Bmp : eng0Bmp, null, botRect, crispPaint);
@@ -1282,8 +1391,8 @@ public class MainActivity extends Activity {
                 return;
             }
 
-            // Base full-bleed Engine 0 HD canvas (3D world / cosmos / icy studio / unified shop / VN)
-            c.drawBitmap(eng0Bmp, null, topRect, bmpPaint);
+            // Base full-bleed Engine 0 HD canvas (crisp nearest-neighbor in GS 8 Shops/Quest/Bank so text is never blurry!)
+            c.drawBitmap(eng0Bmp, null, topRect, gs == 8 ? crispPaint : bmpPaint);
 
             // GS 9 Page 2 (Character Name Keyboard): centered touchable DS keyboard + hint bar
             if (gs == 9 && pg == 2) {
@@ -1459,20 +1568,53 @@ public class MainActivity extends Activity {
                     drawGlassPill(c, 40f, 334f, 368f, 56f, cur != 0, "NO — EDIT NAME", "", "");
                     drawHintBar(c, okLbl + ": CONFIRM   ·   " + backLbl + ": BACK");
                 }
-            } else if (gs == 10) {
-                drawGlassWindow(c, 28f, 38f, 412f, 452f, "OPTIONS · ANDROID");
+            } else if (gs == 10 || inGameOptions) {
+                drawGlassWindow(c, 28f, 28f, 424f, 468f, inGameOptions ? "PORT SETTINGS · CONTROLS & DISPLAY" : "OPTIONS · ANDROID");
                 String[][] rows = {
-                        {"3D Resolution", resScale > 1 ? (resScale + "x HD") : "1x DS", "Cycle 1x–4x internal rendering"},
+                        {"3D Resolution", resScale > 1 ? (resScale + "x HD") : "1x DS", "Shops always render >=2x crisp"},
                         {"Frame Rate", fpsMode + " FPS", "60 FPS interpolated or 30 FPS native"},
-                        {"Graphics API", gpuBackendLabel(gpuBackend), "Active: " + gpuActiveTag(activeGpuBackend) + " (GLES 3.0 / Vulkan / CPU)"},
-                        {"Confirm Button", confirmSouth ? "South (A)" : "East (B)", "Swap accept & cancel buttons"},
+                        {"Graphics API", gpuBackendLabel(gpuBackend), "Active: " + gpuActiveTag(activeGpuBackend)},
+                        {"Button Prompts", ctrlStyleLabel(controllerStyle), "Positional (N/S/E/W) for generic pads"},
+                        {"Menu Confirm", confirmSouth ? ("South (" + southLbl + ")") : ("East (" + eastLbl + ")"), "Menus only — combat stays positional"},
+                        {"Skip Intro Logos", skipIntro ? "ON" : "OFF", "Boot straight to Title Screen"},
                         {"FPS Counter", showFps ? "SHOW" : "HIDE", "Display live FPS overlay"},
                         {"Touch Controls", showOverlay ? "SHOW" : "AUTO/HIDE", "Toggle on-screen virtual gamepad"},
-                        {"Return to Select File", "BACK", "Save preferences and return"}
+                        {inGameOptions ? "Close Settings" : "Return to Select File", inGameOptions ? "RESUME" : "BACK", "Save preferences and continue"}
                 };
                 for (int i = 0; i < rows.length; i++) {
-                    drawGlassPill(c, 40f, 90f + i * 54f, 388f, 48f, optCursor == i, rows[i][0], rows[i][1], rows[i][2]);
+                    drawGlassPill(c, 40f, 82f + i * 45f, 400f, 41f, optCursor == i, rows[i][0], rows[i][1], rows[i][2]);
                 }
+                // Right-side Live Controller Alignment Diamond Card
+                drawGlassWindow(c, 472f, 28f, 460f, 468f, "CONTROLLER ALIGNMENT CHECK");
+                float dcx = 702f, dcy = 236f, drad = 82f;
+                String[] dLbls = { westLbl, southLbl, eastLbl, northLbl };
+                String[] dRoles = {
+                        "LEFT: PALETTE 1",
+                        confirmSouth ? "BOTTOM: PAL 2 + OK" : "BOTTOM: PAL 2 + BACK",
+                        confirmSouth ? "RIGHT: PAL 3 + BACK" : "RIGHT: PAL 3 + OK",
+                        "TOP: MENU / INFO"
+                };
+                float[] dxs = { dcx - drad * 1.45f, dcx, dcx + drad * 1.45f, dcx };
+                float[] dys = { dcy, dcy + drad, dcy, dcy - drad };
+                boolean[] dHeld = { physWestDown, physSouthDown, physEastDown, physNorthDown };
+                for (int di = 0; di < 4; di++) {
+                    boolean held = dHeld[di];
+                    boolean seen = ((padCheckSeenMask & (1 << di)) != 0);
+                    int fill = held ? Color.rgb(234, 179, 8) : (seen ? Color.rgb(22, 128, 68) : Color.rgb(22, 40, 72));
+                    int ring = held ? Color.rgb(254, 240, 138) : (seen ? Color.rgb(74, 222, 128) : Color.rgb(96, 178, 248));
+                    drawRoundBox(c, dxs[di] - 28f, dys[di] - 28f, 56f, 56f, 28f, fill, ring, 2.4f);
+                    drawTxt(c, dLbls[di], dxs[di], dys[di] + 7f, 20f, Color.WHITE, Paint.Align.CENTER);
+                    float lyLbl = (di == 3) ? (dys[di] - 38f) : (dys[di] + 46f);
+                    drawTxt(c, dRoles[di], dxs[di], lyLbl, 12f,
+                            held ? Color.rgb(184, 96, 12) : (seen ? Color.rgb(18, 124, 62) : Color.rgb(36, 70, 118)),
+                            Paint.Align.CENTER);
+                }
+                drawTxt(c, "COMBAT PALETTE: " + westLbl + " (1) · " + southLbl + " (2) · " + eastLbl + " (3)",
+                        dcx, 424f, 13f, Color.rgb(24, 58, 108), Paint.Align.CENTER);
+                drawTxt(c, "MENUS: " + okLbl + " CONFIRM  ·  " + backLbl + " CANCEL",
+                        dcx, 448f, 13f, Color.rgb(24, 58, 108), Paint.Align.CENTER);
+                drawTxt(c, "Tip: Switch to POSITIONAL (N/S/E/W) if labels differ",
+                        dcx, 474f, 11.5f, Color.rgb(86, 114, 152), Paint.Align.CENTER);
                 drawHintBar(c, "↑↓: SELECT   ·   ◀▶ / " + okLbl + ": TOGGLE   ·   " + backLbl + ": RETURN");
             } else if (gs == 8) {
                 // Unified Seamless Shop (already rendered in eng0Bmp!)
@@ -1499,6 +1641,20 @@ public class MainActivity extends Activity {
                     tmpSrc.set(128, 2, 256, 60);
                     tmpDst.set(VW - 256f - 12f, VH - 116f - 12f, VW - 12f, VH - 12f);
                     c.drawBitmap(eng1AlphaBmp, tmpSrc, tmpDst, crispPaint);
+
+                    // Positional Action Palette button badges (Xbox: X/A/B, PS: □/×/○, Switch: Y/B/A, Pos: W/S/E)
+                    {
+                        boolean isP2 = (feInts[46] == 1);
+                        int badgeFill = isP2 ? Color.argb(235, 68, 38, 12) : Color.argb(235, 18, 32, 58);
+                        int badgeRing = isP2 ? Color.rgb(248, 184, 48) : Color.rgb(124, 208, 255);
+                        String[] palBtns = {westLbl, southLbl, eastLbl};
+                        float[] bx = {VW * 0.754f, VW * 0.821f, VW * 0.888f};
+                        float[] by = {VH * 0.893f, VH * 0.945f, VH * 0.893f};
+                        for (int bi = 0; bi < 3; bi++) {
+                            drawRoundBox(c, bx[bi] - 10f, by[bi] - 10f, 20f, 20f, 10f, badgeFill, badgeRing, 1.5f);
+                            drawTxt(c, palBtns[bi], bx[bi], by[bi] + 4.5f, 11.5f, Color.WHITE, Paint.Align.CENTER);
+                        }
+                    }
 
                     // Bottom-Left: Official PSZ Target Enemy/Object/Item Info panel (ONLY when targeted!)
                     if (feInts[78] != 0) {
@@ -1688,7 +1844,11 @@ public class MainActivity extends Activity {
                     int cid = (as >= 0 && as < 3) ? feInts[16 + as * 5 + 1] : 0;
                     String pcls = (cid >= 0 && cid < CLASS_NAMES.length) ? CLASS_NAMES[cid] : "Hunter";
                     drawPsoInfoPanel(c, 694f, 264f, 254f, 238f, pcls);
-                    drawHintBar(c, "↑↓: NAVIGATE   ·   " + okLbl + ": SELECT   ·   " + backLbl + "/START: CLOSE   ·   L / R: INFO PAGES");
+                    drawRoundBox(c, smSettingsBtn.left, smSettingsBtn.top, smSettingsBtn.width(), smSettingsBtn.height(), 7f,
+                            Color.argb(232, 24, 62, 114), Color.argb(220, 118, 198, 255), 1.5f);
+                    drawTxt(c, northLbl + ": PORT SETTINGS", smSettingsBtn.centerX(), smSettingsBtn.centerY() + 5f,
+                            12.5f, Color.WHITE, Paint.Align.CENTER);
+                    drawHintBar(c, "↑↓: NAVIGATE   ·   " + okLbl + ": SELECT   ·   " + backLbl + "/START: CLOSE   ·   L/R: INFO   ·   " + northLbl + ": SETTINGS");
                 } else {
                     // Start Menu Submenus (HUD 2..13, 17..18): PSO L-Frame + Despeckled eng1Alpha cutouts!
                     drawPsoLFrame(c);
@@ -1815,13 +1975,14 @@ public class MainActivity extends Activity {
                 return;
             }
             activeBaseW = computeBaseW(surfaceW, surfaceH);
-            if (eng0Bmp.getWidth() != activeBaseW * resScale || eng0Bmp.getHeight() != DS_H * resScale) {
+            activeEng0Scale = resScale;
+            if (eng0Bmp.getWidth() != activeBaseW * activeEng0Scale || eng0Bmp.getHeight() != DS_H * activeEng0Scale) {
                 Bitmap old = eng0Bmp;
-                eng0Bmp = Bitmap.createBitmap(activeBaseW * resScale, DS_H * resScale, Bitmap.Config.ARGB_8888);
+                eng0Bmp = Bitmap.createBitmap(activeBaseW * activeEng0Scale, DS_H * activeEng0Scale, Bitmap.Config.ARGB_8888);
                 old.recycle();
             }
             nativeSetBaseWidth(activeBaseW);
-            nativeSetScale(resScale);
+            nativeSetScale(activeEng0Scale);
             nativeSetSingleMode(singleScreen ? 1 : 0, singleSwapped ? 1 : 0);
             nativeSetFpsMode(fpsMode);
             int appliedGpu = pendingGpuBackend;
@@ -1832,6 +1993,7 @@ public class MainActivity extends Activity {
             long nextNs = System.nanoTime();
             long fpsT0 = nextNs;
             int fpsFrames = 0;
+            int stepCount = 0;
 
             while (running) {
                 if (pendingGpuBackend != appliedGpu) {
@@ -1839,30 +2001,55 @@ public class MainActivity extends Activity {
                     activeGpuBackend = nativeSetRenderer(appliedGpu);
                 }
                 int wantScale = pendingScale;
+                // Shops / Quest Counter / Bank (GS 8) have zero 3D polygons — force >=2x so DS text never blurs at 1x!
+                int effScale = (singleScreen && !singleSwapped && curGs == 8 && wantScale < 2) ? 2 : wantScale;
                 int wantBaseW = computeBaseW(surfaceW, surfaceH);
-                if (wantScale != resScale || wantBaseW != activeBaseW) {
+                if (wantScale != resScale || effScale != activeEng0Scale || wantBaseW != activeBaseW) {
                     resScale = wantScale;
+                    activeEng0Scale = effScale;
                     activeBaseW = wantBaseW;
                     Bitmap old = eng0Bmp;
-                    eng0Bmp = Bitmap.createBitmap(activeBaseW * resScale, DS_H * resScale, Bitmap.Config.ARGB_8888);
+                    eng0Bmp = Bitmap.createBitmap(activeBaseW * activeEng0Scale, DS_H * activeEng0Scale, Bitmap.Config.ARGB_8888);
                     old.recycle();
                     nativeSetBaseWidth(activeBaseW);
-                    nativeSetScale(resScale);
+                    nativeSetScale(activeEng0Scale);
                 }
                 nativeSetSingleMode(singleScreen ? 1 : 0, singleSwapped ? 1 : 0);
 
                 int effLo = padLoMask | vpadLoMask;
                 int effXy = padXyMask | vpadXyMask;
+                // Context-aware South/East mapping: positional combat Action Palette, confirmSouth in menus!
+                boolean inCombatPalette = (curGs == 1 && curHudId <= 0 && !singleSwapped);
+                if (inCombatPalette) {
+                    if (physEastDown)  effLo |= (1 << 0); // East  -> DS A (Right octagon)
+                    if (physSouthDown) effLo |= (1 << 1); // South -> DS B (Middle octagon)
+                } else if (confirmSouth) {
+                    if (physSouthDown) effLo |= (1 << 0); // South -> DS A (Confirm)
+                    if (physEastDown)  effLo |= (1 << 1); // East  -> DS B (Cancel)
+                } else {
+                    if (physEastDown)  effLo |= (1 << 0); // East  -> DS A (Confirm)
+                    if (physSouthDown) effLo |= (1 << 1); // South -> DS B (Cancel)
+                }
+                boolean fastSkipIntro = false;
+                if (skipIntro && !skipIntroDone) {
+                    if (curGs == 14) {
+                        fastSkipIntro = true;
+                        if ((stepCount % 8) < 3) effLo |= (1 << 3) | (1 << 0); // Start + A
+                    } else if (curGs >= 0 && stepCount > 10) {
+                        skipIntroDone = true;
+                    }
+                }
                 if (pulseFrames > 0) {
                     pulseFrames--;
                     effLo |= pulseLoMask;
                     effXy |= pulseXyMask;
                 }
-                if (singleScreen && !singleSwapped && curGs == 10) {
-                    effLo = (optExitFrames > 0) ? (1 << 1) : 0; // DS B cancels DS Options back to Select File
-                    if (optExitFrames > 0) optExitFrames--;
+                if (singleScreen && !singleSwapped && (curGs == 10 || inGameOptions)) {
+                    effLo = (!inGameOptions && optExitFrames > 0) ? (1 << 1) : 0; // DS B cancels DS Options back to Select File
+                    if (!inGameOptions && optExitFrames > 0) optExitFrames--;
                     effXy = 0;
                 }
+                stepCount++;
                 int klo = 0x03ff & ~effLo;
                 int kxy = 0x2c00 & ~effXy;
                 nativeSetAnalog(analogLx, analogLy, analogRx);
@@ -1880,6 +2067,10 @@ public class MainActivity extends Activity {
                         optCursor = 0;
                         optExitFrames = 0;
                     }
+                }
+                if (fastSkipIntro && curGs == 14) {
+                    nextNs = System.nanoTime();
+                    continue;
                 }
                 if (singleScreen && !singleSwapped) {
                     nativeCopyEng1Alpha(eng1AlphaBmp);
