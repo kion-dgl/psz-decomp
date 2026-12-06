@@ -57,6 +57,7 @@ static inline void ext_mat4_xform_nrm(const ExtMat4 *m, const float in[3], float
 /* Reconstruct DS 3x3 pivot rotation matrix (row-major 9 floats) from (pivot_idx, neg, neg_c, neg_d, a, b) */
 static void ext_ds_pivot_rot3(int p, int neg, int neg_c, int neg_d, float a, float b, float r[9]) {
     memset(r, 0, sizeof(float) * 9u);
+    if (p < 0 || p >= 9) { r[0] = r[4] = r[8] = 1.0f; return; }
     int pr = p / 3, pc = p % 3;
     r[pr * 3 + pc] = neg ? -1.0f : 1.0f;
     int r0 = (pr == 0) ? 1 : 0, r1 = (pr == 2) ? 1 : 2;
@@ -1316,8 +1317,8 @@ static int ext_export_bmd0_to_glb(const uint8_t *bmd, size_t bmd_len,
         ext_buf_push_str(&json, ",\"bufferViews\":[");
         for (int i = 0; i < bv_cnt; i++) {
             if (i > 0) ext_buf_push_u8(&json, ',');
-            snprintf(num, sizeof(num), "{\"buffer\":0,\"byteOffset\":%zu,\"byteLength\":%zu",
-                     bvs[i].off, bvs[i].len);
+            snprintf(num, sizeof(num), "{\"buffer\":0,\"byteOffset\":%lu,\"byteLength\":%lu",
+                     (unsigned long)bvs[i].off, (unsigned long)bvs[i].len);
             ext_buf_push_str(&json, num);
             if (bvs[i].target) {
                 snprintf(num, sizeof(num), ",\"target\":%d", bvs[i].target);
@@ -1329,7 +1330,7 @@ static int ext_export_bmd0_to_glb(const uint8_t *bmd, size_t bmd_len,
     }
 
     if (bin.len > 0) {
-        snprintf(num, sizeof(num), ",\"buffers\":[{\"byteLength\":%zu}]", bin.len);
+        snprintf(num, sizeof(num), ",\"buffers\":[{\"byteLength\":%lu}]", (unsigned long)bin.len);
         ext_buf_push_str(&json, num);
     }
     ext_buf_push_u8(&json, '}');

@@ -2669,20 +2669,26 @@ static int vita_extract_worker(SceSize args, void *argp) {
     return 0;
 }
 
-static void vita_run_asset_extraction_ui(const char *rom_path, const char *out_dir) {
+static void vita_run_asset_extraction_ui(const char *rom_path, const char *out_dir, int force_overwrite) {
     VitaExtractCtx *ctx = (VitaExtractCtx *)calloc(1, sizeof(VitaExtractCtx));
     if (!ctx) return;
     ctx->rom_path = rom_path;
     ctx->out_dir = out_dir;
     ctx->opts = psz_extract_default_opts();
+    ctx->opts.fast_mode = 1;                  /* Compact fast audio set tailored for PS Vita flash storage */
+    ctx->opts.skip_existing = !force_overwrite; /* Resume seamlessly if a previous run was interrupted! */
     ctx->mtx = sceKernelCreateMutex("psz_ext_mtx", 0, 0, NULL);
     ctx->total = 1;
     snprintf(ctx->stage_label, sizeof(ctx->stage_label), "OPENING ROM & NITROFS...");
 
+    /* Lock ALL Vita power timers (auto-suspend + OLED off + OLED dim) so Vita NEVER sleeps during setup! */
+    sceKernelPowerLock(SCE_KERNEL_POWER_TICK_DEFAULT);
+    sceKernelPowerTick(SCE_KERNEL_POWER_TICK_DEFAULT);
+
     psz_vita_log("[extract] Starting one-step ROM asset extraction -> ux0:data/psz/extracted\n");
     uint64_t t0_us = sceKernelGetProcessTimeWide();
 
-    /* Run extractor on Core 1 with 512 KiB stack so SceGxm UI stays smooth at 30-60 FPS */
+    /* Run extractor on Core 1 with 512 KiB stack so SceGxm UI stays responsive */
     SceUID th = sceKernelCreateThread("psz_extract", vita_extract_worker, 0x60, 0x80000, 0,
                                       SCE_KERNEL_CPU_MASK_USER_1, NULL);
     if (th >= 0) {
@@ -2695,12 +2701,16 @@ static void vita_run_asset_extraction_ui(const char *rom_path, const char *out_d
     uint32_t frame = 0;
     while (!ctx->finished) {
         frame++;
-        if ((frame % 30u) == 1u) {
+        if ((frame % 8u) == 1u) {
+            /* Continuously reset EVERY Vita power/screen timer (~every 0.5s) */
+            sceKernelPowerTick(SCE_KERNEL_POWER_TICK_DEFAULT);
             sceKernelPowerTick(SCE_KERNEL_POWER_TICK_DISABLE_AUTO_SUSPEND);
+            sceKernelPowerTick(SCE_KERNEL_POWER_TICK_DISABLE_OLED_OFF);
+            sceKernelPowerTick(SCE_KERNEL_POWER_TICK_DISABLE_OLED_DIMMING);
         }
 
         /* Allow skipping/cancelling with CIRCLE after 1s grace period */
-        if (frame > 60u && !ctx->cancel_flag) {
+        if (frame > 16u && !ctx->cancel_flag) {
             SceCtrlData pad;
             memset(&pad, 0, sizeof(pad));
             sceCtrlPeekBufferPositive(0, &pad, 1);
@@ -2790,12 +2800,14 @@ static void vita_run_asset_extraction_ui(const char *rom_path, const char *out_d
 
         draw_hint_bar(NULL, "CIRCLE: SKIP & LAUNCH GAME   (HOLD L+R ON BOOT TO RE-EXTRACT)");
         gxm_end_frame();
+        sceKernelDelayThread(50000); /* ~15 FPS UI so Core 0 frees bus/I/O for Core 1 */
     }
 
     if (th >= 0) {
         sceKernelWaitThreadEnd(th, NULL, NULL);
         sceKernelDeleteThread(th);
     }
+    sceKernelPowerUnlock(SCE_KERNEL_POWER_TICK_DEFAULT);
 
     uint32_t total_s = (uint32_t)((sceKernelGetProcessTimeWide() - t0_us) / 1000000ULL);
     char logmsg[256];
@@ -3007,7 +3019,10 @@ int main(int argc, char *argv[]) {
         PszExtractStats est;
         int ready = psz_extract_check_ready(PSZ_ASSETS_DIR, &est);
         if (test_ext || force_ext || (!ready && !g_autotest_active)) {
-            vita_run_asset_extraction_ui(rom_path, PSZ_ASSETS_DIR);
+            /* Close rom_fd before extraction and reopen after so OS suspend/resume never leaves a stale fd! */
+            if (rom_fd >= 0) { sceIoClose(rom_fd); rom_fd = -1; }
+            vita_run_asset_extraction_ui(rom_path, PSZ_ASSETS_DIR, force_ext);
+            rom_fd = sceIoOpen(rom_path, SCE_O_RDONLY, 0);
         } else if (ready) {
             char msg[160];
             snprintf(msg, sizeof(msg), "[extract] Cached assets ready (png=%d glb=%d ogg=%d mpv=%d)\n",

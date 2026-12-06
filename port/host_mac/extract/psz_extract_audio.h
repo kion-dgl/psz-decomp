@@ -47,7 +47,7 @@ typedef void (*ExtAudioProgressFn)(const char *item_name, void *user);
 
 /* Extract all STRM, SSEQ, and SWAV tracks from a single SDAT into `out_audio_dir` */
 static void ext_extract_sdat(const uint8_t *sd_data, size_t sd_len, const char *sdat_rel_path,
-                             const char *out_audio_dir, int is_stage_bgm, int fast_mode,
+                             const char *out_audio_dir, int is_stage_bgm, int fast_mode, int skip_existing,
                              ExtAudioProgressFn prog_cb, void *prog_user,
                              volatile int *cancel_flag,
                              int *out_ogg_count) {
@@ -79,6 +79,14 @@ static void ext_extract_sdat(const uint8_t *sd_data, size_t sd_len, const char *
     uint32_t n_strm = ext_sdat_info_count(sd_data, sd_len, 7);
     for (uint32_t i = 0; i < n_strm; i++) {
         if (cancel_flag && *cancel_flag) break;
+        char nm[96], outp[1024];
+        ext_sdat_symb_name(sd_data, sd_len, 7, i, nm, sizeof(nm), "STRM");
+        snprintf(outp, sizeof(outp), "%s/strm/%s.ogg", out_audio_dir, nm);
+        if (skip_existing && ext_file_exists_nonempty(outp)) {
+            if (prog_cb) prog_cb(nm, prog_user);
+            if (out_ogg_count) (*out_ogg_count)++;
+            continue;
+        }
         if (!psz_audio_start_strm(1u, i, 0u)) continue;
         PszStrmPlayer *st = &g_audio.strm;
         if (!st->active || st->num_samples == 0 || st->block_samples == 0) continue;
@@ -101,9 +109,6 @@ static void ext_extract_sdat(const uint8_t *sd_data, size_t sd_len, const char *
                 }
                 written += cnt;
             }
-            char nm[96], outp[1024];
-            ext_sdat_symb_name(sd_data, sd_len, 7, i, nm, sizeof(nm), "STRM");
-            snprintf(outp, sizeof(outp), "%s/strm/%s.ogg", out_audio_dir, nm);
             if (prog_cb) prog_cb(nm, prog_user);
             if (written > 0 && ext_write_ogg_music_s16(outp, pcm, written, st->sample_rate, ch)) {
                 if (out_ogg_count) (*out_ogg_count)++;
@@ -128,11 +133,16 @@ static void ext_extract_sdat(const uint8_t *sd_data, size_t sd_len, const char *
         char wnm[96];
         ext_sdat_symb_name(sd_data, sd_len, 3, wi, wnm, sizeof(wnm), "WAR");
         for (uint32_t si = 0; si < wcnt; si++) {
-            const PszWave *wv = sdat_get_wave(sd, (uint16_t)wi, (uint16_t)si);
-            if (!wv || !wv->pcm || wv->num_samples == 0) continue;
             char outp[1024], disp[128];
             snprintf(disp, sizeof(disp), "%s_%03u", wnm, si);
             snprintf(outp, sizeof(outp), "%s/sfx/%s/%s_%03u.ogg", out_audio_dir, sdat_stem, wnm, si);
+            if (skip_existing && ext_file_exists_nonempty(outp)) {
+                if (prog_cb && (si & 7u) == 0u) prog_cb(disp, prog_user);
+                if (out_ogg_count) (*out_ogg_count)++;
+                continue;
+            }
+            const PszWave *wv = sdat_get_wave(sd, (uint16_t)wi, (uint16_t)si);
+            if (!wv || !wv->pcm || wv->num_samples == 0) continue;
             if (prog_cb && (si & 7u) == 0u) prog_cb(disp, prog_user);
             if (ext_write_ogg_flac_s16(outp, wv->pcm, wv->num_samples, wv->sample_rate, 1)) {
                 if (out_ogg_count) (*out_ogg_count)++;
@@ -163,6 +173,15 @@ static void ext_extract_sdat(const uint8_t *sd_data, size_t sd_len, const char *
             ext_ogg_batch_init(batch, out_audio_dir);
             for (uint32_t si = 0; si < max_seq; si++) {
                 if (cancel_flag && *cancel_flag) break;
+                char nm[96], outp[1024];
+                ext_sdat_symb_name(sd_data, sd_len, 0, si, nm, sizeof(nm), "SEQ");
+                if (is_stage_bgm) snprintf(outp, sizeof(outp), "%s/bgm/%s/%s.ogg", out_audio_dir, sdat_stem, nm);
+                else              snprintf(outp, sizeof(outp), "%s/bgm/%s.ogg", out_audio_dir, nm);
+                if (skip_existing && ext_file_exists_nonempty(outp)) {
+                    if (prog_cb) prog_cb(nm, prog_user);
+                    if (out_ogg_count) (*out_ogg_count)++;
+                    continue;
+                }
                 psz_audio_stop_all(0);
                 memset(g_audio.voices, 0, sizeof(g_audio.voices));
                 g_audio.tick_accum = 0.0;
@@ -207,10 +226,6 @@ static void ext_extract_sdat(const uint8_t *sd_data, size_t sd_len, const char *
                     }
                 }
 
-                char nm[96], outp[1024];
-                ext_sdat_symb_name(sd_data, sd_len, 0, si, nm, sizeof(nm), "SEQ");
-                if (is_stage_bgm) snprintf(outp, sizeof(outp), "%s/bgm/%s/%s.ogg", out_audio_dir, sdat_stem, nm);
-                else              snprintf(outp, sizeof(outp), "%s/bgm/%s.ogg", out_audio_dir, nm);
                 if (prog_cb) prog_cb(nm, prog_user);
                 int added = ext_ogg_batch_add(batch, outp, pcm, rendered, PSZ_AUDIO_RATE, 2);
                 if (out_ogg_count) (*out_ogg_count) += added;

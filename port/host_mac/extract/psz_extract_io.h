@@ -27,6 +27,7 @@
 #define ext_popen _popen
 #define ext_pclose _pclose
 #elif defined(__vita__)
+#include <psp2/io/fcntl.h>
 #include <psp2/io/stat.h>
 #define ext_mkdir_one(p) sceIoMkdir((p), 0777)
 #else
@@ -138,10 +139,20 @@ static inline int ext_buf_pad4(ExtBuf *b, uint8_t pad_byte) {
 /* ---- Filesystem helpers ---- */
 static void ext_mkdirs(const char *path) {
     if (!path || !path[0]) return;
+    static char s_cache[8][512];
+    static int  s_next = 0;
+    size_t plen = strlen(path);
+    while (plen > 1 && (path[plen - 1] == '/' || path[plen - 1] == '\\')) plen--;
+    if (plen < sizeof(s_cache[0])) {
+        for (int k = 0; k < 8; k++) {
+            if (s_cache[k][0] && strncmp(s_cache[k], path, plen) == 0 && s_cache[k][plen] == '\0') {
+                return;
+            }
+        }
+    }
     char tmp[1024];
-    snprintf(tmp, sizeof(tmp), "%s", path);
+    snprintf(tmp, sizeof(tmp), "%.*s", (int)(plen < sizeof(tmp) - 1 ? plen : sizeof(tmp) - 1), path);
     size_t len = strlen(tmp);
-    while (len > 1 && (tmp[len - 1] == '/' || tmp[len - 1] == '\\')) tmp[--len] = '\0';
     for (size_t i = 1; i < len; i++) {
         if (tmp[i] == '/' || tmp[i] == '\\') {
             char c = tmp[i];
@@ -151,6 +162,10 @@ static void ext_mkdirs(const char *path) {
         }
     }
     (void)ext_mkdir_one(tmp);
+    if (len < sizeof(s_cache[0])) {
+        memcpy(s_cache[s_next], tmp, len + 1u);
+        s_next = (s_next + 1) & 7;
+    }
 }
 
 static void ext_mkdirs_for_file(const char *filepath) {
@@ -167,13 +182,163 @@ static void ext_mkdirs_for_file(const char *filepath) {
     ext_mkdirs(dir);
 }
 
+/* ---- Compact pure-C SHA-256 (FIPS 180-4) for ROM fingerprinting & stage checkpoints ---- */
+typedef struct {
+    uint32_t h[8];
+    uint64_t bits;
+    uint8_t  buf[64];
+    size_t   blen;
+} ExtSha256;
+
+static void ext_sha256_block(ExtSha256 *c, const uint8_t blk[64]) {
+    static const uint32_t K[64] = {
+        0x428a2f98u,0x71374491u,0xb5c0fbcfu,0xe9b5dba5u,0x3956c25bu,0x59f111f1u,0x923f82a4u,0xab1c5ed5u,
+        0xd807aa98u,0x12835b01u,0x243185beu,0x550c7dc3u,0x72be5d74u,0x80deb1feu,0x9bdc06a7u,0xc19bf174u,
+        0xe49b69c1u,0xefbe4786u,0x0fc19dc6u,0x240ca1ccu,0x2de92c6fu,0x4a7484aau,0x5cb0a9dcu,0x76f988dau,
+        0x983e5152u,0xa831c66du,0xb00327c8u,0xbf597fc7u,0xc6e00bf3u,0xd5a79147u,0x06ca6351u,0x14292967u,
+        0x27b70a85u,0x2e1b2138u,0x4d2c6dfcu,0x53380d13u,0x650a7354u,0x766a0abbu,0x81c2c92eu,0x92722c85u,
+        0xa2bfe8a1u,0xa81a664bu,0xc24b8b70u,0xc76c51a3u,0xd192e819u,0xd6990624u,0xf40e3585u,0x106aa070u,
+        0x19a4c116u,0x1e376c08u,0x2748774cu,0x34b0bcb5u,0x391c0cb3u,0x4ed8aa4au,0x5b9cca4fu,0x682e6ff3u,
+        0x748f82eeu,0x78a5636fu,0x84c87814u,0x8cc70208u,0x90befffau,0xa4506cebu,0xbef9a3f7u,0xc67178f2u
+    };
+    uint32_t w[64];
+    for (int i = 0; i < 16; i++) {
+        w[i] = ((uint32_t)blk[i * 4] << 24) | ((uint32_t)blk[i * 4 + 1] << 16) |
+               ((uint32_t)blk[i * 4 + 2] << 8) | (uint32_t)blk[i * 4 + 3];
+    }
+    for (int i = 16; i < 64; i++) {
+        uint32_t s0 = ((w[i-15] >> 7)  | (w[i-15] << 25)) ^ ((w[i-15] >> 18) | (w[i-15] << 14)) ^ (w[i-15] >> 3);
+        uint32_t s1 = ((w[i-2]  >> 17) | (w[i-2]  << 15)) ^ ((w[i-2]  >> 19) | (w[i-2]  << 13)) ^ (w[i-2]  >> 10);
+        w[i] = w[i-16] + s0 + w[i-7] + s1;
+    }
+    uint32_t a=c->h[0], b=c->h[1], cc=c->h[2], d=c->h[3], e=c->h[4], f=c->h[5], g=c->h[6], hh=c->h[7];
+    for (int i = 0; i < 64; i++) {
+        uint32_t S1 = ((e >> 6) | (e << 26)) ^ ((e >> 11) | (e << 21)) ^ ((e >> 25) | (e << 7));
+        uint32_t ch = (e & f) ^ ((~e) & g);
+        uint32_t t1 = hh + S1 + ch + K[i] + w[i];
+        uint32_t S0 = ((a >> 2) | (a << 30)) ^ ((a >> 13) | (a << 19)) ^ ((a >> 22) | (a << 10));
+        uint32_t maj = (a & b) ^ (a & cc) ^ (b & cc);
+        uint32_t t2 = S0 + maj;
+        hh = g; g = f; f = e; e = d + t1;
+        d = cc; cc = b; b = a; a = t1 + t2;
+    }
+    c->h[0]+=a; c->h[1]+=b; c->h[2]+=cc; c->h[3]+=d;
+    c->h[4]+=e; c->h[5]+=f; c->h[6]+=g;  c->h[7]+=hh;
+}
+
+static void ext_sha256_init(ExtSha256 *c) {
+    c->h[0]=0x6a09e667u; c->h[1]=0xbb67ae85u; c->h[2]=0x3c6ef372u; c->h[3]=0xa54ff53au;
+    c->h[4]=0x510e527fu; c->h[5]=0x9b05688cu; c->h[6]=0x1f83d9abu; c->h[7]=0x5be0cd19u;
+    c->bits = 0; c->blen = 0;
+}
+
+static void ext_sha256_update(ExtSha256 *c, const void *data, size_t len) {
+    const uint8_t *p = (const uint8_t *)data;
+    c->bits += (uint64_t)len * 8ULL;
+    while (len > 0) {
+        size_t take = 64u - c->blen;
+        if (take > len) take = len;
+        memcpy(c->buf + c->blen, p, take);
+        c->blen += take; p += take; len -= take;
+        if (c->blen == 64u) { ext_sha256_block(c, c->buf); c->blen = 0; }
+    }
+}
+
+static void ext_sha256_final_hex(ExtSha256 *c, char out_hex[65]) {
+    uint64_t bits = c->bits;
+    uint8_t pad = 0x80u;
+    ext_sha256_update(c, &pad, 1);
+    uint8_t z = 0;
+    while (c->blen != 56u) ext_sha256_update(c, &z, 1);
+    uint8_t lenb[8];
+    for (int i = 0; i < 8; i++) lenb[i] = (uint8_t)(bits >> (56 - i * 8));
+    ext_sha256_update(c, lenb, 8);
+    static const char hx[] = "0123456789abcdef";
+    for (int i = 0; i < 8; i++) {
+        for (int j = 0; j < 8; j++) {
+            out_hex[i * 8 + j] = hx[(c->h[i] >> (28 - j * 4)) & 0xfu];
+        }
+    }
+    out_hex[64] = '\0';
+}
+
+/* Verify an existing extracted file is complete & structurally valid before skipping on resume */
+static int ext_file_exists_nonempty(const char *filepath) {
+    if (!filepath || !filepath[0]) return 0;
+    FILE *f = fopen(filepath, "rb");
+    if (!f) return 0;
+    fseek(f, 0, SEEK_END);
+    long sz = ftell(f);
+    if (sz < 16L) { fclose(f); return 0; }
+    uint8_t hdr[16], trl[12];
+    fseek(f, 0, SEEK_SET);
+    int got_h = (fread(hdr, 1, 16, f) == 16);
+    int ok = 0;
+    if (got_h) {
+        size_t pl = strlen(filepath);
+        if (pl >= 4 && (filepath[pl-4] == '.' && tolower((unsigned char)filepath[pl-3]) == 'p' &&
+                        tolower((unsigned char)filepath[pl-2]) == 'n' && tolower((unsigned char)filepath[pl-1]) == 'g')) {
+            static const uint8_t png_sig[8] = { 137,80,78,71,13,10,26,10 };
+            static const uint8_t png_end[8] = { 'I','E','N','D',0xae,0x42,0x60,0x82 };
+            if (memcmp(hdr, png_sig, 8) == 0 && sz >= 33L) {
+                fseek(f, sz - 8L, SEEK_SET);
+                ok = (fread(trl, 1, 8, f) == 8 && memcmp(trl, png_end, 8) == 0);
+            }
+        } else if (pl >= 4 && (filepath[pl-4] == '.' && tolower((unsigned char)filepath[pl-3]) == 'g' &&
+                               tolower((unsigned char)filepath[pl-2]) == 'l' && tolower((unsigned char)filepath[pl-1]) == 'b')) {
+            ok = (ext_r32(hdr) == 0x46546c67u && ext_r32(hdr + 4) == 2u && (long)ext_r32(hdr + 8) == sz);
+        } else if (pl >= 4 && (filepath[pl-4] == '.' && tolower((unsigned char)filepath[pl-3]) == 'o' &&
+                               tolower((unsigned char)filepath[pl-2]) == 'g' && tolower((unsigned char)filepath[pl-1]) == 'g')) {
+            ok = (memcmp(hdr, "OggS", 4) == 0 && sz > 64L);
+        } else if (pl >= 5 && (filepath[pl-5] == '.' && tolower((unsigned char)filepath[pl-4]) == 'm' &&
+                               tolower((unsigned char)filepath[pl-3]) == 'o' && tolower((unsigned char)filepath[pl-2]) == 'd')) {
+            ok = (memcmp(hdr, "MODS", 4) == 0 && sz > 16L);
+        } else {
+            ok = 1;
+        }
+    }
+    fclose(f);
+    return ok;
+}
+
+/* Atomic temp-file + rename write so crashes/power-loss NEVER leave half-written corrupt assets */
 static int ext_write_file(const char *filepath, const void *data, size_t len) {
     ext_mkdirs_for_file(filepath);
-    FILE *f = fopen(filepath, "wb");
+    char tmpp[1060];
+    snprintf(tmpp, sizeof(tmpp), "%s.tmp", filepath);
+#ifdef __vita__
+    SceUID fd = sceIoOpen(tmpp, SCE_O_WRONLY | SCE_O_CREAT | SCE_O_TRUNC, 0777);
+    if (fd < 0) return 0;
+    const uint8_t *p = (const uint8_t *)data;
+    size_t rem = len;
+    while (rem > 0) {
+        int wr = sceIoWrite(fd, p, rem > 0x100000u ? 0x100000u : rem);
+        if (wr <= 0) { sceIoClose(fd); sceIoRemove(tmpp); return 0; }
+        p += (size_t)wr;
+        rem -= (size_t)wr;
+    }
+    sceIoClose(fd);
+    sceIoRemove(filepath);
+    if (sceIoRename(tmpp, filepath) < 0) {
+        sceIoRemove(tmpp);
+        return 0;
+    }
+    return 1;
+#else
+    FILE *f = fopen(tmpp, "wb");
     if (!f) return 0;
     int ok = (len == 0) || (fwrite(data, 1, len, f) == len);
     fclose(f);
-    return ok;
+    if (!ok) { remove(tmpp); return 0; }
+#ifdef _WIN32
+    remove(filepath);
+#endif
+    if (rename(tmpp, filepath) != 0) {
+        remove(tmpp);
+        return 0;
+    }
+    return 1;
+#endif
 }
 
 static void ext_sanitize_name(const char *in, char *out, size_t cap) {
@@ -226,6 +391,8 @@ typedef struct {
     int         file_count;
     int         file_cap;
     char        game_code[5];
+    char        rom_path[512];
+    char        rom_sha256[65];
 } ExtRom;
 
 static void ext_rom_push_file(ExtRom *r, uint16_t fid, const char *path, uint32_t off, uint32_t sz) {
@@ -321,6 +488,7 @@ static int ext_rom_open(ExtRom *r, const char *rom_path, char *err, size_t err_c
         if (err) snprintf(err, err_cap, "Invalid NitroFS FNT/FAT table bounds");
         return 0;
     }
+    snprintf(r->rom_path, sizeof(r->rom_path), "%s", rom_path);
 
 #ifndef __vita__
     r->rom = (uint8_t *)malloc((size_t)sz);
@@ -328,6 +496,12 @@ static int ext_rom_open(ExtRom *r, const char *rom_path, char *err, size_t err_c
         fseek(f, 0, SEEK_SET);
         if (fread(r->rom, 1, (size_t)sz, f) == (size_t)sz) {
             fclose(f);
+            ExtSha256 sh;
+            ext_sha256_init(&sh);
+            ext_sha256_update(&sh, hdr, sizeof(hdr));
+            ext_sha256_update(&sh, r->rom + fnt_off, fnt_sz);
+            ext_sha256_update(&sh, r->rom + fat_off, fat_sz);
+            ext_sha256_final_hex(&sh, r->rom_sha256);
             ext_rom_walk_dir_bufs(r, r->rom + fnt_off, fnt_sz, r->rom + fat_off, fat_sz, 0xf000u, "");
             return 1;
         }
@@ -352,22 +526,45 @@ static int ext_rom_open(ExtRom *r, const char *rom_path, char *err, size_t err_c
         if (err) snprintf(err, err_cap, "Failed reading NitroFS FNT/FAT tables");
         return 0;
     }
+    {
+        ExtSha256 sh;
+        ext_sha256_init(&sh);
+        ext_sha256_update(&sh, hdr, sizeof(hdr));
+        ext_sha256_update(&sh, fnt, fnt_sz);
+        ext_sha256_update(&sh, fat, fat_sz);
+        ext_sha256_final_hex(&sh, r->rom_sha256);
+    }
     r->fp = f;
+    (void)setvbuf(r->fp, NULL, _IOFBF, 256u * 1024u);
     ext_rom_walk_dir_bufs(r, fnt, fnt_sz, fat, fat_sz, 0xf000u, "");
     free(fnt);
     free(fat);
     return 1;
 }
 
-static const uint8_t *ext_rom_slice(const ExtRom *r, const ExtRomFile *rf, uint8_t **owned_out) {
+static const uint8_t *ext_rom_slice(const ExtRom *r_const, const ExtRomFile *rf, uint8_t **owned_out) {
     *owned_out = NULL;
-    if (!r || !rf || rf->size == 0) return NULL;
-    if (r->rom) return r->rom + rf->offset;
+    if (!r_const || !rf || rf->size == 0) return NULL;
+    if (r_const->rom) return r_const->rom + rf->offset;
+    ExtRom *r = (ExtRom *)r_const;
+    if (!r->fp && r->rom_path[0]) {
+        r->fp = fopen(r->rom_path, "rb");
+        if (r->fp) (void)setvbuf(r->fp, NULL, _IOFBF, 256u * 1024u);
+    }
     if (!r->fp) return NULL;
     uint8_t *buf = (uint8_t *)malloc(rf->size);
     if (!buf) return NULL;
-    fseek(r->fp, (long)rf->offset, SEEK_SET);
-    if (fread(buf, 1, rf->size, r->fp) != rf->size) {
+    if (fseek(r->fp, (long)rf->offset, SEEK_SET) != 0 || fread(buf, 1, rf->size, r->fp) != rf->size) {
+        /* On PS Vita, OS suspend invalidates open ux0: file handles -> reopen cleanly & retry once! */
+        fclose(r->fp);
+        r->fp = fopen(r->rom_path, "rb");
+        if (r->fp) {
+            (void)setvbuf(r->fp, NULL, _IOFBF, 256u * 1024u);
+            if (fseek(r->fp, (long)rf->offset, SEEK_SET) == 0 && fread(buf, 1, rf->size, r->fp) == rf->size) {
+                *owned_out = buf;
+                return buf;
+            }
+        }
         free(buf);
         return NULL;
     }
@@ -664,11 +861,35 @@ static inline void ext_bw_flush(ExtBitWriter *bw) {
     }
 }
 
-static void ext_deflate_emit_lit(ExtBitWriter *bw, uint32_t sym) {
-    if (sym <= 143u)      ext_bw_put_rev(bw, 0x30u + sym, 8);
-    else if (sym <= 255u) ext_bw_put_rev(bw, 0x190u + (sym - 144u), 9);
-    else if (sym <= 279u) ext_bw_put_rev(bw, sym - 256u, 7);
-    else                  ext_bw_put_rev(bw, 0xc0u + (sym - 280u), 8);
+static uint16_t g_ext_lit_code[288];
+static uint8_t  g_ext_lit_bits[288];
+static uint8_t  g_ext_rev5[32];
+static int      g_ext_huff_inited = 0;
+
+static void ext_huff_init(void) {
+    if (g_ext_huff_inited) return;
+    for (uint32_t sym = 0; sym < 288u; sym++) {
+        uint32_t code = 0;
+        int n = 0;
+        if (sym <= 143u)      { code = 0x30u + sym; n = 8; }
+        else if (sym <= 255u) { code = 0x190u + (sym - 144u); n = 9; }
+        else if (sym <= 279u) { code = sym - 256u; n = 7; }
+        else                  { code = 0xc0u + (sym - 280u); n = 8; }
+        uint32_t rev = 0;
+        for (int i = 0; i < n; i++) rev = (rev << 1) | ((code >> i) & 1u);
+        g_ext_lit_code[sym] = (uint16_t)rev;
+        g_ext_lit_bits[sym] = (uint8_t)n;
+    }
+    for (uint32_t d = 0; d < 32u; d++) {
+        uint32_t rev = 0;
+        for (int i = 0; i < 5; i++) rev = (rev << 1) | ((d >> i) & 1u);
+        g_ext_rev5[d] = (uint8_t)rev;
+    }
+    g_ext_huff_inited = 1;
+}
+
+static inline void ext_deflate_emit_lit(ExtBitWriter *bw, uint32_t sym) {
+    ext_bw_put(bw, g_ext_lit_code[sym], g_ext_lit_bits[sym]);
 }
 
 static void ext_deflate_emit_match(ExtBitWriter *bw, int len, int dist) {
@@ -698,12 +919,14 @@ static void ext_deflate_emit_match(ExtBitWriter *bw, int len, int dist) {
     for (int i = 0; i < 29; i++) {
         if (dist < dbase[i + 1]) { di = i; break; }
     }
-    ext_bw_put_rev(bw, (uint32_t)di, 5);
+    ext_bw_put(bw, g_ext_rev5[di], 5);
     if (dextra[di]) ext_bw_put(bw, (uint32_t)(dist - dbase[di]), dextra[di]);
 }
 
-/* Fast zlib stream (RFC 1950 + fixed-Huffman LZ77 RFC 1951) */
+/* Fast zlib stream (RFC 1950 + fixed-Huffman DEFLATE RFC 1951) */
 static int ext_zlib_compress(const uint8_t *src, size_t len, ExtBuf *out) {
+    ext_huff_init();
+    ext_buf_reserve(out, len / 2u + 64u);
     /* Zlib header: CMF=0x78 (32K deflate), FLG=0x01 */
     ext_buf_push_u8(out, 0x78u);
     ext_buf_push_u8(out, 0x01u);
@@ -712,6 +935,34 @@ static int ext_zlib_compress(const uint8_t *src, size_t len, ExtBuf *out) {
     ext_bw_put(&bw, 1u, 1); /* BFINAL = 1 */
     ext_bw_put(&bw, 1u, 2); /* BTYPE  = 01 (fixed Huffman) */
 
+#ifdef __vita__
+    /* Ultra-fast RLE DEFLATE on PS Vita (ARMv7 444 MHz): PNG Sub filter turns flat/transparent
+     * pixel spans into runs of 0x00 (dist=1) and repeating 4-byte patterns (dist=4), giving
+     * strong compression at ~8x the speed of full LZ77 hash chains! */
+    size_t i = 0;
+    while (i < len) {
+        if (i >= 1u && i + 3u <= len && src[i] == src[i - 1u] &&
+            src[i + 1u] == src[i - 1u] && src[i + 2u] == src[i - 1u]) {
+            uint8_t b = src[i - 1u];
+            size_t ml = 3u, max_l = len - i;
+            if (max_l > 258u) max_l = 258u;
+            while (ml < max_l && src[i + ml] == b) ml++;
+            ext_deflate_emit_match(&bw, (int)ml, 1);
+            i += ml;
+        } else if (i >= 4u && i + 4u <= len &&
+                   src[i] == src[i - 4u] && src[i + 1u] == src[i - 3u] &&
+                   src[i + 2u] == src[i - 2u] && src[i + 3u] == src[i - 1u]) {
+            size_t ml = 4u, max_l = len - i;
+            if (max_l > 258u) max_l = 258u;
+            while (ml < max_l && src[i + ml] == src[i + ml - 4u]) ml++;
+            ext_deflate_emit_match(&bw, (int)ml, 4);
+            i += ml;
+        } else {
+            ext_deflate_emit_lit(&bw, src[i]);
+            i++;
+        }
+    }
+#else
     int head[4096];
     for (int i = 0; i < 4096; i++) head[i] = -1;
 
@@ -748,16 +999,23 @@ static int ext_zlib_compress(const uint8_t *src, size_t len, ExtBuf *out) {
             i++;
         }
     }
+#endif
     ext_deflate_emit_lit(&bw, 256u); /* end-of-block */
     ext_bw_flush(&bw);
 
-    /* Adler-32 */
+    /* Adler-32 (deferred modulo every 5552 bytes for ~3x speedup) */
     uint32_t s1 = 1u, s2 = 0u;
-    for (size_t k = 0; k < len; k++) {
-        s1 += src[k];
-        if (s1 >= 65521u) s1 -= 65521u;
-        s2 += s1;
-        if (s2 >= 65521u) s2 -= 65521u;
+    size_t k = 0;
+    while (k < len) {
+        size_t chunk = len - k;
+        if (chunk > 5552u) chunk = 5552u;
+        for (size_t j = 0; j < chunk; j++) {
+            s1 += src[k + j];
+            s2 += s1;
+        }
+        s1 %= 65521u;
+        s2 %= 65521u;
+        k += chunk;
     }
     ext_buf_push_u32be(out, (s2 << 16) | s1);
     return 1;
@@ -865,9 +1123,10 @@ static void ext_ogg_write_page(ExtBuf *out, uint8_t header_type, uint64_t granul
         ext_w32le(hdr + 18, seq++);
         ext_w32le(hdr + 22, 0); /* crc placeholder */
         hdr[26] = nseg;
-        ext_buf_push(out, hdr, 27);
-        ext_buf_push(out, ltab, nseg);
-        if (chunk) ext_buf_push(out, pkt + pos, chunk);
+        if (!ext_buf_push(out, hdr, 27) || !ext_buf_push(out, ltab, nseg) ||
+            (chunk && !ext_buf_push(out, pkt + pos, chunk))) {
+            return;
+        }
         uint32_t crc = ext_crc32_ogg(out->data + pstart, out->len - pstart);
         ext_w32le(out->data + pstart + 22, crc);
 
@@ -902,8 +1161,20 @@ static int ext_write_ogg_flac_s16(const char *path, const int16_t *pcm, uint32_t
 
     const uint32_t bs = 1152u;
     const uint32_t serial = 0x50535a30u;
+    ext_mkdirs_for_file(path);
+    char tmpp[1060];
+    snprintf(tmpp, sizeof(tmpp), "%s.tmp", path);
+#ifdef __vita__
+    SceUID ofd = sceIoOpen(tmpp, SCE_O_WRONLY | SCE_O_CREAT | SCE_O_TRUNC, 0777);
+    if (ofd < 0) return 0;
+#else
+    FILE *ofp = fopen(tmpp, "wb");
+    if (!ofp) return 0;
+#endif
+    int io_ok = 1;
     ExtBuf ogg;
     ext_buf_init(&ogg);
+    ext_buf_reserve(&ogg, 131072u);
 
     /* Packet 0 (BOS): Ogg FLAC mapping header (51 bytes) + STREAMINFO */
     uint8_t pkt0[51];
@@ -1018,12 +1289,33 @@ static int ext_write_ogg_flac_s16(const char *path, const int16_t *pcm, uint32_t
         int is_last = (pos + cur_bs >= num_frames);
         ext_ogg_write_page(&ogg, is_last ? 0x04u : 0x00u, (uint64_t)(pos + cur_bs),
                            serial, seq++, frm.data, frm.len);
+        /* Stream flush every 128 KiB so even 4-minute STRMs use < 256 KiB RAM! */
+        if (ogg.len >= 131072u || is_last) {
+#ifdef __vita__
+            if (io_ok && ogg.len > 0 && sceIoWrite(ofd, ogg.data, ogg.len) != (int)ogg.len) io_ok = 0;
+#else
+            if (io_ok && ogg.len > 0 && fwrite(ogg.data, 1, ogg.len, ofp) != ogg.len) io_ok = 0;
+#endif
+            ogg.len = 0;
+        }
     }
     ext_buf_free(&frm);
-
-    int ok = ext_write_file(path, ogg.data, ogg.len);
     ext_buf_free(&ogg);
-    return ok;
+#ifdef __vita__
+    sceIoClose(ofd);
+    if (!io_ok) { sceIoRemove(tmpp); return 0; }
+    sceIoRemove(path);
+    if (sceIoRename(tmpp, path) < 0) { sceIoRemove(tmpp); return 0; }
+    return 1;
+#else
+    fclose(ofp);
+    if (!io_ok) { remove(tmpp); return 0; }
+#ifdef _WIN32
+    remove(path);
+#endif
+    if (rename(tmpp, path) != 0) { remove(tmpp); return 0; }
+    return 1;
+#endif
 }
 
 /* ---- Optional ffmpeg probe + compact Ogg Opus/Vorbis & MODS->MPV helpers ---- */

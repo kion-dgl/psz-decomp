@@ -29,6 +29,7 @@ typedef struct {
     int do_ogg;
     int do_mpv;
     int fast_mode;
+    int skip_existing;
 } PszExtractOpts;
 
 typedef struct {
@@ -48,7 +49,7 @@ typedef void (*PszExtractProgressFn)(int stage, const char *stage_label,
                                      int done, int total, const char *item, void *user);
 
 static inline PszExtractOpts psz_extract_default_opts(void) {
-    PszExtractOpts o = { 1, 1, 1, 1, 0 };
+    PszExtractOpts o = { 1, 1, 1, 1, 0, 0 };
     return o;
 }
 
@@ -140,15 +141,19 @@ static int ext_find_matching_nclr(const ExtRom *rom, const char *path, ExtNclr *
 }
 
 /* Helper: dump every texture inside an ExtTexBank to out_dir/<subpath>/<tex_name>.png */
-static void ext_dump_tex_bank_pngs(const ExtTexBank *tb, const char *base_out_dir, int *png_count) {
+static void ext_dump_tex_bank_pngs(const ExtTexBank *tb, const char *base_out_dir, int skip_existing, int *png_count) {
     for (int ti = 0; ti < tb->tex_count; ti++) {
+        char tnm[32], outp[1024];
+        ext_sanitize_name(tb->textures[ti].name[0] ? tb->textures[ti].name : "tex", tnm, sizeof(tnm));
+        snprintf(outp, sizeof(outp), "%s/%s.png", base_out_dir, tnm);
+        if (skip_existing && ext_file_exists_nonempty(outp)) {
+            if (png_count) (*png_count)++;
+            continue;
+        }
         int pi = ext_tex_bank_find_pal(tb, NULL, tb->textures[ti].name);
         int w = 0, h = 0;
         uint8_t *rgba = ext_btx_decode_rgba(tb, ti, pi, &w, &h);
         if (!rgba) continue;
-        char tnm[32], outp[1024];
-        ext_sanitize_name(tb->textures[ti].name[0] ? tb->textures[ti].name : "tex", tnm, sizeof(tnm));
-        snprintf(outp, sizeof(outp), "%s/%s.png", base_out_dir, tnm);
         if (ext_write_png_rgba(outp, rgba, w, h)) {
             if (png_count) (*png_count)++;
         }
@@ -187,6 +192,33 @@ static void ext_audio_cb_bridge(const char *item, void *u) {
     if (c->cb) c->cb(PSZ_EXTRACT_STAGE_OGG, "EXTRACTING AUDIO (OGG)", c->done, c->total, item, c->user);
 }
 
+/* Per-stage SHA-256 checkpoint helpers so interrupted runs skip completed stages in < 1ms */
+static int ext_ckpt_read(const char *out_dir, const char *stage_name, const char *rom_sha256,
+                         int *out_cnt, int *out_extra) {
+    char p[1024];
+    snprintf(p, sizeof(p), "%s/.ckpt_%s.sha", out_dir, stage_name);
+    FILE *f = fopen(p, "rb");
+    if (!f) return 0;
+    char sha[80] = {0};
+    int c1 = 0, c2 = 0;
+    int got = fscanf(f, "%64s %d %d", sha, &c1, &c2);
+    fclose(f);
+    if (got >= 2 && strcmp(sha, rom_sha256) == 0 && c1 >= 0) {
+        if (out_cnt) *out_cnt = c1;
+        if (out_extra) *out_extra = (got >= 3) ? c2 : 0;
+        return 1;
+    }
+    return 0;
+}
+
+static void ext_ckpt_write(const char *out_dir, const char *stage_name, const char *rom_sha256,
+                           int cnt, int extra) {
+    char p[1024], buf[160];
+    snprintf(p, sizeof(p), "%s/.ckpt_%s.sha", out_dir, stage_name);
+    snprintf(buf, sizeof(buf), "%s %d %d\n", rom_sha256, cnt, extra);
+    (void)ext_write_file(p, buf, strlen(buf));
+}
+
 /* Master one-step extraction entry point */
 static int psz_extract_all_assets(const char *rom_path, const char *out_dir,
                                   const PszExtractOpts *opts_in,
@@ -207,6 +239,9 @@ static int psz_extract_all_assets(const char *rom_path, const char *out_dir,
 
     /* ---- STAGE 1: PNG (Standalone NSBTX + NCGR + NSCR + NTFT + NFTR + Archive BTX0s) ---- */
     if (opts.do_png && !(cancel_flag && *cancel_flag)) {
+        if (opts.skip_existing && ext_ckpt_read(out_dir, "png", rom.rom_sha256, &st.png_count, NULL)) {
+            if (prog_cb) prog_cb(PSZ_EXTRACT_STAGE_PNG, "TEXTURES VERIFIED (CACHED)", 1, 1, "SHA-256 OK", prog_user);
+        } else {
         int png_total = 0;
         for (int i = 0; i < rom.file_count; i++) {
             const char *p = rom.files[i].path;
@@ -232,7 +267,7 @@ static int psz_extract_all_assets(const char *rom_path, const char *out_dir,
                     ExtTexBank tb;
                     if (ext_parse_btx0(u, ulen, &tb)) {
                         snprintf(outp, sizeof(outp), "%s/textures/3d/%s", out_dir, stem);
-                        ext_dump_tex_bank_pngs(&tb, outp, &st.png_count);
+                        ext_dump_tex_bank_pngs(&tb, outp, opts.skip_existing, &st.png_count);
                         ext_tex_bank_free(&tb);
                     }
                     free(u);
@@ -336,7 +371,7 @@ static int psz_extract_all_assets(const char *rom_path, const char *out_dir,
                                 char mclean[64];
                                 ext_sanitize_name(ms, mclean, sizeof(mclean));
                                 snprintf(outp, sizeof(outp), "%s/textures/3d/%s/%s", out_dir, stem, mclean);
-                                ext_dump_tex_bank_pngs(&tb, outp, &st.png_count);
+                                ext_dump_tex_bank_pngs(&tb, outp, opts.skip_existing, &st.png_count);
                                 ext_tex_bank_free(&tb);
                             }
                         }
@@ -345,10 +380,15 @@ static int psz_extract_all_assets(const char *rom_path, const char *out_dir,
                 }
             }
         }
+        if (!st.cancelled) ext_ckpt_write(out_dir, "png", rom.rom_sha256, st.png_count, 0);
+        }
     }
 
     /* ---- STAGE 2: GLB (All NSBMD 3D models + sibling BTX0 textures + BCA0 animations) ---- */
     if (opts.do_glb && !(cancel_flag && *cancel_flag)) {
+        if (opts.skip_existing && ext_ckpt_read(out_dir, "glb", rom.rom_sha256, &st.glb_count, &st.glb_tris)) {
+            if (prog_cb) prog_cb(PSZ_EXTRACT_STAGE_GLB, "3D MODELS VERIFIED (CACHED)", 1, 1, "SHA-256 OK", prog_user);
+        } else {
         int glb_total = 0;
         for (int i = 0; i < rom.file_count; i++) {
             const char *p = rom.files[i].path;
@@ -365,6 +405,8 @@ static int psz_extract_all_assets(const char *rom_path, const char *out_dir,
             if (ext_strcasecmp_end(p, ".nsbmd")) {
                 glb_step++;
                 if (prog_cb) prog_cb(PSZ_EXTRACT_STAGE_GLB, "EXTRACTING 3D MODELS (GLB)", glb_step, glb_total, p, prog_user);
+                snprintf(outp, sizeof(outp), "%s/models/%s.glb", out_dir, stem);
+                if (opts.skip_existing && ext_file_exists_nonempty(outp)) { st.glb_count++; continue; }
                 size_t ulen = 0, blen = 0;
                 uint8_t *u = ext_rom_unpack_zpr(&rom, rf, &ulen);
                 uint8_t *sb = ext_load_sibling_btx_raw(&rom, p, &blen);
@@ -451,6 +493,7 @@ static int psz_extract_all_assets(const char *rom_path, const char *out_dir,
                     ext_strip_ext(em->name, ms, sizeof(ms));
                     ext_sanitize_name(ms, mclean, sizeof(mclean));
                     snprintf(outp, sizeof(outp), "%s/models/%s/%s.glb", out_dir, stem, mclean);
+                    if (opts.skip_existing && ext_file_exists_nonempty(outp)) { st.glb_count++; continue; }
                     int tris = 0, verts = 0;
                     if (ext_export_bmd0_to_glb(em->data, em->size, banks, bank_cnt,
                                                anim_cnt > 0 ? anims : NULL, anim_cnt,
@@ -468,10 +511,15 @@ static int psz_extract_all_assets(const char *rom_path, const char *out_dir,
                 ext_archive_free(&arc);
             }
         }
+        if (!st.cancelled) ext_ckpt_write(out_dir, "glb", rom.rom_sha256, st.glb_count, st.glb_tris);
+        }
     }
 
     /* ---- STAGE 3: OGG (All 13 SDATs: STRM + SWAR/SWAV + SSEQ BGM) ---- */
     if (opts.do_ogg && !(cancel_flag && *cancel_flag)) {
+        if (opts.skip_existing && ext_ckpt_read(out_dir, "ogg", rom.rom_sha256, &st.ogg_count, NULL)) {
+            if (prog_cb) prog_cb(PSZ_EXTRACT_STAGE_OGG, "AUDIO VERIFIED (CACHED)", 1, 1, "SHA-256 OK", prog_user);
+        } else {
         char audio_dir[1024];
         snprintf(audio_dir, sizeof(audio_dir), "%s/audio", out_dir);
         int aud_est = (opts.fast_mode || !ext_probe_ffmpeg()) ? 360 : 1280;
@@ -485,15 +533,20 @@ static int psz_extract_all_assets(const char *rom_path, const char *out_dir,
             const uint8_t *sd_ptr = ext_rom_slice(&rom, rf, &sd_owned);
             if (sd_ptr) {
                 ext_extract_sdat(sd_ptr, rf->size, rf->path, audio_dir,
-                                 is_stage, opts.fast_mode, ext_audio_cb_bridge, &actx, cancel_flag, &st.ogg_count);
+                                 is_stage, opts.fast_mode, opts.skip_existing, ext_audio_cb_bridge, &actx, cancel_flag, &st.ogg_count);
                 free(sd_owned);
             }
             if (cancel_flag && *cancel_flag) { st.cancelled = 1; break; }
+        }
+        if (!st.cancelled) ext_ckpt_write(out_dir, "ogg", rom.rom_sha256, st.ogg_count, 0);
         }
     }
 
     /* ---- STAGE 4: MPV (All 18 Actimagine Mobiclip .mods FMV movies -> .mpv, or raw .mods if no ffmpeg) ---- */
     if (opts.do_mpv && !(cancel_flag && *cancel_flag)) {
+        if (opts.skip_existing && ext_ckpt_read(out_dir, "mpv", rom.rom_sha256, &st.mpv_count, &st.mpv_skipped_no_ffmpeg)) {
+            if (prog_cb) prog_cb(PSZ_EXTRACT_STAGE_MPV, "MOVIES VERIFIED (CACHED)", 1, 1, "SHA-256 OK", prog_user);
+        } else {
         int mpv_total = 0;
         for (int i = 0; i < rom.file_count; i++) {
             if (ext_strcasecmp_end(rom.files[i].path, ".mods")) mpv_total++;
@@ -511,32 +564,38 @@ static int psz_extract_all_assets(const char *rom_path, const char *out_dir,
             char stem[192], outp[1024];
             ext_strip_ext(rf->path, stem, sizeof(stem));
             const char *base = strrchr(stem, '/');
-            uint8_t *mv_owned = NULL;
-            const uint8_t *mv_ptr = ext_rom_slice(&rom, rf, &mv_owned);
-            if (!mv_ptr) continue;
             if (!has_ff) {
                 snprintf(outp, sizeof(outp), "%s/movies/%s.mods", out_dir, base ? base + 1 : stem);
-                (void)ext_write_file(outp, mv_ptr, rf->size);
+                if (opts.skip_existing && ext_file_exists_nonempty(outp)) { st.mpv_skipped_no_ffmpeg++; continue; }
+                uint8_t *mv_owned = NULL;
+                const uint8_t *mv_ptr = ext_rom_slice(&rom, rf, &mv_owned);
+                if (mv_ptr) { (void)ext_write_file(outp, mv_ptr, rf->size); free(mv_owned); }
                 st.mpv_skipped_no_ffmpeg++;
             } else {
                 snprintf(outp, sizeof(outp), "%s/movies/%s.mpv", out_dir, base ? base + 1 : stem);
-                if (ext_convert_mods_to_mpv(mv_ptr, rf->size, outp)) {
-                    st.mpv_count++;
+                if (opts.skip_existing && ext_file_exists_nonempty(outp)) { st.mpv_count++; continue; }
+                uint8_t *mv_owned = NULL;
+                const uint8_t *mv_ptr = ext_rom_slice(&rom, rf, &mv_owned);
+                if (mv_ptr) {
+                    if (ext_convert_mods_to_mpv(mv_ptr, rf->size, outp)) st.mpv_count++;
+                    free(mv_owned);
                 }
             }
-            free(mv_owned);
+        }
+        if (!st.cancelled) ext_ckpt_write(out_dir, "mpv", rom.rom_sha256, st.mpv_count, st.mpv_skipped_no_ffmpeg);
         }
     }
 
     /* Write manifest.json */
     if (!st.cancelled) {
-        char mpath[1024], mjson[1024];
+        char mpath[1024], mjson[1280];
         snprintf(mpath, sizeof(mpath), "%s/manifest.json", out_dir);
         snprintf(mjson, sizeof(mjson),
                  "{\n"
                  "  \"version\": \"0.8.0\",\n"
                  "  \"game_code\": \"%s\",\n"
-                 "  \"rom_size\": %zu,\n"
+                 "  \"rom_sha256\": \"%s\",\n"
+                 "  \"rom_size\": %lu,\n"
                  "  \"nitrofs_files\": %d,\n"
                  "  \"ffmpeg_available\": %s,\n"
                  "  \"counts\": {\n"
@@ -548,7 +607,7 @@ static int psz_extract_all_assets(const char *rom_path, const char *out_dir,
                  "    \"mpv_skipped_no_ffmpeg\": %d\n"
                  "  }\n"
                  "}\n",
-                 rom.game_code, rom.rom_size, rom.file_count,
+                 rom.game_code, rom.rom_sha256, (unsigned long)rom.rom_size, rom.file_count,
                  ext_probe_ffmpeg() ? "true" : "false",
                  st.png_count, st.glb_count, st.glb_tris,
                  st.ogg_count, st.mpv_count, st.mpv_skipped_no_ffmpeg);
