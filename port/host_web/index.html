@@ -224,6 +224,23 @@
     border-radius: 3px; padding: 8px 11px; color: #1a1a2a; font-size: 12px; line-height: 1.45;
   }
   .psz-list { display: flex; flex-direction: column; gap: 5px; flex: 0 1 auto; justify-content: flex-start; }
+  .psz-padcheck {
+    margin-top: 8px; padding: 7px 10px; border-radius: 9px;
+    background: rgba(11,22,42,.72); border: 1px solid rgba(56,189,248,.35);
+    display: flex; align-items: center; justify-content: space-between; gap: 8px;
+    font-size: 11px; color: #cbd5e1;
+  }
+  .psz-padcheck .pc-btns { display: flex; gap: 6px; flex-wrap: wrap; align-items: center; }
+  .psz-padcheck .pc-btn {
+    display: inline-flex; align-items: center; gap: 4px;
+    padding: 3px 7px; border-radius: 6px;
+    background: rgba(30,41,59,.85); border: 1px solid rgba(148,163,184,.35);
+    color: #e2e8f0; font-weight: 700; transition: background 80ms, border-color 80ms;
+  }
+  .psz-padcheck .pc-btn.on {
+    background: rgba(234,179,8,.35); border-color: #facc15; color: #fef08a;
+    box-shadow: 0 0 8px rgba(250,204,21,.45);
+  }
   .psz-pill {
     display: flex; align-items: center; justify-content: space-between; gap: 8px;
     padding: 7px 12px; border-radius: 3px;
@@ -368,54 +385,50 @@
   #stage.single.sub-pso-sub #hudCanvas { display: block; z-index: 6; }
   /* Subtle complementary accents tucked into the official PSZ bezel notches */
   .psz-hud-shelf {
-    position: absolute; left: 176px; top: 9px;
+    position: absolute; left: 18.125%; top: 1.65%;
     display: inline-flex; align-items: center; gap: 6px;
     padding: 1px 7px; border-radius: 3px;
     background: rgba(24, 42, 72, 0.88);
     border: 1px solid rgba(132, 188, 232, 0.72);
-    color: #f0f7ff; font-size: 9.5px; font-weight: 800;
+    color: #f0f7ff; font-size: clamp(9px, 1.3vmin, 13px); font-weight: 800;
     font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
     pointer-events: none;
     box-shadow: 0 1px 4px rgba(0, 0, 0, 0.35);
   }
-  .psz-hud-shelf .mst { color: #ffd858; }
   .psz-hud-btn-tag {
     position: absolute;
-    width: 17px; height: 17px; border-radius: 50%;
+    width: clamp(16px, 2.4vmin, 22px); height: clamp(16px, 2.4vmin, 22px);
+    transform: translate(-50%, -50%);
+    border-radius: 50%;
     background: rgba(18, 32, 58, 0.92);
     border: 1.4px solid #7cd0ff;
-    color: #fff; font-size: 9px; font-weight: 800;
+    color: #fff; font-size: clamp(9px, 1.3vmin, 12px); font-weight: 800;
     font-family: system-ui, sans-serif;
     display: flex; align-items: center; justify-content: center;
     pointer-events: none;
     box-shadow: 0 1px 4px rgba(0, 0, 0, 0.55);
   }
   .psz-hud-btn-tag.p2 { border-color: #f8b830; background: rgba(68, 38, 12, 0.92); }
-  .psz-hud-menu-hint {
-    position: absolute; left: 16px; top: 129px;
-    padding: 1px 7px; border-radius: 3px;
-    background: rgba(18, 32, 58, 0.72);
-    border: 1px solid rgba(120, 176, 224, 0.45);
-    color: #cfe6ff; font-size: 9px; font-weight: 700; letter-spacing: 0.04em;
-    font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+  /* PSO L-Shaped Start Menu (seamless percentage L-frame matching 960x544 submenu slots) */
+  .pso-l-left {
+    position: absolute; z-index: 1; top: 0; bottom: 0; left: 0; width: 23.333%;
+    background: rgba(40, 60, 100, 0.82);
     pointer-events: none;
   }
-  /* PSO L-Shaped Start Menu (adapted directly from psz-godot/web/src/start-menu/StartMenu.tsx) */
-  .pso-l-left {
-    position: absolute; z-index: 1; top: 0; left: 0; width: 224px; height: 256px;
-    background: rgba(40, 60, 100, 0.82);
+  .pso-l-left::after {
+    content: ""; position: absolute; top: 0; right: 0; height: 47.059%; width: 0;
     border-right: 1.5px solid rgba(100, 150, 210, 0.6);
-    pointer-events: none;
   }
   .pso-l-bot {
-    position: absolute; z-index: 1; left: 0; right: 0; bottom: 0; height: 288px;
+    position: absolute; z-index: 1; left: 23.333%; right: 0; top: 47.059%; bottom: 0;
     background: rgba(40, 60, 100, 0.82);
     border-top: 1.5px solid rgba(100, 150, 210, 0.6);
     pointer-events: none;
   }
   .pso-col {
-    position: absolute; z-index: 2; top: 10px; left: 10px; width: 204px;
+    position: absolute; z-index: 2; top: 1.8%; left: 1.04%; width: calc(23.333% - 2.08%); bottom: 1.8%;
     display: flex; flex-direction: column; gap: 7px;
+    overflow-y: auto;
     pointer-events: auto;
   }
   .pso-card {
@@ -459,11 +472,11 @@
   .pso-menu-row.dis { opacity: 0.45; }
   .pso-desc { padding: 8px 10px; font-size: 11px; line-height: 1.4; color: #1a2540; min-height: 44px; }
   .pso-info-wrap {
-    position: absolute; z-index: 2; right: 18px; bottom: 32px; width: 356px; height: 234px;
+    position: absolute; z-index: 2; right: 1.8%; bottom: 5.5%; width: 37%; max-width: 420px; height: 43%;
     pointer-events: auto;
   }
   .pso-info-wrap.compact {
-    right: 12px; bottom: 26px; width: 248px; height: 254px;
+    right: 1.25%; bottom: 4.8%; width: 25.8%; max-width: 320px; height: 46.5%;
     z-index: 7;
   }
   .pso-info-wrap.compact .pso-info-row { padding: 4px 0; font-size: 12px; }
@@ -480,7 +493,7 @@
     background: rgba(50, 80, 130, 0.72); border: 1px solid rgba(100, 150, 210, 0.5);
     padding: 2px 10px; border-radius: 3px;
   }
-  .pso-info-body { padding: 8px 14px; }
+  .pso-info-body { padding: 8px 14px; overflow-y: auto; flex: 1; }
   .pso-info-row {
     display: flex; justify-content: space-between; padding: 5px 0; font-size: 13px;
     border-bottom: 1px solid rgba(100, 140, 190, 0.18);
@@ -489,11 +502,31 @@
   .pso-info-k { color: #4a5a78; font-weight: 600; }
   .pso-info-v { color: #1a2540; font-weight: 800; }
   .pso-foot-hint {
-    position: absolute; z-index: 2; left: 236px; bottom: 8px;
+    position: absolute; z-index: 2; left: 24.6%; bottom: 1.4%;
     display: flex; gap: 14px; font-size: 10.5px;
     font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
     color: rgba(200, 222, 248, 0.78); pointer-events: none;
   }
+  .pso-settings-btn {
+    position: absolute; z-index: 3; left: 24.6%; bottom: 6.5%;
+    padding: 5px 12px; border-radius: 5px;
+    background: rgba(24, 62, 114, 0.92); border: 1.4px solid rgba(118, 198, 255, 0.85);
+    color: #fff; font-size: 11px; font-weight: 800; letter-spacing: 0.04em;
+    font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+    cursor: pointer; pointer-events: auto;
+  }
+  .pso-settings-btn:hover { background: rgba(37, 99, 235, 0.96); }
+  .pos-badge {
+    display: inline-flex; align-items: center; justify-content: center;
+    min-width: 18px; height: 18px; padding: 0 4px; border-radius: 4px;
+    background: #142036; border: 1.4px solid #7cd0ff; color: #e8f4ff;
+    font-size: 10px; font-weight: 800; line-height: 1;
+    font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+  }
+  .pos-badge.pos-south { border-color: #48d480; color: #48d480; }
+  .pos-badge.pos-east  { border-color: #f46c6c; color: #f46c6c; }
+  .pos-badge.pos-west  { border-color: #56b2ff; color: #56b2ff; }
+  .pos-badge.pos-north { border-color: #f8cc48; color: #f8cc48; }
   #singleHud {
     display: none;
     position: absolute; right: 14px; bottom: 12px; z-index: 6;
@@ -591,23 +624,31 @@
             <option value="playstation" selected>PlayStation (× ○ □ △)</option>
             <option value="xbox">Xbox (A B X Y)</option>
             <option value="switch">Nintendo Switch (A B X Y)</option>
+            <option value="positional">Positional (N / S / E / W)</option>
             <option value="keyboard">Keyboard</option>
           </select>
         </div>
         <div class="setup-field">
-          <label for="selCtrl">Gamepad Confirm</label>
+          <label for="selCtrl">Menu Confirm (Combat stays positional)</label>
           <select id="selCtrl">
-            <option value="south" selected>South (PS × / Xbox A)</option>
-            <option value="east">East (PS ○ / Switch A)</option>
+            <option value="south" selected>South (Xbox A / PS ×)</option>
+            <option value="east">East (Switch A / PS ○)</option>
           </select>
         </div>
-        <div class="setup-field" style="grid-column: 1 / -1;">
+        <div class="setup-field">
           <label for="selScale">3D Resolution</label>
           <select id="selScale">
             <option value="1">1x Native</option>
             <option value="2" selected>2x HD (Default)</option>
             <option value="3">3x HD</option>
             <option value="4">4x Ultra</option>
+          </select>
+        </div>
+        <div class="setup-field">
+          <label for="selSkipIntro">Skip Intro Logos</label>
+          <select id="selSkipIntro">
+            <option value="0" selected>Off (Show Logos)</option>
+            <option value="1">On (Title Screen)</option>
           </select>
         </div>
       </div>
@@ -685,6 +726,40 @@
   let promptStyle = localStorage.getItem("psz_web_prompt_style") || "playstation";
   let showHud = (localStorage.getItem("psz_web_show_hud") || "1") === "1";
   let confirmSouth = (localStorage.getItem("psz_web_confirm") || "south") === "south";
+  let skipIntro = localStorage.getItem("psz_web_skip_intro") === "1";
+  let skipIntroDone = false;
+  let inGameOptions = false;
+  let optCursorWeb = 0;
+  let webSampleTick = 0;
+  let prevPadPressed = [];
+
+  function promptIconHtml(ic, alt) {
+    if (promptStyle === "positional") {
+      const map = { south: "S", east: "E", west: "W", north: "N", l: "L", r: "R", start: "ST", select: "SL" };
+      return `<span class="pos-badge pos-${ic}">${map[ic] || ic.toUpperCase()}</span>`;
+    }
+    return `<img src="prompts/${promptStyle}/${ic}.png" alt="${alt || ic}">`;
+  }
+
+  window.addEventListener("gamepadconnected", (e) => {
+    const id = (e.gamepad?.id || "").toLowerCase();
+    if (!localStorage.getItem("psz_web_prompt_style")) {
+      if (id.includes("switch") || id.includes("nintendo") || id.includes("joy-con") || id.includes("pro controller")) {
+        promptStyle = "switch";
+      } else if (id.includes("dualshock") || id.includes("dualsense") || id.includes("playstation") || id.includes("054c")) {
+        promptStyle = "playstation";
+      } else {
+        promptStyle = "xbox";
+      }
+      $("selPrompts").value = promptStyle;
+    }
+    if (!localStorage.getItem("psz_web_confirm")) {
+      confirmSouth = (promptStyle !== "switch");
+      $("selCtrl").value = confirmSouth ? "south" : "east";
+    }
+    renderPromptStrip();
+    lastFeSig = "";
+  });
   let savedScale = parseInt(localStorage.getItem("psz_web_res_scale") || "2", 10);
   if (!(savedScale >= 1 && savedScale <= 4)) savedScale = 2;
   let singleSwapped = false;
@@ -767,17 +842,33 @@
       else if (r === 2) $("btnGpu").click();
       else if (r === 3) $("btnMute").click();
       else if (r === 4) {
-        const order = ["playstation", "xbox", "switch"];
+        const order = ["xbox", "playstation", "switch", "positional", "keyboard"];
         promptStyle = order[(order.indexOf(promptStyle) + 1) % order.length];
-        confirmSouth = (promptStyle !== "switch");
+        if (promptStyle === "switch") confirmSouth = false;
+        else if (promptStyle === "playstation" || promptStyle === "xbox") confirmSouth = true;
         localStorage.setItem("psz_web_prompt_style", promptStyle);
         localStorage.setItem("psz_web_confirm", confirmSouth ? "south" : "east");
         $("selPrompts").value = promptStyle;
         $("selCtrl").value = confirmSouth ? "south" : "east";
         renderPromptStrip();
       } else if (r === 5) {
-        uiPulseQueue.length = 0; pushUiKey(1, false, 3, 4);
+        confirmSouth = !confirmSouth;
+        localStorage.setItem("psz_web_confirm", confirmSouth ? "south" : "east");
+        $("selCtrl").value = confirmSouth ? "south" : "east";
+        renderPromptStrip();
+      } else if (r === 6) {
+        skipIntro = !skipIntro;
+        localStorage.setItem("psz_web_skip_intro", skipIntro ? "1" : "0");
+        $("selSkipIntro").value = skipIntro ? "1" : "0";
+      } else if (r === 7) {
+        if (inGameOptions) { inGameOptions = false; }
+        else { uiPulseQueue.length = 0; pushUiKey(1, false, 3, 4); }
       }
+      lastFeSig = "";
+      return;
+    }
+    if (e.target.closest("[data-open-settings]")) {
+      inGameOptions = !inGameOptions;
       lastFeSig = "";
       return;
     }
@@ -813,28 +904,28 @@
   $("selPrompts").value = promptStyle;
   $("selCtrl").value = confirmSouth ? "south" : "east";
   $("selScale").value = String(savedScale);
+  $("selSkipIntro").value = skipIntro ? "1" : "0";
 
   function renderPromptStrip() {
-    const p = promptStyle;
     const okIc = confirmSouth ? "south" : "east";
     const backIc = confirmSouth ? "east" : "south";
     const items = [
-      [okIc, "OK / ATK"], [backIc, "BACK / DODGE"], ["west", "HEAVY"],
-      ["north", "ACT"], ["l", "CAM"], ["r", "PAL"], ["start", "MENU"],
+      [okIc, "MENU OK"], [backIc, "MENU BACK"], ["west", "PAL1"],
+      ["south", "PAL2"], ["east", "PAL3"], ["r", "FLIP"], ["start", "MENU"],
     ];
     $("promptPreview").innerHTML = items
-      .map(([ic, lbl]) => `<span class="hud-item"><img src="prompts/${p}/${ic}.png" alt="${ic}">${lbl}</span>`)
+      .map(([ic, lbl]) => `<span class="hud-item">${promptIconHtml(ic, ic)}${lbl}</span>`)
       .join("");
     $("singleHud").innerHTML = `
       <div class="hud-row">
-        <span class="hud-item"><img src="prompts/${p}/${okIc}.png" alt="${okIc}">ATK</span>
-        <span class="hud-item"><img src="prompts/${p}/${backIc}.png" alt="${backIc}">DODGE</span>
-        <span class="hud-item"><img src="prompts/${p}/west.png" alt="west">HEAVY</span>
+        <span class="hud-item">${promptIconHtml("west", "west")}PAL1</span>
+        <span class="hud-item">${promptIconHtml("south", "south")}PAL2</span>
+        <span class="hud-item">${promptIconHtml("east", "east")}PAL3</span>
       </div>
       <div class="hud-row">
-        <span class="hud-item"><img src="prompts/${p}/r.png" alt="r">FLIP</span>
-        <span class="hud-item"><img src="prompts/${p}/start.png" alt="start">MENU</span>
-        <span class="hud-item"><img src="prompts/${p}/select.png" alt="select">MAP</span>
+        <span class="hud-item">${promptIconHtml("r", "r")}FLIP</span>
+        <span class="hud-item">${promptIconHtml("start", "start")}MENU</span>
+        <span class="hud-item">${promptIconHtml("select", "select")}MAP</span>
       </div>`;
   }
   renderPromptStrip();
@@ -854,14 +945,35 @@
   function applySingleCanvasSizing() {
     const bw = computeBaseWidth();
     if (screenMode === "single" && lastSubMode !== "lobby") {
-      const vw = Math.max(320, window.innerWidth - 24);
-      const vh = Math.max(240, window.innerHeight - 92);
+      const vw = Math.max(320, stage.clientWidth || (window.innerWidth - 24));
+      const vh = Math.max(240, stage.clientHeight || (window.innerHeight - 92));
       const fitW = Math.min(vw, Math.floor(vh * bw / 192));
+      const fitH = Math.min(vh, Math.round(fitW * 192 / bw));
       topCanvas.style.width = `${fitW}px`;
+      topCanvas.style.height = `${fitH}px`;
       topCanvas.style.aspectRatio = `${bw} / 192`;
+      for (const el of [hudCanvas, frontendUi]) {
+        el.style.width = `${fitW}px`;
+        el.style.height = `${fitH}px`;
+        el.style.left = "50%";
+        el.style.top = "50%";
+        el.style.right = "auto";
+        el.style.bottom = "auto";
+        el.style.transform = "translate(-50%, -50%)";
+      }
     } else {
       topCanvas.style.width = "";
+      topCanvas.style.height = "";
       topCanvas.style.aspectRatio = "";
+      for (const el of [hudCanvas, frontendUi]) {
+        el.style.width = "";
+        el.style.height = "";
+        el.style.left = "";
+        el.style.top = "";
+        el.style.right = "";
+        el.style.bottom = "";
+        el.style.transform = "";
+      }
     }
   }
 
@@ -933,6 +1045,10 @@
   $("selScale").addEventListener("change", (e) => {
     savedScale = parseInt(e.target.value, 10) || 2;
     localStorage.setItem("psz_web_res_scale", String(savedScale));
+  });
+  $("selSkipIntro").addEventListener("change", (e) => {
+    skipIntro = e.target.value === "1";
+    localStorage.setItem("psz_web_skip_intro", skipIntro ? "1" : "0");
   });
 
   // Persistent 64 KiB DS save buffer
@@ -1260,48 +1376,106 @@
     if (keysDown.has("KeyA"))       keyxy    &= ~(1 << 11); // Y
 
     let alx = 0, aly = 0, arx = 0;
+    webSampleTick++;
     const pads = navigator.getGamepads ? navigator.getGamepads() : [];
     let activePad = null;
     for (const p of pads) { if (p && p.connected) { activePad = p; break; } }
     if (activePad) {
       padStatus.textContent = `Gamepad: ${activePad.id.slice(0, 32)}`;
       const b = activePad.buttons;
-      if (confirmSouth) {
-        if (b[0]?.pressed)  keyinput &= ~(1 << 0); // South (PS X / Xbox A) -> DS A
-        if (b[1]?.pressed)  keyinput &= ~(1 << 1); // East  (PS O / Xbox B) -> DS B
-      } else {
-        if (b[1]?.pressed)  keyinput &= ~(1 << 0); // East -> DS A
-        if (b[0]?.pressed)  keyinput &= ~(1 << 1); // South -> DS B
-      }
-      if (b[8]?.pressed)  keyinput &= ~(1 << 2); // Back -> Select
-      if (b[9]?.pressed)  keyinput &= ~(1 << 3); // Start
-      if (b[15]?.pressed) keyinput &= ~(1 << 4); // D-Right
-      if (b[14]?.pressed) keyinput &= ~(1 << 5); // D-Left
-      if (b[12]?.pressed) keyinput &= ~(1 << 6); // D-Up
-      if (b[13]?.pressed) keyinput &= ~(1 << 7); // D-Down
-      if (b[5]?.pressed)  keyinput &= ~(1 << 8); // RB -> R
-      if (b[4]?.pressed)  keyinput &= ~(1 << 9); // LB -> L
-      if (b[3]?.pressed)  keyxy    &= ~(1 << 10); // North -> DS X
-      if (b[2]?.pressed)  keyxy    &= ~(1 << 11); // West -> DS Y
-      const lx = Math.max(-127, Math.min(127, Math.round((activePad.axes[0] || 0) * 127)));
-      const ly = Math.max(-127, Math.min(127, Math.round((activePad.axes[1] || 0) * 127)));
-      const rx = Math.max(-127, Math.min(127, Math.round((activePad.axes[2] || 0) * 127)));
+      const newlyPad = (idx) => !!(b[idx]?.pressed && !prevPadPressed[idx]);
       const inFreeRoam = !!(lastFeSnap && lastFeSnap.gs === 1 && lastFeSnap.hud_id <= 0 && !singleSwapped);
-      const dpadHeld = ((keyinput & 0x00f0) !== 0x00f0);
-      if (inFreeRoam) {
-        if (!dpadHeld && (lx * lx + ly * ly) >= 24 * 24) {
-          alx = lx; aly = ly;
-          keyinput &= ~(1 << 6);
+
+      // Start Menu (GS 1 HUD[1]) shortcuts: L/R info pages + North (b[3]) Port Settings!
+      if (screenMode === "single" && !singleSwapped && lastFeSnap && lastFeSnap.gs === 1 && lastFeSnap.hud_id === 1 && !inGameOptions) {
+        if (newlyPad(4)) { psoInfoPage = (psoInfoPage + 3) & 3; lastFeSig = ""; }
+        if (newlyPad(5)) { psoInfoPage = (psoInfoPage + 1) & 3; lastFeSig = ""; }
+        if (newlyPad(3)) { inGameOptions = true; optCursorWeb = 0; lastFeSig = ""; }
+      } else if (inGameOptions) {
+        const okBtn = confirmSouth ? 0 : 1;
+        const backBtn = confirmSouth ? 1 : 0;
+        if (newlyPad(12)) { optCursorWeb = (optCursorWeb + 7) % 8; lastFeSig = ""; }
+        if (newlyPad(13)) { optCursorWeb = (optCursorWeb + 1) % 8; lastFeSig = ""; }
+        if (newlyPad(14) || newlyPad(15) || newlyPad(okBtn)) {
+          const el = frontendUi.querySelector(`[data-opt-row="${optCursorWeb}"]`);
+          if (el) el.click();
         }
-        if (Math.abs(rx) >= 18) arx = rx;
-      } else {
-        if (lx >  42) keyinput &= ~(1 << 4);
-        if (lx < -42) keyinput &= ~(1 << 5);
-        if (ly < -42) keyinput &= ~(1 << 6);
-        if (ly >  42) keyinput &= ~(1 << 7);
+        if (newlyPad(backBtn) || newlyPad(3) || newlyPad(9)) { inGameOptions = false; lastFeSig = ""; }
+      }
+      prevPadPressed = b.map((btn) => !!btn?.pressed);
+
+      // Live controller alignment tester highlights in Port Settings / Options (zero DOM rebuild)
+      if (inGameOptions || (lastFeSnap && lastFeSnap.gs === 10)) {
+        const pcMap = { west: !!b[2]?.pressed, south: !!b[0]?.pressed, east: !!b[1]?.pressed, north: !!b[3]?.pressed };
+        frontendUi.querySelectorAll("[data-pc-btn]").forEach((el) => {
+          el.classList.toggle("on", !!pcMap[el.dataset.pcBtn]);
+        });
+      }
+
+      if (!inGameOptions) {
+        if (inFreeRoam) {
+          // Combat Action Palette is ALWAYS positional diamond:
+          // West -> DS Y, South -> DS B, East -> DS A (Xbox: X/A/B, PS: □/×/○, Switch: Y/B/A).
+          if (b[1]?.pressed) keyinput &= ~(1 << 0); // East  -> DS A (Right octagon)
+          if (b[0]?.pressed) keyinput &= ~(1 << 1); // South -> DS B (Middle octagon)
+        } else if (confirmSouth) {
+          if (b[0]?.pressed) keyinput &= ~(1 << 0); // South (Xbox A / PS ×) -> DS A (Confirm)
+          if (b[1]?.pressed) keyinput &= ~(1 << 1); // East  (Xbox B / PS ○) -> DS B (Cancel)
+        } else {
+          if (b[1]?.pressed) keyinput &= ~(1 << 0); // East  (Switch A / PS ○) -> DS A (Confirm)
+          if (b[0]?.pressed) keyinput &= ~(1 << 1); // South (Switch B / PS ×) -> DS B (Cancel)
+        }
+        if (b[8]?.pressed)  keyinput &= ~(1 << 2); // Back -> Select
+        if (b[9]?.pressed)  keyinput &= ~(1 << 3); // Start
+        if (b[15]?.pressed) keyinput &= ~(1 << 4); // D-Right
+        if (b[14]?.pressed) keyinput &= ~(1 << 5); // D-Left
+        if (b[12]?.pressed) keyinput &= ~(1 << 6); // D-Up
+        if (b[13]?.pressed) keyinput &= ~(1 << 7); // D-Down
+        if (b[5]?.pressed)  keyinput &= ~(1 << 8); // RB -> R
+        if (b[4]?.pressed)  keyinput &= ~(1 << 9); // LB -> L
+        if (b[3]?.pressed)  keyxy    &= ~(1 << 10); // North -> DS X
+        if (b[2]?.pressed)  keyxy    &= ~(1 << 11); // West -> DS Y
+        let lx = Math.max(-127, Math.min(127, Math.round((activePad.axes[0] || 0) * 127)));
+        let ly = Math.max(-127, Math.min(127, Math.round((activePad.axes[1] || 0) * 127)));
+        const rx = Math.max(-127, Math.min(127, Math.round((activePad.axes[2] || 0) * 127)));
+        const dpadHeld = ((keyinput & 0x00f0) !== 0x00f0);
+        if (inFreeRoam) {
+          if (!dpadHeld && (lx * lx + ly * ly) >= 24 * 24) {
+            // Axial cardinal deadzone (~14 deg forward/back cone) prevents PSZ's auto-follow
+            // camera from slowly drifting when holding forward on an analog stick.
+            const ax = Math.abs(lx), ay = Math.abs(ly);
+            if (ay >= 24) {
+              const xdead = Math.max(24, (ay / 4) | 0);
+              if (ax <= xdead) lx = 0;
+              else lx = (lx > 0) ? (lx - xdead) : (lx + xdead);
+            } else if (ay <= 20) {
+              ly = 0;
+            }
+            alx = lx; aly = ly;
+            keyinput &= ~(1 << 6);
+          }
+          if (Math.abs(rx) >= 24) arx = rx;
+        } else {
+          if (lx >  42) keyinput &= ~(1 << 4);
+          if (lx < -42) keyinput &= ~(1 << 5);
+          if (ly < -42) keyinput &= ~(1 << 6);
+          if (ly >  42) keyinput &= ~(1 << 7);
+        }
       }
     } else {
       padStatus.textContent = "Gamepad: none";
+      prevPadPressed = [];
+    }
+    if (inGameOptions) {
+      return [0x03ff, 0x2c00, 0, 0, 0];
+    }
+    if (skipIntro && !skipIntroDone && wasmInst) {
+      const liveGs = lastFeSnap ? lastFeSnap.gs : wasmInst.exports.psz_web_gamestate();
+      if (liveGs === 14) {
+        if ((webSampleTick % 12) < 3) keyinput &= ~(1 << 3); // Start
+      } else if (liveGs >= 0 && webSampleTick > 10) {
+        skipIntroDone = true;
+      }
     }
     return [keyinput, keyxy, alx, aly, arx];
   }
@@ -1793,6 +1967,7 @@
 
     dropOverlay.style.display = "none";
     stage.style.display = "flex";
+    applySingleCanvasSizing();
     running = true;
 
     const fbEng0Ptr = wasmInst.exports.psz_web_fb_eng0_ptr();
@@ -1885,10 +2060,10 @@
         play_exp: dv.getInt32(220, true),
         play_next_exp: dv.getInt32(224, true),
         play_atp: dv.getInt32(228, true),
-        play_mst: dv.getInt32(232, true),
-        play_ata: dv.getInt32(236, true),
+        play_dfp: dv.getInt32(232, true),
+        play_mst: dv.getInt32(236, true),
         play_evp: dv.getInt32(240, true),
-        play_dfp: dv.getInt32(244, true),
+        play_ata: dv.getInt32(244, true),
         pal_page: dv.getInt32(248, true),
         pal_slots,
         pal_states,
@@ -1960,15 +2135,17 @@
       const pname = (sl && sl.name) ? sl.name : "HUNTER";
       const pg = fe.pal_page === 1 ? 1 : 0;
       const clsP2 = pg === 1 ? " p2" : "";
-      const slotBtns = confirmSouth
-        ? (promptStyle === "xbox" ? ["X", "B", "A"] : ["□", "○", "×"])
-        : ["Y", "B", "A"];
+      // Combat Action Palette is ALWAYS positional (West / South / East)!
+      const slotBtns = promptStyle === "xbox" ? ["X", "A", "B"]
+        : promptStyle === "playstation" ? ["□", "×", "○"]
+        : promptStyle === "switch" ? ["Y", "B", "A"]
+        : promptStyle === "positional" ? ["W", "S", "E"]
+        : ["A", "X", "Z"];
       return `
         <div class="psz-hud-shelf"><span>${escHtml(pname)}</span></div>
-        <div class="psz-hud-menu-hint">START: MENU &nbsp;·&nbsp; SELECT: MAP</div>
-        <div class="psz-hud-btn-tag${clsP2}" style="left:716px;top:472px">${slotBtns[0]}</div>
-        <div class="psz-hud-btn-tag${clsP2}" style="left:782px;top:502px">${slotBtns[1]}</div>
-        <div class="psz-hud-btn-tag${clsP2}" style="left:846px;top:472px">${slotBtns[2]}</div>`;
+        <div class="psz-hud-btn-tag${clsP2}" style="left:75.4%;top:89.3%">${slotBtns[0]}</div>
+        <div class="psz-hud-btn-tag${clsP2}" style="left:82.1%;top:94.5%">${slotBtns[1]}</div>
+        <div class="psz-hud-btn-tag${clsP2}" style="left:88.8%;top:89.3%">${slotBtns[2]}</div>`;
     }
     function readFieldMap() {
       if (!wasmInst || !wasmInst.exports.psz_web_field_map_ptr) return null;
@@ -2279,12 +2456,12 @@
           <div class="pso-card pso-desc">${escHtml(curDesc)}</div>
         </div>
         ${renderPsoInfoPanelHtml(fe, pcls, false)}
-        <div class="pso-foot-hint"><span>↑↓ Navigate</span><span>A: Select</span><span>B / Start: Close</span><span>◀▶ Info Pages</span></div>`;
+        <button class="pso-settings-btn" data-open-settings="1">⚙ Port Settings (Controls / Display)</button>
+        <div class="pso-foot-hint"><span>↑↓ Navigate</span><span>${confirmSouth ? "South" : "East"}: Select</span><span>${confirmSouth ? "East" : "South"} / Start: Close</span><span>L/R: Info Pages</span></div>`;
     }
     function hintBarHtml(items) {
-      const p = promptStyle;
       return `<div class="psz-hintbar">${items.map(([ic, lbl]) =>
-        `<span class="hud-item"><img src="prompts/${p}/${ic}.png" alt="${ic}">${escHtml(lbl)}</span>`
+        `<span class="hud-item">${promptIconHtml(ic, ic)}${escHtml(lbl)}</span>`
       ).join("")}</div>`;
     }
     function pillHtml(sel, title, tag, sub, rowIdx = -1, confirm = true, arrows = false) {
@@ -2341,9 +2518,52 @@
           lastFeSig = sig;
           frontendUi.innerHTML = `
             <div class="psz-vn-prompts">
-              <button class="psz-vn-btn" data-act="vn_skip"><img src="prompts/${promptStyle}/north.png" alt="skip">SKIP</button>
-              <button class="psz-vn-btn" data-act="vn_log"><img src="prompts/${promptStyle}/west.png" alt="log">LOG</button>
+              <button class="psz-vn-btn" data-act="vn_skip">${promptIconHtml("north", "skip")}SKIP</button>
+              <button class="psz-vn-btn" data-act="vn_log">${promptIconHtml("west", "log")}LOG</button>
             </div>`;
+        }
+        return { active: true, subMode: "" };
+      }
+
+      if (inGameOptions) {
+        const okIc = confirmSouth ? "south" : "east";
+        const backIc = confirmSouth ? "east" : "south";
+        const sig = `opt:${optCursorWeb}:${resScale}:${fpsMode}:${gpuActive}:${audioMuted}:${promptStyle}:${confirmSouth}:${skipIntro}`;
+        if (sig !== lastFeSig) {
+          lastFeSig = sig;
+          const optRows = [
+            ["3D Resolution", resScale > 1 ? `${resScale}x HD` : "1x DS", "Shops always render >=2x crisp"],
+            ["Frame Rate", `${fpsMode} FPS`, "60 FPS interpolated or 30 FPS native"],
+            ["Graphics API", gpuActive ? "WebGL (GPU)" : "Software (CPU)", "Toggle WebGL GPU vs CPU fallback"],
+            ["Audio Output", audioMuted ? "Muted" : "Sound ON", "Toggle live BGM & SE synthesizer"],
+            ["Button Prompts", promptStyle.toUpperCase(), "Xbox / PlayStation / Switch / Positional (N/S/E/W) / KB"],
+            ["Menu Confirm", confirmSouth ? "South (Xbox A / PS ×)" : "East (Switch A / PS ○)", "Menus only — combat stays positional"],
+            ["Skip Intro Logos", skipIntro ? "ON" : "OFF", "Boot straight to Title Screen"],
+            ["Close Settings", "Resume", "Return to Start Menu"],
+          ];
+          const listHtml = optRows.map(([t, tag, sub], i) => `
+            <div class="psz-pill${optCursorWeb === i ? " sel" : ""}" data-opt-row="${i}">
+              <span class="pip"></span>
+              <div class="main"><div>${escHtml(t)}</div><div class="sub">${escHtml(sub)}</div></div>
+              <span class="tag">${escHtml(tag)}</span>
+            </div>`).join("");
+          const padCheckHtml = `
+            <div class="psz-padcheck">
+              <span>CONTROLLER CHECK (PRESS FACE BUTTONS)</span>
+              <div class="pc-btns">
+                <span class="pc-btn" data-pc-btn="west">${promptIconHtml("west", "west")}PAL 1 (L)</span>
+                <span class="pc-btn" data-pc-btn="south">${promptIconHtml("south", "south")}PAL 2 (B)</span>
+                <span class="pc-btn" data-pc-btn="east">${promptIconHtml("east", "east")}PAL 3 (R)</span>
+                <span class="pc-btn" data-pc-btn="north">${promptIconHtml("north", "north")}TOP</span>
+              </div>
+            </div>`;
+          frontendUi.innerHTML = `
+            <div class="psz-win">
+              <div class="psz-ribbon">PORT SETTINGS — CONTROLS &amp; DISPLAY</div>
+              <div class="psz-list">${listHtml}</div>
+              ${padCheckHtml}
+            </div>
+            ${hintBarHtml([[okIc, "TOGGLE / SELECT"], [backIc, "CLOSE"]])}`;
         }
         return { active: true, subMode: "" };
       }
@@ -2397,15 +2617,17 @@
       const blink = ((fe.frame_tick >> 5) & 1) === 0 ? 1 : 0;
 
       if (fe.gs === 10) {
-        const sig = `10:${fe.cursor}:${resScale}:${fpsMode}:${gpuActive}:${audioMuted}:${promptStyle}:${confirmSouth}`;
+        const sig = `10:${fe.cursor}:${resScale}:${fpsMode}:${gpuActive}:${audioMuted}:${promptStyle}:${confirmSouth}:${skipIntro}`;
         if (sig !== lastFeSig) {
           lastFeSig = sig;
           const optRows = [
-            ["3D Resolution", resScale > 1 ? `${resScale}x HD` : "1x DS", "Click to cycle 1x–4x internal rendering"],
+            ["3D Resolution", resScale > 1 ? `${resScale}x HD` : "1x DS", "Shops always render >=2x crisp"],
             ["Frame Rate", `${fpsMode} FPS`, "60 FPS interpolated or 30 FPS native"],
             ["Graphics API", gpuActive ? "WebGL (GPU)" : "Software (CPU)", "Toggle WebGL GPU hardware 3D vs CPU fallback"],
             ["Audio Output", audioMuted ? "Muted" : "Sound ON", "Toggle live BGM & SE synthesizer"],
-            ["Controller Style", `${promptStyle.toUpperCase()} (${confirmSouth ? "×/A" : "○/A"})`, "Cycle PlayStation / Xbox / Switch prompts & confirm"],
+            ["Button Prompts", promptStyle.toUpperCase(), "Xbox / PlayStation / Switch / Positional (N/S/E/W) / KB"],
+            ["Menu Confirm", confirmSouth ? "South (Xbox A / PS ×)" : "East (Switch A / PS ○)", "Menus only — combat stays positional"],
+            ["Skip Intro Logos", skipIntro ? "ON" : "OFF", "Boot straight to Title Screen"],
             ["Return to Select File", "Back", "Save preferences and return to character select"],
           ];
           const listHtml = optRows.map(([t, tag, sub], i) => `
@@ -2414,10 +2636,21 @@
               <div class="main"><div>${escHtml(t)}</div><div class="sub">${escHtml(sub)}</div></div>
               <span class="tag">${escHtml(tag)}</span>
             </div>`).join("");
+          const padCheckHtml = `
+            <div class="psz-padcheck">
+              <span>CONTROLLER CHECK (PRESS FACE BUTTONS)</span>
+              <div class="pc-btns">
+                <span class="pc-btn" data-pc-btn="west">${promptIconHtml("west", "west")}PAL 1 (L)</span>
+                <span class="pc-btn" data-pc-btn="south">${promptIconHtml("south", "south")}PAL 2 (B)</span>
+                <span class="pc-btn" data-pc-btn="east">${promptIconHtml("east", "east")}PAL 3 (R)</span>
+                <span class="pc-btn" data-pc-btn="north">${promptIconHtml("north", "north")}TOP</span>
+              </div>
+            </div>`;
           frontendUi.innerHTML = `
             <div class="psz-win">
               <div class="psz-ribbon">OPTIONS</div>
               <div class="psz-list">${listHtml}</div>
+              ${padCheckHtml}
             </div>
             ${hintBarHtml([[okIc, "TOGGLE / SELECT"], [backIc, "BACK"]])}`;
         }
@@ -2440,7 +2673,7 @@
             </div>
             <div class="psz-title-prompt">
               <div class="psz-start-pill${blink ? "" : " dim"}">
-                <img src="prompts/${promptStyle}/start.png" alt="start">PRESS START
+                ${promptIconHtml("start", "start")}PRESS START
               </div>
               <div class="psz-title-ver">PHANTASY STAR ZERO · SINGLE-SCREEN EDITION (CLICK OR PRESS START)</div>
             </div>`;
@@ -2647,8 +2880,9 @@
     }
 
     let resScale = savedScale;
+    let activeEng0Scale = resScale;
     wasmInst.exports.psz_web_set_base_w(computeBaseWidth());
-    wasmInst.exports.psz_web_set_scale(resScale);
+    wasmInst.exports.psz_web_set_scale(activeEng0Scale);
     if (wasmInst.exports.psz_web_set_single_mode) {
       wasmInst.exports.psz_web_set_single_mode(screenMode === "single" ? 1 : 0, singleSwapped ? 1 : 0);
     }
@@ -2673,11 +2907,18 @@
 
     function presentScreen(isV0) {
       const swap = wasmInst.exports.psz_web_swap_lcd() !== 0;
+      const fe = readFrontendUi();
+      const gs = fe ? fe.gs : wasmInst.exports.psz_web_gamestate();
+      // Shops / Quest Counter / Bank (GS 8) have zero 3D polygons — enforce >=2x so 8px DS text never blurs at 1x!
+      const effSc = (screenMode === "single" && !singleSwapped && gs === 8 && resScale < 2) ? 2 : resScale;
+      if (effSc !== activeEng0Scale) {
+        activeEng0Scale = effSc;
+        wasmInst.exports.psz_web_set_scale(activeEng0Scale);
+        rebuildEng0Views();
+      }
       const w0 = wasmInst.exports.psz_web_eng0_w();
       const h0 = wasmInst.exports.psz_web_eng0_h();
       if (screenMode === "single") {
-        const fe = readFrontendUi();
-        const gs = fe ? fe.gs : wasmInst.exports.psz_web_gamestate();
         let wantMode = "";
         let wantFe = false;
         if (singleSwapped) {
@@ -2698,16 +2939,19 @@
           syncStageClasses();
         }
         if (topCanvas.width !== w0 || topCanvas.height !== h0) { topCanvas.width = w0; topCanvas.height = h0; }
-        topCanvas.classList.toggle("pixelated", resScale === 1);
+        topCanvas.classList.toggle("pixelated", resScale === 1 || gs === 8);
         topCtx.putImageData(isV0 ? eng0ImgV0 : eng0Img, 0, 0);
         if (wantMode === "pso-sub" && fe) {
           blitStartSubmenuCanvas(fe.hud_id);
         } else if (wantMode) {
+          hudCtx.clearRect(0, 0, 960, 544);
           if (botCanvas.width !== 256 || botCanvas.height !== 192) { botCanvas.width = 256; botCanvas.height = 192; }
           const useOpaque = (wantMode === "opaque" || wantMode === "dialog" || wantMode === "lobby");
           botCtx.putImageData(useOpaque ? (isV0 ? eng1ImgV0 : eng1Img) : eng1AlphaImg, 0, 0);
         } else if (inGameplayNow && showHud) {
           blitNativeHudCanvas(fe);
+        } else {
+          hudCtx.clearRect(0, 0, 960, 544);
         }
         return;
       }
@@ -2794,7 +3038,8 @@
     }
     function cycleRes() {
       resScale = (resScale % 4) + 1;
-      wasmInst.exports.psz_web_set_scale(resScale);
+      activeEng0Scale = resScale;
+      wasmInst.exports.psz_web_set_scale(activeEng0Scale);
       rebuildEng0Views();
     }
     function toggleGpu() {
@@ -2854,17 +3099,28 @@
             running = false;
             return;
           }
-          // Clamp pacing to 1..2 VBlanks: synchronous overlay loads (e.g. GS9 Race/Class)
-          // pump 6-9 internal VBlanks inside psz_web_step_frame; waiting vblanks*16.67ms
-          // exceeded maxAcc (4*16.67ms) and froze rafLoop until a random browser stall.
-          stepVblanks = Math.max(1, Math.min(2, vblanks));
-          if (fpsMode === 60 && vblanks === 2) {
-            presentScreen(true);
-            pendingMidFrame = true;
-          } else {
+          // Fast-forward GS 14 boot logos straight to Title Screen when Skip Intro is enabled
+          if (skipIntro && !skipIntroDone && wasmInst.exports.psz_web_gamestate() === 14) {
+            for (let sk = 0; sk < 18 && wasmInst.exports.psz_web_gamestate() === 14; sk++) {
+              const [skLo, skXy] = sampleInputs();
+              if (!wasmInst.exports.psz_web_step_frame(skLo, skXy, 0, 0, 0)) { running = false; return; }
+            }
+            if (wasmInst.exports.psz_web_gamestate() !== 14) skipIntroDone = true;
             presentScreen(false);
+            fpsFrames++;
+          } else {
+            // Clamp pacing to 1..2 VBlanks: synchronous overlay loads (e.g. GS9 Race/Class)
+            // pump 6-9 internal VBlanks inside psz_web_step_frame; waiting vblanks*16.67ms
+            // exceeded maxAcc (4*16.67ms) and froze rafLoop until a random browser stall.
+            stepVblanks = Math.max(1, Math.min(2, vblanks));
+            if (fpsMode === 60 && vblanks === 2) {
+              presentScreen(true);
+              pendingMidFrame = true;
+            } else {
+              presentScreen(false);
+            }
+            fpsFrames++;
           }
-          fpsFrames++;
         }
         const maxAcc = VBLANK_MS * 4;
         if (acc > maxAcc) acc = maxAcc;

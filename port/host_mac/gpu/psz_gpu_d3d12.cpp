@@ -82,6 +82,7 @@ struct PszD3D12State {
     ID3D12RootSignature       *rsig;
     ID3D12PipelineState       *pso_opaque;
     ID3D12PipelineState       *pso_blend;
+    ID3D12PipelineState       *pso_blend_dw;
 
     ID3D12DescriptorHeap      *rtv_heap;
     ID3D12DescriptorHeap      *dsv_heap;
@@ -342,6 +343,7 @@ static void d12_shutdown(void) {
     D12_RELEASE(s_d12.srv_heap);
     D12_RELEASE(s_d12.dsv_heap);
     D12_RELEASE(s_d12.rtv_heap);
+    D12_RELEASE(s_d12.pso_blend_dw);
     D12_RELEASE(s_d12.pso_blend);
     D12_RELEASE(s_d12.pso_opaque);
     D12_RELEASE(s_d12.rsig);
@@ -520,10 +522,12 @@ static int d12_init(void) {
     pd.BlendState.RenderTarget[0].DestBlendAlpha = D3D12_BLEND_INV_SRC_ALPHA;
     pd.BlendState.RenderTarget[0].BlendOpAlpha = D3D12_BLEND_OP_ADD;
     HRESULT hr2 = s_d12.dev->CreateGraphicsPipelineState(&pd, k_iid_d3d12_pso, (void **)&s_d12.pso_blend);
+    pd.DepthStencilState.DepthWriteMask = D3D12_DEPTH_WRITE_MASK_ALL;
+    HRESULT hr3 = s_d12.dev->CreateGraphicsPipelineState(&pd, k_iid_d3d12_pso, (void **)&s_d12.pso_blend_dw);
 
     D12_RELEASE(vs_blob);
     D12_RELEASE(ps_blob);
-    if (FAILED(hr1) || FAILED(hr2)) { d12_shutdown(); return 0; }
+    if (FAILED(hr1) || FAILED(hr2) || FAILED(hr3)) { d12_shutdown(); return 0; }
 
     if (!d12_create_buf((uint64_t)PSZ_GPU_MAX_3D_VERTS * sizeof(PszGpuVert),
                         D3D12_HEAP_TYPE_UPLOAD, D3D12_RESOURCE_STATE_GENERIC_READ,
@@ -596,13 +600,16 @@ static int d12_render_frame(int w, int h, uint32_t clear_argb,
         D3D12_GPU_DESCRIPTOR_HANDLE srv_base = s_d12.srv_heap->GetGPUDescriptorHandleForHeapStart();
         D3D12_GPU_DESCRIPTOR_HANDLE samp_base = s_d12.samp_heap->GetGPUDescriptorHandleForHeapStart();
 
-        int cur_pass = 0, cur_slot = -2, cur_samp = -1;
+        int cur_pso = 0, cur_slot = -2, cur_samp = -1;
         for (uint32_t bi = 0; bi < batch_cnt; bi++) {
             const PszGpuBatch *b = &batches[bi];
             if (b->vert_count == 0) continue;
-            if ((int)b->pass_mode != cur_pass) {
-                cur_pass = (int)b->pass_mode;
-                s_d12.cmd->SetPipelineState(cur_pass == 0 ? s_d12.pso_opaque : s_d12.pso_blend);
+            int want_pso = (b->pass_mode == 0u) ? 0 : (b->depth_write ? 2 : 1);
+            if (want_pso != cur_pso) {
+                cur_pso = want_pso;
+                ID3D12PipelineState *pso = (want_pso == 0) ? s_d12.pso_opaque
+                                         : (want_pso == 2 ? s_d12.pso_blend_dw : s_d12.pso_blend);
+                s_d12.cmd->SetPipelineState(pso);
             }
             int slot = (b->tex_slot >= 0 && b->tex_slot < PSZ_GPU_MAX_TEX_SLOTS && s_d12.tex_res[b->tex_slot])
                      ? (int)b->tex_slot : PSZ_GPU_MAX_TEX_SLOTS;

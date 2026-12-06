@@ -126,7 +126,10 @@ static uint64_t  g_fps_win_t0      = 0;
 static uint32_t  g_fps_win_frames  = 0;
 static uint32_t  g_fps_tenths      = 0;
 static int       g_show_fps        = 1;
-static int       g_swap_xo         = 0; /* 0: X=Accept O=Cancel, 1: O=Accept X=Cancel */
+static int       g_swap_xo         = 0; /* 0: X=Accept O=Cancel in menus, 1: O=Accept X=Cancel in menus */
+static int       g_skip_intro      = 0; /* 1: auto-skip GS 14 boot logos straight to Title Screen */
+static int       g_skip_intro_done = 0;
+static int       g_vita_in_game_opt = 0; /* 1: Port Settings overlay opened via TRIANGLE from Start Menu */
 static int       g_vita_opt_cur    = 0;
 static int       g_prev_gs_for_opt = -1;
 static int       g_select_combo    = 0;
@@ -137,7 +140,7 @@ static int       g_autotest_active = 0;
 static void vita_cfg_load(void) {
     SceUID fd = sceIoOpen(PSZ_CFG_PATH, SCE_O_RDONLY, 0);
     if (fd < 0) return;
-    char buf[128];
+    char buf[160];
     int n = sceIoRead(fd, buf, sizeof(buf) - 1);
     sceIoClose(fd);
     if (n <= 0) return;
@@ -150,14 +153,17 @@ static void vita_cfg_load(void) {
     if ((p = strstr(buf, "show_fps=")) != NULL && sscanf(p + 9, "%d", &v) == 1) {
         g_show_fps = v ? 1 : 0;
     }
+    if ((p = strstr(buf, "skip_intro=")) != NULL && sscanf(p + 11, "%d", &v) == 1) {
+        g_skip_intro = v ? 1 : 0;
+    }
 }
 
 static void vita_cfg_save(void) {
     SceUID fd = sceIoOpen(PSZ_CFG_PATH, SCE_O_WRONLY | SCE_O_CREAT | SCE_O_TRUNC, 0777);
     if (fd < 0) return;
-    char buf[128];
-    int n = snprintf(buf, sizeof(buf), "swap_xo=%d\nshow_fps=%d\n",
-                     g_swap_xo, g_show_fps);
+    char buf[160];
+    int n = snprintf(buf, sizeof(buf), "swap_xo=%d\nshow_fps=%d\nskip_intro=%d\n",
+                     g_swap_xo, g_show_fps, g_skip_intro);
     if (n > 0) sceIoWrite(fd, buf, (SceSize)n);
     sceIoClose(fd);
 }
@@ -1468,15 +1474,20 @@ static void render_vita_overlays(uint32_t *fb, const PszFrontendUiState *fe, uin
         return;
     }
 
-    if (fe->gs == 10) {
-        draw_psz_win(fb, 24, 28, 460, 258, "OPTIONS");
-        const char *xo_val   = g_swap_xo  ? "< O / X >" : "< X / O >";
-        const char *fps_val  = g_show_fps ? "< SHOW >"  : "< HIDE >";
-        const char *back_lbl = g_swap_xo  ? "X: BACK"   : "O: BACK";
-        draw_psz_pill(fb, 34, 78,  440, 46, g_vita_opt_cur == 0, "ACCEPT / CANCEL",       xo_val,   "");
-        draw_psz_pill(fb, 34, 134, 440, 46, g_vita_opt_cur == 1, "FPS COUNTER",           fps_val,  "");
-        draw_psz_pill(fb, 34, 190, 440, 46, g_vita_opt_cur == 2, "RETURN TO SELECT FILE", back_lbl, "");
-        draw_hint_bar(fb, "UP/DOWN: MOVE   LEFT/RIGHT/X: CHANGE   O: BACK");
+    if (fe->gs == 10 || g_vita_in_game_opt) {
+        draw_psz_win(fb, 24, 28, 480, 322, g_vita_in_game_opt ? "PORT SETTINGS - PS VITA" : "OPTIONS");
+        const char *xo_val   = g_swap_xo    ? "< O / X >" : "< X / O >";
+        const char *skip_val = g_skip_intro ? "< ON >"    : "< OFF >";
+        const char *fps_val  = g_show_fps   ? "< SHOW >"  : "< HIDE >";
+        const char *back_lbl = g_swap_xo    ? "X: BACK"   : "O: BACK";
+        draw_psz_pill(fb, 34, 78,  460, 50, g_vita_opt_cur == 0, "MENU ACCEPT / CANCEL",  xo_val,   "MENUS ONLY - COMBAT STAYS SQ/X/O");
+        draw_psz_pill(fb, 34, 136, 460, 46, g_vita_opt_cur == 1, "SKIP INTRO LOGOS",      skip_val, "");
+        draw_psz_pill(fb, 34, 190, 460, 46, g_vita_opt_cur == 2, "FPS COUNTER",           fps_val,  "");
+        draw_psz_pill(fb, 34, 244, 460, 46, g_vita_opt_cur == 3,
+                      g_vita_in_game_opt ? "CLOSE SETTINGS" : "RETURN TO SELECT FILE", back_lbl, "");
+        draw_hint_bar(fb, g_swap_xo
+            ? "UP/DOWN: MOVE   LEFT/RIGHT/O: CHANGE   X: BACK"
+            : "UP/DOWN: MOVE   LEFT/RIGHT/X: CHANGE   O: BACK");
         return;
     }
 
@@ -1610,8 +1621,8 @@ static void render_vita_overlays(uint32_t *fb, const PszFrontendUiState *fe, uin
             draw_pso_info_panel(fb, fe, 0);
             fb_draw_text(fb, 236, VITA_H - 18, 1, 200, 222, 248, 220,
                          g_swap_xo
-                             ? "UP/DOWN: NAVIGATE   O: SELECT   X/START: CLOSE   L/R: INFO PAGE"
-                             : "UP/DOWN: NAVIGATE   X: SELECT   O/START: CLOSE   L/R: INFO PAGE");
+                             ? "O: SELECT   X/START: CLOSE   L/R: INFO   TRI: SETTINGS"
+                             : "X: SELECT   O/START: CLOSE   L/R: INFO   TRI: SETTINGS");
             return;
         }
         if (fe->hud_id >= 2) {
@@ -1643,6 +1654,20 @@ static void render_vita_overlays(uint32_t *fb, const PszFrontendUiState *fe, uin
         gxm_blit_256(&g_gxm.e1_tex[slot], 1, 0, 2, 128, 58, 12, 10, 256, 116);
         gxm_blit_256(&g_gxm.e1_tex[slot], 1, 128, 98, 91, 94, VITA_W - 136 - 12, 10, 136, 141);
         gxm_blit_256(&g_gxm.e1_tex[slot], 1, 128, 2, 128, 58, VITA_W - 256 - 12, VITA_H - 116 - 12, 256, 116);
+        /* Positional Action Palette button badges (PS Vita: SQ / X / O) */
+        {
+            int p2 = (fe->pal_page == 1);
+            static const char *const k_vpal[3] = { "SQ", "X", "O" };
+            static const int k_vx[3] = { 724, 788, 852 };
+            static const int k_vy[3] = { 486, 514, 486 };
+            for (int bi = 0; bi < 3; bi++) {
+                int bx = k_vx[bi] - 10, by = k_vy[bi] - 9;
+                fb_fill_rect(fb, bx, by, 20, 18, p2 ? 68 : 18, p2 ? 38 : 32, p2 ? 12 : 58, 232);
+                fb_draw_rect(fb, bx, by, 20, 18, p2 ? 248 : 124, p2 ? 184 : 208, p2 ? 48 : 255, 245);
+                int tw = fb_text_width(k_vpal[bi], 1);
+                fb_draw_text(fb, k_vx[bi] - tw / 2, k_vy[bi] - 3, 1, 255, 255, 255, 255, k_vpal[bi]);
+            }
+        }
         if (fe->target_active) {
             gxm_blit_256(&g_gxm.e1_tex[slot], 1, 0, 97, 128, 65, 12, VITA_H - 130 - 12, 256, 130);
         }
@@ -1801,7 +1826,7 @@ static void poll_vita_input(struct w2c_env *env) {
         s_sel_combo = 0;
     }
 
-    /* Native PS Vita Options menu (GS 10): 3 rows (Accept/Cancel X<->O, FPS Counter, Return) */
+    /* Native PS Vita Options menu (GS 10 or in-game Start Menu Settings): 4 rows */
     static int s_opt_stick_prev = 0;
     static int s_opt_exit_frames = 0;
     if (g_fe.gs == 10 && g_prev_gs_for_opt != 10) {
@@ -1809,7 +1834,7 @@ static void poll_vita_input(struct w2c_env *env) {
         s_opt_exit_frames = 0;
     }
     g_prev_gs_for_opt = g_fe.gs;
-    if (g_fe.gs == 10 && !g_autotest_active) {
+    if ((g_fe.gs == 10 || g_vita_in_game_opt) && !g_autotest_active) {
         int sdir = 0;
         if ((int)pad.ly - 128 < -55) sdir |= 1;
         if ((int)pad.ly - 128 >  55) sdir |= 2;
@@ -1820,28 +1845,37 @@ static void poll_vita_input(struct w2c_env *env) {
 
         uint32_t btn_accept = g_swap_xo ? SCE_CTRL_CIRCLE : SCE_CTRL_CROSS;
         uint32_t btn_cancel = g_swap_xo ? SCE_CTRL_CROSS  : SCE_CTRL_CIRCLE;
-        if ((newly & SCE_CTRL_UP)   || (snew & 1)) g_vita_opt_cur = (g_vita_opt_cur + 2) % 3;
-        if ((newly & SCE_CTRL_DOWN) || (snew & 2)) g_vita_opt_cur = (g_vita_opt_cur + 1) % 3;
+        if ((newly & SCE_CTRL_UP)   || (snew & 1)) g_vita_opt_cur = (g_vita_opt_cur + 3) % 4;
+        if ((newly & SCE_CTRL_DOWN) || (snew & 2)) g_vita_opt_cur = (g_vita_opt_cur + 1) % 4;
         int do_toggle = ((newly & (SCE_CTRL_LEFT | SCE_CTRL_RIGHT | btn_accept)) != 0u) || ((snew & (4 | 8)) != 0);
         if (do_toggle) {
             if (g_vita_opt_cur == 0) {
                 g_swap_xo = !g_swap_xo;
                 vita_cfg_save();
-                snprintf(g_toast_msg, sizeof(g_toast_msg), "ACCEPT: %s   CANCEL: %s",
+                snprintf(g_toast_msg, sizeof(g_toast_msg), "MENU ACCEPT: %s   CANCEL: %s",
                          g_swap_xo ? "O" : "X", g_swap_xo ? "X" : "O");
                 g_toast_frames = 75;
             } else if (g_vita_opt_cur == 1) {
+                g_skip_intro = !g_skip_intro;
+                vita_cfg_save();
+                snprintf(g_toast_msg, sizeof(g_toast_msg), "SKIP INTRO LOGOS: %s", g_skip_intro ? "ON" : "OFF");
+                g_toast_frames = 60;
+            } else if (g_vita_opt_cur == 2) {
                 g_show_fps = !g_show_fps;
                 vita_cfg_save();
                 snprintf(g_toast_msg, sizeof(g_toast_msg), "FPS COUNTER: %s", g_show_fps ? "SHOW" : "HIDE");
                 g_toast_frames = 60;
-            } else if (g_vita_opt_cur == 2 && (newly & btn_accept)) {
-                s_opt_exit_frames = 5;
+            } else if (g_vita_opt_cur == 3 && (newly & btn_accept)) {
+                if (g_vita_in_game_opt) g_vita_in_game_opt = 0;
+                else s_opt_exit_frames = 5;
             }
         }
-        if (newly & btn_cancel) s_opt_exit_frames = 5;
-        /* Keep DS Options menu from seeing swallowed nav/accept presses; only forward Cancel pulse to exit */
-        if (s_opt_exit_frames > 0) {
+        if ((newly & btn_cancel) || (g_vita_in_game_opt && (newly & (SCE_CTRL_TRIANGLE | SCE_CTRL_START)))) {
+            if (g_vita_in_game_opt) g_vita_in_game_opt = 0;
+            else s_opt_exit_frames = 5;
+        }
+        /* Keep DS from seeing swallowed nav/accept presses; only forward Cancel pulse to exit GS 10 */
+        if (!g_vita_in_game_opt && s_opt_exit_frames > 0) {
             s_opt_exit_frames--;
             uint32_t active_cancel = g_swap_xo ? SCE_CTRL_CROSS : SCE_CTRL_CIRCLE;
             b = active_cancel;
@@ -1853,10 +1887,28 @@ static void poll_vita_input(struct w2c_env *env) {
         s_opt_exit_frames = 0;
     }
 
-    /* InfoPanel page toggle on PSO Start Menu (GS 1 HUD[1]) */
-    if (g_fe.gs == 1 && g_fe.hud_id == 1) {
+    /* InfoPanel page toggle + Port Settings shortcut on PSO Start Menu (GS 1 HUD[1]) */
+    if (g_fe.gs == 1 && g_fe.hud_id == 1 && !g_vita_in_game_opt && !g_autotest_active) {
         if (newly & SCE_CTRL_LTRIGGER) g_pso_info_page = (g_pso_info_page + 3) & 3;
         if (newly & SCE_CTRL_RTRIGGER) g_pso_info_page = (g_pso_info_page + 1) & 3;
+        if (newly & SCE_CTRL_TRIANGLE) {
+            g_vita_in_game_opt = 1;
+            g_vita_opt_cur = 0;
+            b = 0u;
+        }
+    }
+
+    /* Optional Skip Intro Logos (GS 14 -> Title GS 0) once on startup */
+    {
+        static uint32_t s_skip_tick = 0;
+        s_skip_tick++;
+        if (g_skip_intro && !g_skip_intro_done && !g_autotest_active) {
+            if (g_fe.gs == 14) {
+                if ((s_skip_tick % 12u) < 3u) b |= SCE_CTRL_START;
+            } else if (g_fe.gs >= 0 && s_skip_tick > 10u) {
+                g_skip_intro_done = 1;
+            }
+        }
     }
 
     if (g_autotest_active) {
@@ -2039,10 +2091,18 @@ static void poll_vita_input(struct w2c_env *env) {
     /* Map Vita buttons + Left/Right analog sticks -> DS active-low KEYINPUT (bits 0..9) + KEYXY (X=bit10, Y=bit11) */
     uint16_t ki  = 0x03ffu;
     uint16_t kxy = 0x2c00u; /* NitroSDK PAD_Read shared KEYXY: X=bit10, Y=bit11, Debug=bit13 (active-low) */
-    uint32_t btn_a = (g_swap_xo && !g_autotest_active) ? SCE_CTRL_CIRCLE : SCE_CTRL_CROSS;
-    uint32_t btn_b = (g_swap_xo && !g_autotest_active) ? SCE_CTRL_CROSS  : SCE_CTRL_CIRCLE;
-    if (b & btn_a)             ki  &= ~(1u << 0);  /* DS A (Accept) */
-    if (b & btn_b)             ki  &= ~(1u << 1);  /* DS B (Cancel) */
+    int in_combat_palette = (g_fe.gs == 1 && g_fe.hud_id <= 0 && !g_single_swapped && !g_autotest_active);
+    uint32_t btn_a, btn_b;
+    if (in_combat_palette) {
+        /* Combat Action Palette is ALWAYS positional diamond: Square=Y, Cross=B, Circle=A! */
+        btn_a = SCE_CTRL_CIRCLE;
+        btn_b = SCE_CTRL_CROSS;
+    } else {
+        btn_a = (g_swap_xo && !g_autotest_active) ? SCE_CTRL_CIRCLE : SCE_CTRL_CROSS;
+        btn_b = (g_swap_xo && !g_autotest_active) ? SCE_CTRL_CROSS  : SCE_CTRL_CIRCLE;
+    }
+    if (b & btn_a)             ki  &= ~(1u << 0);  /* DS A */
+    if (b & btn_b)             ki  &= ~(1u << 1);  /* DS B */
     if (s_sel_pulse_frames > 0) {
         s_sel_pulse_frames--;
         ki &= ~(1u << 2);  /* DS SELECT (Field Grid Map toggle, combo-safe) */
@@ -2060,7 +2120,7 @@ static void poll_vita_input(struct w2c_env *env) {
     /* True 360-degree Left Analog Movement + Smooth Right-Stick Horizontal Camera Orbit */
     {
         int alx = 0, aly = 0, arx = 0;
-        if (!g_autotest_active && g_fe.gs != 10) {
+        if (!g_autotest_active && g_fe.gs != 10 && !g_vita_in_game_opt) {
             int lx = (int)pad.lx - 128;
             int ly = (int)pad.ly - 128;
             int rx = (int)pad.rx - 128;
@@ -2071,11 +2131,23 @@ static void poll_vita_input(struct w2c_env *env) {
             int dpad_held = (b & (SCE_CTRL_UP | SCE_CTRL_DOWN | SCE_CTRL_LEFT | SCE_CTRL_RIGHT)) != 0;
             if (in_free_roam) {
                 if (!dpad_held && (lx * lx + ly * ly) >= 24 * 24) {
+                    /* Axial cardinal deadzone (~14 deg forward/back cone) prevents PSZ's auto-follow
+                     * camera from slowly drifting when holding forward on an analog stick. */
+                    int ax = lx < 0 ? -lx : lx;
+                    int ay = ly < 0 ? -ly : ly;
+                    if (ay >= 24) {
+                        int xdead = ay / 4;
+                        if (xdead < 24) xdead = 24;
+                        if (ax <= xdead) lx = 0;
+                        else lx = (lx > 0) ? (lx - xdead) : (lx + xdead);
+                    } else if (ay <= 20) {
+                        ly = 0;
+                    }
                     alx = lx;
                     aly = ly;
                     ki &= ~(1u << 6); /* Hold consistent move trigger; FUN_0203d388 uses exact 360 deg (lx, ly) */
                 }
-                if (rx >= 18 || rx <= -18) arx = rx;
+                if (rx >= 24 || rx <= -24) arx = rx;
             } else {
                 if (lx > 42)  ki &= ~(1u << 4);
                 if (lx < -42) ki &= ~(1u << 5);
@@ -2323,7 +2395,21 @@ void w2c_env_psz_host_vblank_wait(struct w2c_env *env) {
     }
     if (env->vblank_pumped_this_frame == 0) {
         poll_vita_input(env);
+        if (g_skip_intro && !g_skip_intro_done && g_fe.gs == 14 && !g_autotest_active) {
+            /* Fast-forward GS 14 boot logos straight to Title Screen without waiting for VSync */
+            wasm_rt_memory_t *m = w2c_psz__game_memory(env->game);
+            u32 fe_ptr = w2c_psz__game_psz_port_query_frontend_ui(env->game);
+            if (fe_ptr && (size_t)fe_ptr + sizeof(g_fe) <= m->size) {
+                memcpy(&g_fe, m->data + fe_ptr, sizeof(g_fe));
+            }
+            env->frame_count++;
+            g_tick_t0_us = 0;
+            env->vblank_pumped_this_frame++;
+            return;
+        }
         present_vita_frame_ex(env, 0);
+    } else if (g_skip_intro && !g_skip_intro_done && g_fe.gs == 14 && !g_autotest_active) {
+        g_tick_t0_us = 0;
     } else if (env->vblank_pumped_this_frame == 1 && g_fps_mode == 60u && g_gamestate == 1) {
         /* Interpolated 60 FPS midpoint frame (reuses primary 2D textures for ~0.4ms RN!) */
         uint64_t now = sceKernelGetProcessTimeWide();

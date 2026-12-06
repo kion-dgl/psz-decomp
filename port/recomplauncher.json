@@ -60,9 +60,11 @@
         "hud_prompts": "true",
         "controller_style": "auto",
         "confirm_south": "true",
+        "skip_intro": "false",
         "fullscreen": "false",
         "res_scale": "2",
         "fps": "60",
+        "renderer": "auto",
         "volume": "100",
         "mute": "false"
       }
@@ -218,6 +220,152 @@
       ],
       "defaults": {
         "fps": "60"
+      }
+    },
+    {
+      "id": "renderer",
+      "label": "Graphics API",
+      "group": "Display",
+      "help": "Hardware 3D rendering backend. Auto picks DirectX 11 on Windows, Metal on macOS, or Vulkan on Linux, with automatic fallback.",
+      "choices": [
+        {
+          "label": "Auto (Recommended)",
+          "set": {
+            "renderer": "auto"
+          }
+        },
+        {
+          "label": "DirectX 11 (Windows)",
+          "set": {
+            "renderer": "d3d11"
+          }
+        },
+        {
+          "label": "DirectX 12 (Windows)",
+          "set": {
+            "renderer": "d3d12"
+          }
+        },
+        {
+          "label": "Vulkan",
+          "set": {
+            "renderer": "vulkan"
+          }
+        },
+        {
+          "label": "OpenGL",
+          "set": {
+            "renderer": "opengl"
+          }
+        },
+        {
+          "label": "Metal (macOS)",
+          "set": {
+            "renderer": "metal"
+          }
+        },
+        {
+          "label": "Software (CPU Fallback)",
+          "set": {
+            "renderer": "software"
+          }
+        }
+      ],
+      "defaults": {
+        "renderer": "auto"
+      }
+    },
+    {
+      "id": "controller_style",
+      "label": "Button Prompts",
+      "group": "Controls",
+      "help": "On-screen button prompt icons. Use Positional (N/S/E/W) if your controller does not report its layout to the OS.",
+      "choices": [
+        {
+          "label": "Auto-Detect",
+          "set": {
+            "controller_style": "auto"
+          }
+        },
+        {
+          "label": "Xbox",
+          "set": {
+            "controller_style": "xbox"
+          }
+        },
+        {
+          "label": "PlayStation",
+          "set": {
+            "controller_style": "playstation"
+          }
+        },
+        {
+          "label": "Nintendo Switch",
+          "set": {
+            "controller_style": "switch"
+          }
+        },
+        {
+          "label": "Positional (N / S / E / W)",
+          "set": {
+            "controller_style": "positional"
+          }
+        },
+        {
+          "label": "Keyboard",
+          "set": {
+            "controller_style": "keyboard"
+          }
+        }
+      ],
+      "defaults": {
+        "controller_style": "auto"
+      }
+    },
+    {
+      "id": "confirm_south",
+      "label": "Menu Confirm Button",
+      "group": "Controls",
+      "help": "Which face button confirms in menus and dialogs. Combat Action Palette always stays positional (Xbox: X/A/B, PS: Square/Cross/Circle, Switch: Y/B/A).",
+      "choices": [
+        {
+          "label": "South (Xbox A / PS Cross)",
+          "set": {
+            "confirm_south": "true"
+          }
+        },
+        {
+          "label": "East (Switch A / PS Circle)",
+          "set": {
+            "confirm_south": "false"
+          }
+        }
+      ],
+      "defaults": {
+        "confirm_south": "true"
+      }
+    },
+    {
+      "id": "skip_intro",
+      "label": "Skip Intro Logos",
+      "group": "General",
+      "help": "Skip the SEGA / Sonic Team / CRIWARE boot logos and start directly at the Title Screen.",
+      "choices": [
+        {
+          "label": "Off (Show Logos)",
+          "set": {
+            "skip_intro": "false"
+          }
+        },
+        {
+          "label": "On (Start at Title Screen)",
+          "set": {
+            "skip_intro": "true"
+          }
+        }
+      ],
+      "defaults": {
+        "skip_intro": "false"
       }
     },
     {

@@ -55,7 +55,9 @@ typedef struct {
     uint32_t         last_pltt_base;
     int              last_tex_slot;
     int              need_tex_flush;
+    int              render_fail_cnt;
     uint32_t         dbg_tex_uploads;
+    uint32_t         dbg_tex_evicts;
 
     /* Double-buffered 3D frame draw lists */
     PszGpuVert       tri_verts_build[PSZ_GPU_MAX_3D_VERTS];
@@ -274,8 +276,21 @@ static int psz_gpu_init_backend(int req_id, int headless) {
 }
 
 /* ---- DS Texture Cache (decodes DS VRAM texture once per unique VRAM+palette state) ---- */
-static uint32_t psz_gpu_hash_ds_tex(const GxTexCtx *ctx) {
+static uint32_t psz_gpu_hash_ds_tex(const uint8_t *ram, const GxTexCtx *ctx) {
     uint32_t h = 2166136261u;
+    h = (h ^ ((uint32_t)ctx->fmt | ((uint32_t)ctx->tw << 4) | ((uint32_t)ctx->th << 16) |
+              ((uint32_t)ctx->col0_trans << 28) | ((uint32_t)ctx->rep_s << 29) |
+              ((uint32_t)ctx->flip_s << 30) | ((uint32_t)ctx->rep_t << 31))) * 16777619u;
+    h = (h ^ ((uint32_t)ctx->flip_t | (ctx->vram_off << 2))) * 16777619u;
+    /* Include live VRAMCNT_A..G bank mapping registers so bank remaps on room loads invalidate cleanly */
+    if (ram) {
+        uint32_t vcnt0 = (uint32_t)ram[0x04000240u] | ((uint32_t)ram[0x04000241u] << 8) |
+                         ((uint32_t)ram[0x04000242u] << 16) | ((uint32_t)ram[0x04000243u] << 24);
+        uint32_t vcnt1 = (uint32_t)ram[0x04000244u] | ((uint32_t)ram[0x04000245u] << 8) |
+                         ((uint32_t)ram[0x04000246u] << 16);
+        h = (h ^ vcnt0) * 16777619u;
+        h = (h ^ vcnt1) * 16777619u;
+    }
     uint32_t total_px = (uint32_t)(ctx->tw * ctx->th);
     uint32_t byte_len = total_px;
     if (ctx->fmt == 2) byte_len = total_px >> 2;
@@ -287,7 +302,21 @@ static uint32_t psz_gpu_hash_ds_tex(const GxTexCtx *ctx) {
     for (uint32_t o = 0; o < byte_len; o += step) {
         h = (h ^ gx_ctx_tex_u32(ctx, ctx->vram_off + o)) * 16777619u;
     }
-    if (ctx->fmt != 7) {
+    if (ctx->fmt == 5) {
+        /* Format 5 (4x4 compressed): hash the palette-index table block too */
+        uint32_t num_blks = total_px >> 4;
+        uint32_t bstep = (num_blks > 32u) ? (num_blks >> 5) : 1u;
+        if (bstep < 1u) bstep = 1u;
+        for (uint32_t bi = 0; bi < num_blks; bi += bstep) {
+            uint32_t tex_addr = ctx->vram_off + bi * 4u;
+            uint32_t pal_idx_addr = 0x20000u + ((tex_addr & 0x1ffffu) >> 1);
+            if (tex_addr >= 0x40000u) pal_idx_addr += 0x10000u;
+            uint16_t pinfo = gx_ctx_tex_u16(ctx, pal_idx_addr);
+            h = (h ^ (uint32_t)pinfo) * 16777619u;
+            uint32_t poffs = ctx->pbase + (uint32_t)(pinfo & 0x3fffu) * 4u;
+            h = (h ^ (uint32_t)gx_ctx_pltt_u16(ctx, poffs)) * 16777619u;
+        }
+    } else if (ctx->fmt != 7) {
         uint32_t plen = (ctx->fmt == 4) ? 512u : ((ctx->fmt == 1) ? 64u : 32u);
         uint32_t pstep = (plen > 64u) ? (plen >> 4) : 2u;
         for (uint32_t o = 0; o < plen; o += pstep) {
@@ -301,6 +330,22 @@ static inline uint32_t psz_gpu_tex_lut_hash(uint32_t texparam, uint32_t pltt_bas
     uint32_t h = texparam ^ (pltt_base * 2654435761u);
     h ^= h >> 16;
     return h & (PSZ_GPU_TEX_LUT_SIZE - 1u);
+}
+
+static void psz_gpu_rebuild_tex_lut(void) {
+    for (uint32_t i = 0; i < PSZ_GPU_TEX_LUT_SIZE; i++) g_gpu.tex_lut[i] = -1;
+    for (int si = 0; si < g_gpu.tex_used_cnt; si++) {
+        const PszGpuTexEntry *e = &g_gpu.tex_cache[si];
+        if (!e->used) continue;
+        uint32_t li = psz_gpu_tex_lut_hash(e->texparam, e->pltt_base);
+        for (uint32_t probe = 0; probe < PSZ_GPU_TEX_LUT_SIZE; probe++) {
+            uint32_t idx_l = (li + probe) & (PSZ_GPU_TEX_LUT_SIZE - 1u);
+            if (g_gpu.tex_lut[idx_l] < 0) {
+                g_gpu.tex_lut[idx_l] = (int16_t)si;
+                break;
+            }
+        }
+    }
 }
 
 static int psz_gpu_get_or_upload_ds_tex(const uint8_t *ram, uint32_t texparam, uint32_t pltt_base,
@@ -342,7 +387,7 @@ static int psz_gpu_get_or_upload_ds_tex(const uint8_t *ram, uint32_t texparam, u
 
     GxTexCtx ctx;
     gx_prepare_tex_ctx(&ctx, ram, texparam, pltt_base);
-    uint32_t hash = psz_gpu_hash_ds_tex(&ctx);
+    uint32_t hash = psz_gpu_hash_ds_tex(ram, &ctx);
 
     if (matched_slot >= 0) {
         PszGpuTexEntry *e = &g_gpu.tex_cache[matched_slot];
@@ -366,22 +411,53 @@ static int psz_gpu_get_or_upload_ds_tex(const uint8_t *ram, uint32_t texparam, u
 
     int slot = matched_slot;
     if (slot < 0) {
-        if (g_gpu.tex_used_cnt >= PSZ_GPU_MAX_TEX_SLOTS) {
-            g_gpu.need_tex_flush = 1;
-            *has_holes_out = 0; *has_semi_out = 0;
-            return -1;
-        }
-        slot = g_gpu.tex_used_cnt++;
-        for (uint32_t probe = 0; probe < PSZ_GPU_TEX_LUT_SIZE; probe++) {
-            uint32_t idx_l = (lut_i + probe) & (PSZ_GPU_TEX_LUT_SIZE - 1u);
-            if (g_gpu.tex_lut[idx_l] < 0) {
-                g_gpu.tex_lut[idx_l] = (int16_t)slot;
-                break;
+        if (g_gpu.tex_used_cnt < PSZ_GPU_MAX_TEX_SLOTS) {
+            slot = g_gpu.tex_used_cnt++;
+            for (uint32_t probe = 0; probe < PSZ_GPU_TEX_LUT_SIZE; probe++) {
+                uint32_t idx_l = (lut_i + probe) & (PSZ_GPU_TEX_LUT_SIZE - 1u);
+                if (g_gpu.tex_lut[idx_l] < 0) {
+                    g_gpu.tex_lut[idx_l] = (int16_t)slot;
+                    break;
+                }
+            }
+        } else {
+            /* LRU eviction: pick oldest slot not referenced by current build OR live front frame.
+             * Avoids whole-cache clear_textures() wipes that would leave front batches bound to white! */
+            int victim = -1;
+            uint32_t oldest_age = 0u;
+            uint32_t cur_f = g_gpu.tex_frame_id;
+            for (int si = 0; si < PSZ_GPU_MAX_TEX_SLOTS; si++) {
+                uint32_t age = cur_f - g_gpu.tex_cache[si].last_frame;
+                if (age >= 2u && (victim < 0 || age > oldest_age)) {
+                    victim = si;
+                    oldest_age = age;
+                }
+            }
+            if (victim < 0) {
+                for (int si = 0; si < PSZ_GPU_MAX_TEX_SLOTS; si++) {
+                    uint32_t age = cur_f - g_gpu.tex_cache[si].last_frame;
+                    if (age >= 1u && (victim < 0 || age > oldest_age)) {
+                        victim = si;
+                        oldest_age = age;
+                    }
+                }
+            }
+            if (victim < 0) {
+                *has_holes_out = 0; *has_semi_out = 0;
+                return -1;
+            }
+            slot = victim;
+            g_gpu.tex_cache[slot].used = 0;
+            g_gpu.dbg_tex_evicts++;
+            psz_gpu_rebuild_tex_lut();
+            for (uint32_t probe = 0; probe < PSZ_GPU_TEX_LUT_SIZE; probe++) {
+                uint32_t idx_l = (lut_i + probe) & (PSZ_GPU_TEX_LUT_SIZE - 1u);
+                if (g_gpu.tex_lut[idx_l] < 0) {
+                    g_gpu.tex_lut[idx_l] = (int16_t)slot;
+                    break;
+                }
             }
         }
-    }
-    if (g_gpu.tex_used_cnt > (PSZ_GPU_MAX_TEX_SLOTS - 64)) {
-        g_gpu.need_tex_flush = 1;
     }
 
     uint8_t has_holes = 0, has_semi = 0;
@@ -557,9 +633,6 @@ static void psz_gx_hw_submit_tri(const uint8_t *ram, const GxVert *v0, const GxV
                                  uint32_t poly_attr, uint32_t texparam, uint32_t pltt_base,
                                  int vp_x0, int vp_y0, int vp_x1, int vp_y1, float scene_shift_x) {
     if (!g_gpu.ops) return;
-    if (g_gpu.need_tex_flush && g_gpu.build_v_cnt == 0u && g_gpu.build_t_cnt == 0u) {
-        psz_gpu_reset_tex_cache();
-    }
     if (g_gpu.build_v_cnt + 3u > PSZ_GPU_MAX_3D_VERTS) return;
 
     /* Skip Nintendo DS invisible shadow-mask stencil volumes (poly_mode==3, poly_id==0) */
@@ -594,7 +667,7 @@ static void psz_gx_hw_submit_tri(const uint8_t *ram, const GxVert *v0, const GxV
             is_trans = 1u;
         }
     }
-    uint8_t depth_write = is_trans ? 0u : 1u;
+    uint8_t depth_write = (!is_trans || (((poly_attr >> 11) & 1u) != 0u)) ? 1u : 0u;
     int need_decal_bias = (((poly_attr >> 14) & 1u) != 0u) || (is_trans && (((poly_attr >> 11) & 1u) != 0u));
 
     int bw_i = (g_gx.base_w > 0) ? g_gx.base_w : GX_W;
@@ -751,8 +824,16 @@ static void psz_gpu_present_if_dirty(void) {
                                 g_gx.fb_front)) {
         g_gx.fb_premul = 1;
         g_gpu.front_dirty = 0;
+        g_gpu.render_fail_cnt = 0;
         g_gpu.last_render_w = w;
         g_gpu.last_render_h = h;
+    } else {
+        g_gpu.render_fail_cnt++;
+        if (g_gpu.render_fail_cnt >= 3) {
+            fprintf(stderr, "[gpu] %s render_frame failed %d times; falling back to Software CPU 3D!\n",
+                    g_gpu.ops->name, g_gpu.render_fail_cnt);
+            psz_gpu_shutdown();
+        }
     }
 }
 
