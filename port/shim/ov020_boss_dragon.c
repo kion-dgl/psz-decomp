@@ -426,6 +426,64 @@ void FUN_overlay_20__0219e240(u8 *self) {
     *(s32 *)(self + 28) = *(s32 *)(ctx + 4);
 }
 
+/* 0x0219e49c: Boss turn-toward-target state update.
+ * Action 5 (tail/claw swipe) leaves command+0x20 (duration) == 0; on real ARM9 DS
+ * hardware _s32_div_f(x, 0) returns 0 without trapping, whereas WASM I32_DIV_S traps! */
+void FUN_overlay_20__0219e49c(u8 *self) {
+    u8 *actor = *(u8 **)(self + 4);
+    void *owner = *(void **)(self + 8);
+    s32 dt = FUN_02036c34(actor);
+    s32 target_pos[3];
+
+    if (FUN_020866b4(*(s32 *)(self + 24), target_pos) != 0) {
+        const s16 *sc = (const s16 *)ARM9_PTR(0x020ed83cu);
+        const s32 *op = (const s32 *)(actor + 56);
+        s32 diff[3];
+        u16 cur_angle = *(u16 *)(actor + 68);
+        u16 target_angle, gap, step;
+        s32 dir = 1;
+        s32 denom, idx;
+
+        diff[0] = target_pos[0] - op[0];
+        diff[1] = 0;
+        diff[2] = target_pos[2] - op[2];
+        if (diff[0] != 0 || diff[2] != 0) {
+            FUN_0205c8cc(diff, diff);
+        }
+        target_angle = FUN_0205cc08(diff[2]);
+        if (diff[0] < 0) target_angle = (u16)(0x10000u - (u32)target_angle);
+
+        gap = (u16)(target_angle - cur_angle);
+        if (gap >= 0x8000u) {
+            gap = (u16)(0x10000u - (u32)gap);
+            dir = 0;
+        }
+        step = (u16)(((s64)*(u16 *)(self + 12) * (s64)dt + 0x800) >> 12);
+        denom = (*(s32 *)(self + 16)) >> 12;
+        if (denom != 0) {
+            idx = ((((*(s32 *)(self + 20)) >> 12) << 15) / denom) >> 4;
+            idx &= 0xfff;
+            step = (u16)(((s64)step * (s64)sc[idx * 2] + 0x800) >> 12);
+        } else {
+            step = 0u;
+        }
+        if (step > gap) {
+            cur_angle = target_angle;
+            FUN_02037924(owner);
+        } else if (dir != 0) {
+            cur_angle = (u16)(cur_angle + step);
+        } else {
+            cur_angle = (u16)(cur_angle - step);
+        }
+        *(u16 *)(actor + 68) = cur_angle;
+    }
+
+    *(s32 *)(self + 20) += dt;
+    if (*(s32 *)(self + 20) >= *(s32 *)(self + 16)) {
+        FUN_02037924(owner);
+    }
+}
+
 /* 0x0219e8bc: Boss flight landing / glide-to-point state enter */
 void FUN_overlay_20__0219e8bc(u8 *self) {
     u8 *owner = *(u8 **)(self + 4);

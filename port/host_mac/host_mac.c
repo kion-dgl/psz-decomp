@@ -1836,19 +1836,7 @@ static void pump_input_and_render(struct w2c_env *env) {
             if (rx < -127) rx = -127; else if (rx > 127) rx = 127;
             int dpad_held = ((keyinput & 0x00f0u) != 0x00f0u);
             if (in_free_roam) {
-                if (!dpad_held && (lx * lx + ly * ly) >= 24 * 24) {
-                    /* Axial cardinal deadzone (~14 deg forward/back cone) prevents PSZ's auto-follow
-                     * camera from slowly drifting when holding forward on an analog stick. */
-                    int ax = lx < 0 ? -lx : lx;
-                    int ay = ly < 0 ? -ly : ly;
-                    if (ay >= 24) {
-                        int xdead = ay / 4;
-                        if (xdead < 24) xdead = 24;
-                        if (ax <= xdead) lx = 0;
-                        else lx = (lx > 0) ? (lx - xdead) : (lx + xdead);
-                    } else if (ay <= 20) {
-                        ly = 0;
-                    }
+                if (!dpad_held && (lx * lx + ly * ly) >= 26 * 26) {
                     alx = lx;
                     aly = ly;
                     keyinput &= ~(1u << 6);
@@ -1863,11 +1851,16 @@ static void pump_input_and_render(struct w2c_env *env) {
                     else if (lx < -60) { trigger_desktop_option_row(env, env->opt_cursor, -1, 0); s_opt_stick_ms = now_ms; }
                     else if (lx > 60) { trigger_desktop_option_row(env, env->opt_cursor, 1, 0); s_opt_stick_ms = now_ms; }
                 }
-            } else {
-                if (lx > 42)  keyinput &= ~(1u << 4);
-                if (lx < -42) keyinput &= ~(1u << 5);
-                if (ly < -42) keyinput &= ~(1u << 6);
-                if (ly > 42)  keyinput &= ~(1u << 7);
+            } else if ((lx * lx + ly * ly) >= 52 * 52) {
+                int ax = lx < 0 ? -lx : lx;
+                int ay = ly < 0 ? -ly : ly;
+                if (ax > ay) {
+                    if (lx > 0) keyinput &= ~(1u << 4);
+                    else        keyinput &= ~(1u << 5);
+                } else {
+                    if (ly < 0) keyinput &= ~(1u << 6);
+                    else        keyinput &= ~(1u << 7);
+                }
             }
         }
         /* Custom Desktop Options (GS 10): isolate DS buttons except clean B exit pulse */
@@ -2103,30 +2096,6 @@ static void pump_input_and_render(struct w2c_env *env) {
                         SDL_RenderCopy(env->ren, env->tex_eng1_alpha, NULL, &r_sub);
                     } else if (fe_mode == 1) {
                         env->rect_bot = r_main;
-                    } else if (cur_gs == 4 || cur_gs == 5 || cur_gs == 6) {
-                        /* Single-Screen Multi-Play / Online Lobby: side-by-side Left=Engine B Menu/PictChat, Right=Engine A Party+3D */
-                        SDL_SetRenderDrawColor(env->ren, 176, 204, 228, 255);
-                        SDL_Rect bg_r = { 0, 0, ww, wh };
-                        SDL_RenderFillRect(env->ren, &bg_r);
-                        int gap = (r_main.w * 16) / 960;
-                        if (gap < 8) gap = 8;
-                        int half_w = (r_main.w - gap * 3) / 2;
-                        int ph = (half_w * DS_H) / DS_W;
-                        if (ph > r_main.h - 64) { ph = r_main.h - 64; half_w = (ph * DS_W) / DS_H; }
-                        int total_w = half_w * 2 + gap;
-                        int x0 = r_main.x + (r_main.w - total_w) / 2;
-                        int y0 = r_main.y + (r_main.h - ph) / 2;
-                        SDL_Rect r_left  = { x0, y0, half_w, ph };
-                        SDL_Rect r_right = { x0 + half_w + gap, y0, half_w, ph };
-                        SDL_SetRenderDrawColor(env->ren, 42, 56, 80, 255);
-                        SDL_Rect fl = { r_left.x - 3, r_left.y - 3, r_left.w + 6, r_left.h + 6 };
-                        SDL_Rect fr = { r_right.x - 3, r_right.y - 3, r_right.w + 6, r_right.h + 6 };
-                        SDL_RenderFillRect(env->ren, &fl);
-                        SDL_RenderFillRect(env->ren, &fr);
-                        SDL_RenderCopy(env->ren, env->tex_eng1, NULL, &r_left);
-                        SDL_Rect src_e0 = { (bw - DS_W) * eff_sc / 2, 0, DS_W * eff_sc, DS_H * eff_sc };
-                        SDL_RenderCopy(env->ren, env->tex_eng0, &src_e0, &r_right);
-                        env->rect_bot = r_left;
                     } else if (cur_gs >= 0 && cur_gs != 1 && cur_gs != 8 && cur_gs != 12 && cur_gs != 14 && swap_lcd && env->tex_eng1_alpha) {
                         /* Facilities / Multi-Play lobby: transparent centered DS sub-screen */
                         SDL_Rect r_sub = fit_aspect_rect(ww, wh, DS_W, DS_H);
@@ -2626,6 +2595,19 @@ u32 w2c_env_psz_host_save_read(struct w2c_env *env, u32 off, u32 dst_ptr, u32 le
     return (u32)n;
 }
 
+static void host_report_save_error_once(struct w2c_env *env, const char *spath, const char *reason) {
+    static int s_warned = 0;
+    HOST_LOG("[host] ERROR: Save write failed for '%s': %s\n", spath ? spath : "(null)", reason ? reason : "I/O error");
+    if (!s_warned && env && env->win && !env->verify_mode) {
+        s_warned = 1;
+        char msg[512];
+        snprintf(msg, sizeof(msg),
+                 "Unable to save your progress to:\n%s\n\nReason: %s\n\nCheck folder permissions or launch with --data <writable-dir>.",
+                 spath ? spath : "psz_save.sav", reason ? reason : "read-only or inaccessible directory");
+        SDL_ShowSimpleMessageBox(SDL_MESSAGEBOX_WARNING, "Phantasy Star Zero - Save Error", msg, env->win);
+    }
+}
+
 u32 w2c_env_psz_host_save_write(struct w2c_env *env, u32 off, u32 src_ptr, u32 len) {
     const uint8_t *src = mem_ptr(env, src_ptr);
     if (!src) return 0;
@@ -2633,15 +2615,41 @@ u32 w2c_env_psz_host_save_write(struct w2c_env *env, u32 off, u32 src_ptr, u32 l
     FILE *f = fopen(spath, "r+b");
     if (!f) {
         f = fopen(spath, "w+b");
-        if (!f) return 0;
+        if (!f) {
+            host_report_save_error_once(env, spath, strerror(errno));
+            return 0;
+        }
         uint8_t blank[4096];
         memset(blank, 0xff, sizeof(blank));
-        for (int i = 0; i < 16; i++) fwrite(blank, 1, sizeof(blank), f);
-        fflush(f);
+        for (int i = 0; i < 16; i++) {
+            if (fwrite(blank, 1, sizeof(blank), f) != sizeof(blank)) {
+                int e = errno;
+                fclose(f);
+                host_report_save_error_once(env, spath, strerror(e));
+                return 0;
+            }
+        }
+        if (fflush(f) != 0) {
+            int e = errno;
+            fclose(f);
+            host_report_save_error_once(env, spath, strerror(e));
+            return 0;
+        }
     }
-    fseek(f, off, SEEK_SET);
+    if (fseek(f, off, SEEK_SET) != 0) {
+        int e = errno;
+        fclose(f);
+        host_report_save_error_once(env, spath, strerror(e));
+        return 0;
+    }
     size_t n = fwrite(src, 1, len, f);
-    fclose(f);
+    int fl_err = (n != len || fflush(f) != 0);
+    int e = errno;
+    if (fclose(f) != 0) { fl_err = 1; e = errno; }
+    if (fl_err) {
+        host_report_save_error_once(env, spath, strerror(e));
+        return 0;
+    }
     return (u32)n;
 }
 
@@ -3507,6 +3515,9 @@ int psz_app_main(int argc, char **argv) {
     memset(&env, 0, sizeof(env));
 #ifdef _WIN32
     SetUnhandledExceptionFilter(psz_win_exception_filter);
+#else
+    /* Ignore SIGPIPE so closing/resetting a wss:// Multi-Play TLS socket never terminates the process (exit 141) */
+    signal(SIGPIPE, SIG_IGN);
 #endif
     snprintf(env.extracted_dir, sizeof(env.extracted_dir), "assets/extracted");
     env.running = 1;
@@ -3571,6 +3582,7 @@ int psz_app_main(int argc, char **argv) {
             else if (strcmp(vm, "charcreate_race1") == 0) env.verify_mode = 12;
             else if (strcmp(vm, "charcreate_race2") == 0) env.verify_mode = 13;
             else if (strcmp(vm, "inlineshop") == 0) env.verify_mode = 14;
+            else if (strcmp(vm, "bossmagic") == 0) env.verify_mode = 15;
             else { fprintf(stderr, "[host] Unknown --verify suite: %s\n", vm); return 2; }
         } else if (strcmp(argv[i], "--timeout") == 0 && i + 1 < argc) {
 #ifndef _WIN32

@@ -978,6 +978,29 @@ def _run_w2c_frontend(args, t_total):
                 return None
             t_ret, t_full, t_params = proto
             c_params = [p.strip().split()[0] for p in params_s.split(",") if p.strip()][1:]
+            # ARM EABI / mwccarm 4-byte single-field struct (Fx) sret ABI bridge:
+            # In mwccarm, `Fx fn(a, b)` passes hidden sret in r0 (`void fn(u32 *out, a, b)`),
+            # whereas clang-wasm32 returns `u32` directly (`u32 fn(a, b)`). Allocate a
+            # 16-byte scratch slot on the WASM linear stack, pass it as `out`, and load *out!
+            if (
+                c_ret == "u32"
+                and t_ret == "void"
+                and len(c_params) + 1 == len(t_params)
+                and raw_target in {"FUN_020bc5cc", "FUN_020bc610", "FUN_02086d60"}
+            ):
+                sret_args = ", ".join(["instance", "sret_sp"] + [f"var_p{i}" for i in range(len(c_params))])
+                return (
+                    f"{c_ret} {stub_full}({params_s}) {{\n"
+                    f"  FUNC_PROLOGUE;\n"
+                    f"  u32 sret_sp = instance->w2c_0x5F_stack_pointer - 16u;\n"
+                    f"  instance->w2c_0x5F_stack_pointer = sret_sp;\n"
+                    f"  {t_full}({sret_args});\n"
+                    f"  u32 rv = i32_load_default32((&instance->w2c_memory)->data, (&instance->w2c_memory)->size, &instance->w2c_memory, (u64)sret_sp);\n"
+                    f"  instance->w2c_0x5F_stack_pointer = sret_sp + 16u;\n"
+                    f"  FUNC_EPILOGUE;\n"
+                    f"  return rv;\n"
+                    f"}}"
+                )
             call_args = adapt_args(c_params, t_params)
             if c_ret == "void":
                 return f"{c_ret} {stub_full}({params_s}) {{\n  FUNC_PROLOGUE;\n  (void){t_full}({call_args});\n  FUNC_EPILOGUE;\n}}"

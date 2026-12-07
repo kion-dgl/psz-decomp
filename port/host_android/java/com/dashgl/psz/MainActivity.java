@@ -1,6 +1,7 @@
 package com.dashgl.psz;
 
 import android.app.Activity;
+import android.app.Presentation;
 import android.content.Context;
 import android.content.Intent;
 import android.content.SharedPreferences;
@@ -11,6 +12,7 @@ import android.graphics.Paint;
 import android.graphics.Rect;
 import android.graphics.RectF;
 import android.graphics.Typeface;
+import android.hardware.display.DisplayManager;
 import android.media.AudioAttributes;
 import android.media.AudioFormat;
 import android.media.AudioTrack;
@@ -18,6 +20,7 @@ import android.net.Uri;
 import android.os.Build;
 import android.os.Bundle;
 import android.os.Process;
+import android.view.Display;
 import android.view.Gravity;
 import android.view.InputDevice;
 import android.view.KeyEvent;
@@ -44,13 +47,14 @@ public class MainActivity extends Activity {
     private static final int REQ_EXPORT_SAVE = 1002;
     private static final int REQ_IMPORT_SAVE = 1003;
     private static final int DS_W = 256;
+    private static final int DS_WIDE_5_3_W = 320;
     private static final int DS_WIDE_16_10_W = 308;
     private static final int DS_WIDE_W = 342;
     private static final int DS_WIDE_21_9_W = 448;
     private static final int DS_H = 192;
     private static final float VW = 960f;
     private static final float VH = 544f;
-    private static final String[] ASPECT_LABELS = {"Fit to Device", "4:3", "16:10", "16:9", "21:9"};
+    private static final String[] ASPECT_LABELS = {"Fit to Device", "4:3 (DS)", "5:3 (RG DS)", "16:10", "16:9", "21:9"};
 
     private static final String[] CLASS_NAMES = {
             "HUmar", "HUmarl", "RAmar", "RAmarl", "FOmar", "FOmarl",
@@ -154,7 +158,8 @@ public class MainActivity extends Activity {
     private volatile boolean showOverlay = true;
     private volatile boolean hasPhysicalGamepad = false;
     private volatile boolean singleScreen = true;
-    private volatile int aspectMode = 0; // 0=Fit to Device, 1=4:3, 2=16:10, 3=16:9, 4=21:9
+    private volatile int aspectMode = 0; // 0=Fit to Device, 1=4:3 (DS), 2=5:3 (RG DS), 3=16:10, 4=16:9, 5=21:9
+    private volatile SecondaryScreenPresentation secondaryPres = null;
     private volatile boolean singleSwapped = false;
     private volatile int controllerStyle = 0; // 0=Auto, 1=Xbox, 2=PlayStation, 3=Switch, 4=Positional (N/S/E/W)
     private volatile boolean confirmSouth = true; // true = South confirms in menus, false = East confirms in menus (combat stays positional!)
@@ -297,6 +302,116 @@ public class MainActivity extends Activity {
                         | View.SYSTEM_UI_FLAG_LAYOUT_STABLE);
     }
 
+    private void syncSecondaryDisplay() {
+        runOnUiThread(() -> {
+            if (singleScreen || isFinishing()) {
+                if (secondaryPres != null) {
+                    try { secondaryPres.dismiss(); } catch (Exception ignored) {}
+                    secondaryPres = null;
+                }
+                return;
+            }
+            DisplayManager dm = (DisplayManager) getSystemService(Context.DISPLAY_SERVICE);
+            Display[] presDisplays = (dm != null) ? dm.getDisplays(DisplayManager.DISPLAY_CATEGORY_PRESENTATION) : null;
+            if (presDisplays != null && presDisplays.length > 0) {
+                Display target = presDisplays[0];
+                if (secondaryPres == null || secondaryPres.getDisplay().getDisplayId() != target.getDisplayId()) {
+                    if (secondaryPres != null) {
+                        try { secondaryPres.dismiss(); } catch (Exception ignored) {}
+                    }
+                    try {
+                        SecondaryScreenPresentation p = new SecondaryScreenPresentation(MainActivity.this, target);
+                        p.show();
+                        secondaryPres = p;
+                    } catch (Exception ignored) {
+                        secondaryPres = null;
+                    }
+                }
+            } else if (secondaryPres != null) {
+                try { secondaryPres.dismiss(); } catch (Exception ignored) {}
+                secondaryPres = null;
+            }
+        });
+    }
+
+    private final class SecondaryScreenPresentation extends Presentation {
+        private SurfaceView botSurface;
+        private volatile boolean botReady = false;
+        private final Rect botDrawRect = new Rect();
+        private final Paint botPaint = new Paint();
+
+        SecondaryScreenPresentation(Context ctx, Display display) {
+            super(ctx, display);
+        }
+
+        @Override
+        protected void onCreate(Bundle savedInstanceState) {
+            super.onCreate(savedInstanceState);
+            botSurface = new SurfaceView(getContext()) {
+                @Override
+                public boolean onTouchEvent(MotionEvent e) {
+                    int act = e.getActionMasked();
+                    if (act == MotionEvent.ACTION_UP || act == MotionEvent.ACTION_CANCEL) {
+                        touchDown = 0;
+                        return true;
+                    }
+                    if (botDrawRect.width() > 0 && botDrawRect.height() > 0) {
+                        float x = e.getX(), y = e.getY();
+                        if (botDrawRect.contains((int) x, (int) y)) {
+                            touchX = Math.max(0, Math.min(255, (int) (((x - botDrawRect.left) * DS_W) / botDrawRect.width())));
+                            touchY = Math.max(0, Math.min(191, (int) (((y - botDrawRect.top) * DS_H) / botDrawRect.height())));
+                            touchDown = 1;
+                            return true;
+                        }
+                    }
+                    touchDown = 0;
+                    return true;
+                }
+            };
+            botSurface.getHolder().addCallback(new SurfaceHolder.Callback() {
+                @Override public void surfaceCreated(SurfaceHolder h) { botReady = true; }
+                @Override public void surfaceChanged(SurfaceHolder h, int f, int w, int ht) { botReady = true; }
+                @Override public void surfaceDestroyed(SurfaceHolder h) { botReady = false; }
+            });
+            setContentView(botSurface);
+        }
+
+        void drawBottomBitmap(Bitmap bmp) {
+            if (!botReady || botSurface == null || bmp == null) return;
+            SurfaceHolder h = botSurface.getHolder();
+            Canvas c = (Build.VERSION.SDK_INT >= 26) ? h.lockHardwareCanvas() : h.lockCanvas();
+            if (c == null) return;
+            try {
+                int w = c.getWidth(), ht = c.getHeight();
+                c.drawColor(Color.rgb(11, 15, 24));
+                int bw = w;
+                int bh = (int) (bw * (DS_H / (float) DS_W));
+                if (bh > ht) { bh = ht; bw = (int) (bh * (DS_W / (float) DS_H)); }
+                int x0 = (w - bw) / 2;
+                int y0 = (ht - bh) / 2;
+                botDrawRect.set(x0, y0, x0 + bw, y0 + bh);
+                c.drawBitmap(bmp, null, botDrawRect, botPaint);
+            } finally {
+                h.unlockCanvasAndPost(c);
+            }
+        }
+    }
+
+    @Override
+    protected void onResume() {
+        super.onResume();
+        syncSecondaryDisplay();
+    }
+
+    @Override
+    protected void onPause() {
+        if (secondaryPres != null) {
+            try { secondaryPres.dismiss(); } catch (Exception ignored) {}
+            secondaryPres = null;
+        }
+        super.onPause();
+    }
+
     @Override
     public void onWindowFocusChanged(boolean hasFocus) {
         super.onWindowFocusChanged(hasFocus);
@@ -329,12 +444,13 @@ public class MainActivity extends Activity {
 
         Button modeBtn = new Button(this);
         modeBtn.setText(singleScreen ? "Screen Mode: Single-Screen (Default)"
-                                     : "Screen Mode: Dual-Screen (Thor / Duo)");
+                                     : "Screen Mode: Dual-Screen (RG DS / Thor / Duo)");
         modeBtn.setOnClickListener(v -> {
             singleScreen = !singleScreen;
             savePrefs();
+            syncSecondaryDisplay();
             modeBtn.setText(singleScreen ? "Screen Mode: Single-Screen (Default)"
-                                         : "Screen Mode: Dual-Screen (Thor / Duo)");
+                                         : "Screen Mode: Dual-Screen (RG DS / Thor / Duo)");
         });
         root.addView(modeBtn);
 
@@ -749,17 +865,7 @@ public class MainActivity extends Activity {
             boolean hatActive = (Math.abs(hx) > 0.5f || Math.abs(hy) > 0.5f);
             boolean inFreeRoam = (curGs == 1 && curHudId <= 0 && !singleSwapped);
             if (inFreeRoam) {
-                if (!hatActive && (ilx * ilx + ily * ily) >= 24 * 24) {
-                    /* Axial cardinal deadzone (~14 deg forward/back cone) prevents PSZ's auto-follow
-                     * camera from drifting when holding forward on an analog stick. */
-                    int ax = Math.abs(ilx), ay = Math.abs(ily);
-                    if (ay >= 24) {
-                        int xdead = Math.max(24, ay / 4);
-                        if (ax <= xdead) ilx = 0;
-                        else ilx = (ilx > 0) ? (ilx - xdead) : (ilx + xdead);
-                    } else if (ay <= 20) {
-                        ily = 0;
-                    }
+                if (!hatActive && (ilx * ilx + ily * ily) >= 26 * 26) {
                     analogLx = ilx;
                     analogLy = ily;
                 } else {
@@ -777,10 +883,17 @@ public class MainActivity extends Activity {
             } else {
                 analogLx = 0; analogLy = 0; analogRx = 0;
                 int dpad = 0;
-                if (lx >  0.35f || hx >  0.5f) dpad |= (1 << 4);
-                if (lx < -0.35f || hx < -0.5f) dpad |= (1 << 5);
-                if (ly < -0.35f || hy < -0.5f) dpad |= (1 << 6);
-                if (ly >  0.35f || hy >  0.5f) dpad |= (1 << 7);
+                if (hx >  0.5f) dpad |= (1 << 4);
+                if (hx < -0.5f) dpad |= (1 << 5);
+                if (hy < -0.5f) dpad |= (1 << 6);
+                if (hy >  0.5f) dpad |= (1 << 7);
+                if (dpad == 0 && (ilx * ilx + ily * ily) >= 52 * 52) {
+                    if (Math.abs(ilx) > Math.abs(ily)) {
+                        dpad |= (ilx > 0) ? (1 << 4) : (1 << 5);
+                    } else {
+                        dpad |= (ily < 0) ? (1 << 6) : (1 << 7);
+                    }
+                }
                 padLoMask = (padLoMask & ~0x00f0) | dpad;
             }
             return true;
@@ -951,12 +1064,17 @@ public class MainActivity extends Activity {
         }
 
         private int computeBaseW(int w, int h) {
-            if (!singleScreen) return DS_W;
+            boolean hasHardwareDual = (!singleScreen && secondaryPres != null);
+            if (!singleScreen && !hasHardwareDual) {
+                // Spanned dual-screen (e.g. Anbernic RG DS Plus 5:3 top + 4:3 bottom, or RG DS 4:3 + 4:3)
+                return (aspectMode == 2) ? DS_WIDE_5_3_W : DS_W;
+            }
             switch (aspectMode) {
-                case 1: return DS_W;
-                case 2: return DS_WIDE_16_10_W;
-                case 3: return DS_WIDE_W;
-                case 4: return DS_WIDE_21_9_W;
+                case 1: return DS_W;             // 4:3 (Nintendo DS / RG DS)
+                case 2: return DS_WIDE_5_3_W;    // 5:3 (Anbernic RG DS Plus / 3DS Top)
+                case 3: return DS_WIDE_16_10_W;  // 16:10
+                case 4: return DS_WIDE_W;        // 16:9 (AYN Thor Top / Phones)
+                case 5: return DS_WIDE_21_9_W;   // 21:9 Ultrawide
                 default: {
                     if (w > 0 && h > 0) {
                         int bw = Math.round(DS_H * (float) w / (float) h) & ~1;
@@ -971,8 +1089,9 @@ public class MainActivity extends Activity {
             surfaceW = w;
             surfaceH = h;
             boolean landscape = w > h;
+            boolean hasHardwareDual = (!singleScreen && secondaryPres != null);
             int bw = computeBaseW(w, h);
-            if (singleScreen) {
+            if (singleScreen || hasHardwareDual) {
                 int sw = w;
                 int sh = (int) (sw * (DS_H / (float) bw));
                 if (sh > h) { sh = h; sw = (int) (sh * (bw / (float) DS_H)); }
@@ -986,19 +1105,6 @@ public class MainActivity extends Activity {
                 int sx0 = (w - subW) / 2;
                 int sy0 = (h - subH) / 2;
                 botRect.set(sx0, sy0, sx0 + subW, sy0 + subH);
-
-                // Side-by-side Multi-Play Lobby rects (Left=eng1 menu, Right=eng0 3D booths)
-                int lPad = Math.max(8, w / 80);
-                int lBot = Math.max(28, h / 14);
-                int availW = (w - lPad * 3) / 2;
-                int availH = h - lPad * 2 - lBot;
-                int lw = availW;
-                int lh = (lw * DS_H) / DS_W;
-                if (lh > availH) { lh = availH; lw = (lh * DS_W) / DS_H; }
-                int ly0 = lPad + (availH - lh) / 2;
-                int lx0 = (w - (lw * 2 + lPad)) / 2;
-                lobbyLeftRect.set(lx0, ly0, lx0 + lw, ly0 + lh);
-                lobbyRightRect.set(lx0 + lw + lPad, ly0, lx0 + lw * 2 + lPad, ly0 + lh);
 
                 // NPC Dialog centered bottom panel
                 int dh = (int) (h * 0.54f);
@@ -1016,13 +1122,21 @@ public class MainActivity extends Activity {
                 topRect.set(x0, y0, x0 + sw, y0 + sh);
                 botRect.set(x0 + sw, y0, x0 + sw * 2, y0 + sh);
             } else {
-                int sh = (int) (h * 0.42f);
-                int sw = (int) (sh * (DS_W / (float) DS_H));
-                if (sw > w) { sw = w; sh = (int) (sw * (DS_H / (float) DS_W)); }
-                int x0 = (w - sw) / 2;
-                int y0 = (int) (h * 0.04f);
-                topRect.set(x0, y0, x0 + sw, y0 + sh);
-                botRect.set(x0, y0 + sh + 4, x0 + sw, y0 + sh * 2 + 4);
+                // Vertical stacked Dual-Screen (supports Anbernic RG DS 4:3+4:3 & RG DS Plus 5:3+4:3 cleanly!)
+                int halfH = h / 2;
+                int topH = halfH;
+                int topW = (int) (topH * (bw / (float) DS_H));
+                if (topW > w) { topW = w; topH = (int) (topW * (DS_H / (float) bw)); }
+                int tx0 = (w - topW) / 2;
+                int ty0 = (halfH - topH) / 2;
+                topRect.set(tx0, ty0, tx0 + topW, ty0 + topH);
+
+                int botH = h - halfH;
+                int botW = (int) (botH * (DS_W / (float) DS_H));
+                if (botW > w) { botW = w; botH = (int) (botW * (DS_H / (float) DS_W)); }
+                int bx0 = (w - botW) / 2;
+                int by0 = halfH + (h - halfH - botH) / 2;
+                botRect.set(bx0, by0, bx0 + botW, by0 + botH);
             }
 
             // Compact top-center utility pill strip (never overlaps Top-Left HP or Top-Right Radar!)
@@ -1078,14 +1192,6 @@ public class MainActivity extends Activity {
                 if (botRect.contains((int) x, (int) y)) {
                     outXY[0] = (int) (((x - botRect.left) * DS_W) / Math.max(1, botRect.width()));
                     outXY[1] = (int) (((y - botRect.top) * DS_H) / Math.max(1, botRect.height()));
-                    return true;
-                }
-                return false;
-            }
-            if (gs == 4 || gs == 5 || gs == 6) {
-                if (lobbyLeftRect.contains((int) x, (int) y)) {
-                    outXY[0] = (int) (((x - lobbyLeftRect.left) * DS_W) / Math.max(1, lobbyLeftRect.width()));
-                    outXY[1] = (int) (((y - lobbyLeftRect.top) * DS_H) / Math.max(1, lobbyLeftRect.height()));
                     return true;
                 }
                 return false;
@@ -1168,6 +1274,7 @@ public class MainActivity extends Activity {
                         aspectMode = 0;
                     }
                     savePrefs();
+                    syncSecondaryDisplay();
                     return true;
                 }
                 if (singleScreen && swapBtn.contains(dx, dy)) {
@@ -1507,18 +1614,56 @@ public class MainActivity extends Activity {
                 return;
             }
 
-            // Multi-Play Lobby (GS 4/5/6): Side-by-side (Left = eng1 touch menu, Right = eng0 3D booths)
+            // Multi-Play Lobby (GS 4/5/6): True Single-Screen glass panel over full-bleed 3D Party Showcase!
             if (gs == 4 || gs == 5 || gs == 6) {
-                c.drawBitmap(eng1Bmp, null, lobbyLeftRect, crispPaint);
-                c.drawBitmap(eng0Bmp, null, lobbyRightRect, bmpPaint);
-                pStroke.setColor(Color.argb(180, 76, 152, 224));
-                pStroke.setStrokeWidth(2f);
-                c.drawRect(lobbyLeftRect, pStroke);
-                c.drawRect(lobbyRightRect, pStroke);
+                c.drawBitmap(eng0Bmp, null, topRect, bmpPaint);
                 c.save();
                 c.translate(topRect.left, topRect.top);
                 c.scale(topRect.width() / VW, topRect.height() / VH);
-                drawHintBar(c, "MULTI-PLAY LOBBY   ·   TAP LEFT SCREEN OR D-PAD   ·   " + okLbl + ": SELECT   " + backLbl + ": BACK");
+                int lstate = feInts[1];
+                int cur = feInts[2];
+                int peers = Math.max(1, feInts[3]);
+                int rcnt = Math.max(0, Math.min(4, feInts[4]));
+                int lmode = feInts[32];
+                int rstat = feInts[37];
+                drawGlassWindow(c, 26f, 36f, 468f, 412f, gs == 4 ? "MULTI-PLAY LOBBY" : "ONLINE / WIRELESS");
+                float cy = 88f;
+                if (gs != 4) {
+                    drawGlassPill(c, 38f, cy, 444f, 58f, true, "MULTI-PLAY RELAY", "", "Use Multi-Play to host or join live parties.");
+                } else if (lstate == 0) {
+                    drawGlassPill(c, 38f, cy,       444f, 60f, cur == 0, "Form Party", "HOST",   "Open a new Multi-Play room (up to 4 players)");
+                    drawGlassPill(c, 38f, cy + 70f, 444f, 60f, cur != 0, "Join Party", "SEARCH", "Search for open rooms on the relay server");
+                } else if (lstate == 1) {
+                    drawGlassPill(c, 38f, cy, 444f, 60f, peers < 2, "Room Open — " + peers + " / 4 Players", "HOST",
+                            peers >= 2 ? "Party ready! Confirm to lock entry." : "Waiting for other Hunters to join...");
+                    if (peers >= 2) {
+                        drawGlassPill(c, 38f, cy + 70f, 444f, 56f, true, "Lock Party & Prepare", "READY", "Confirm to close entry and depart");
+                    }
+                } else if (lstate == 2) {
+                    if (rcnt <= 0) {
+                        drawGlassPill(c, 38f, cy, 444f, 60f, true, "Scanning for Open Parties...", "SCAN", "Open rooms appear here automatically.");
+                    } else {
+                        for (int i = 0; i < rcnt; i++) {
+                            String rn = (i < 3) ? readCstr(feNames, 160 + i * 16, 16) : readCstr(feNames, 64, 32);
+                            if (rn.isEmpty()) rn = "Open Party " + (i + 1);
+                            drawGlassPill(c, 38f, cy + i * 56f, 444f, 50f, cur == i, (i + 1) + ". " + rn, "JOIN", "");
+                        }
+                    }
+                } else if (lstate == 3) {
+                    drawGlassPill(c, 38f, cy, 444f, 60f, true, "Joined Party — " + peers + " / 4 Players", "GUEST",
+                            "Waiting for the Party Leader to lock entry...");
+                } else if (lstate == 4) {
+                    drawGlassPill(c, 38f, cy, 444f, 60f, lmode != 0 || rstat == 2,
+                            "Party Locked — " + peers + " / 4 Hunters", rstat == 2 ? "GO!" : "LOCKED",
+                            rstat == 2 ? "Departing to Dairon City..."
+                                    : (lmode == 0 ? "Confirm to depart to Dairon City!" : "Waiting for leader to depart..."));
+                    if (lmode == 0 && rstat != 2 && peers >= 2) {
+                        drawGlassPill(c, 38f, cy + 70f, 444f, 56f, true, "Depart to Dairon City", "GO!", "");
+                    }
+                } else {
+                    drawGlassPill(c, 38f, cy, 444f, 60f, true, "Connection Lost", "RETURN", "Press Confirm to return to lobby menu.");
+                }
+                drawHintBar(c, okLbl + ": SELECT   ·   " + backLbl + ": BACK   ·   SWAP: PICTOCHAT / DS VIEW");
                 c.restore();
                 return;
             }
@@ -2442,6 +2587,9 @@ public class MainActivity extends Activity {
                     boolean swap = nativeGetSwapLcd() != 0;
                     if (singleScreen) {
                         drawSingleScreen(c, swap);
+                    } else if (secondaryPres != null) {
+                        c.drawBitmap(swap ? eng0Bmp : eng1Bmp, null, topRect, bmpPaint);
+                        secondaryPres.drawBottomBitmap(swap ? eng1Bmp : eng0Bmp);
                     } else {
                         c.drawBitmap(swap ? eng0Bmp : eng1Bmp, null, topRect, bmpPaint);
                         c.drawBitmap(swap ? eng1Bmp : eng0Bmp, null, botRect, crispPaint);

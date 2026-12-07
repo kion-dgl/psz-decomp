@@ -328,6 +328,8 @@ static int psz_run_setup_screen(SDL_Window *win, SDL_Renderer *ren, SDL_GameCont
     int test_seen_mask = 0; /* bit0=West(PAL1), bit1=South(PAL2), bit2=East(PAL3), bit3=North */
     char test_last_msg[128] = "PRESS LEFT, BOTTOM, RIGHT, OR TOP ON YOUR CONTROLLER";
     uint32_t last_axis_ms = 0;
+    int mouse_primed = 0;
+    int last_mouse_x = 0, last_mouse_y = 0;
     for (;;) {
         int ww = 960, wh = 544;
         SDL_GetRendererOutputSize(ren, &ww, &wh);
@@ -442,8 +444,16 @@ static int psz_run_setup_screen(SDL_Window *win, SDL_Renderer *ren, SDL_GameCont
             } else if (ev.type == SDL_MOUSEMOTION && !testing_ctrl) {
                 int mx = (int)((float)ev.motion.x * sx_scale);
                 int my = (int)((float)ev.motion.y * sy_scale);
-                if (mx >= px + 16 && mx <= px + panel_w - 16 && my >= list_y && my < list_y + ROW_COUNT * row_h) {
-                    sel = (my - list_y) / row_h;
+                if (!mouse_primed) {
+                    mouse_primed = 1;
+                    last_mouse_x = mx;
+                    last_mouse_y = my;
+                } else if (abs(mx - last_mouse_x) + abs(my - last_mouse_y) >= 4) {
+                    last_mouse_x = mx;
+                    last_mouse_y = my;
+                    if (mx >= px + 16 && mx <= px + panel_w - 16 && my >= list_y && my < list_y + ROW_COUNT * row_h) {
+                        sel = (my - list_y) / row_h;
+                    }
                 }
             } else if (ev.type == SDL_MOUSEBUTTONDOWN && ev.button.button == SDL_BUTTON_LEFT) {
                 if (testing_ctrl) {

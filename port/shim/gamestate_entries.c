@@ -1591,6 +1591,30 @@ static void fe_decode_psz_name(char *dst, int cap, const u8 *rec16) {
 }
 
 extern u32 DAT_0211a3c0;
+extern u8  DAT_overlay_13__0211fac0[];
+extern s32 FUN_overlay_13__0211f064(u8 *);
+extern s32 FUN_0207315c(void);
+extern s32 FUN_02073310(void);
+extern s32 FUN_020bb0bc(void);
+extern void *FUN_020bb0c8(s32);
+extern s32 FUN_020b3bc8(void *);
+extern void *FUN_020b3cbc(void *, s32);
+
+static void fe_decode_utf16_name(char *dst, int cap, const u8 *src, int max_chars) {
+    int out = 0, i;
+    if (!dst || cap <= 0) return;
+    dst[0] = '\0';
+    if (!src) return;
+    for (i = 0; i < max_chars && out + 1 < cap; i++) {
+        u16 ch = (u16)(src[i * 2] | ((u16)src[i * 2 + 1] << 8));
+        if (ch == 0u) break;
+        if (ch >= 0x20u && ch <= 0x7eu) dst[out++] = (char)ch;
+        else if (ch >= 0xff01u && ch <= 0xff5eu) dst[out++] = (char)(ch - 0xff01u + 0x21u);
+        else if (ch == 0x3000u) dst[out++] = ' ';
+        else dst[out++] = '?';
+    }
+    dst[out] = '\0';
+}
 extern s32 psz_ov4_target_info_active(void);
 extern void psz_ov4_query_target_info(s32 *out_mode, s32 *out_attr, s32 *out_extra,
                                       char *out_name, int name_cap,
@@ -1892,6 +1916,66 @@ u32 psz_port_query_frontend_ui(void) {
             st->cc_voice = vidx;
         }
         fe_decode_psz_name(st->cc_name, (int)sizeof(st->cc_name), app);
+    } else if (gs == 4 || gs == 5 || gs == 6) {
+        u8 *ov13 = DAT_overlay_13__0211fac0;
+        s32 lstate = (gs == 4) ? *(s32 *)(ov13 + 12) : 0;
+        s32 lmode  = (gs == 4) ? *(s32 *)(ov13 + 16) : 0;
+        s32 rsel   = (gs == 4) ? *(s32 *)(ov13 + 20) : 0;
+        s32 peers  = FUN_0207315c();
+        s32 rstat  = FUN_02073310();
+        st->page_id    = lstate;
+        st->cursor     = (lstate == 2) ? rsel : lmode;
+        st->sub_cursor = peers;
+        st->play_lv    = lmode;
+        st->play_pb    = rstat;
+        st->can_input  = (gs == 4) ? FUN_overlay_13__0211f064(ov13 + 44) : 1;
+        if (lstate == 0) {
+            st->item_count = 2;
+        } else if (lstate == 2) {
+            s32 rcnt = FUN_020bb0bc();
+            int i;
+            if (rcnt < 0) rcnt = 0;
+            if (rcnt > 4) rcnt = 4;
+            st->item_count = rcnt;
+            st->party_count = (rcnt > 3) ? 3 : rcnt;
+            for (i = 0; i < rcnt; i++) {
+                u8 *bss = (u8 *)FUN_020bb0c8(i);
+                char rname[16];
+                rname[0] = '\0';
+                if (bss && !FUN_020b3bc8(bss + 80)) {
+                    const u8 *u16p = (const u8 *)FUN_020b3cbc(bss + 80, 0);
+                    fe_decode_utf16_name(rname, (int)sizeof(rname), u16p, 10);
+                }
+                if (!rname[0]) {
+                    rname[0] = 'P'; rname[1] = 'a'; rname[2] = 'r'; rname[3] = 't'; rname[4] = 'y';
+                    rname[5] = ' '; rname[6] = (char)('1' + i); rname[7] = '\0';
+                }
+                if (i < 3) {
+                    int k;
+                    for (k = 0; k < 15 && rname[k]; k++) st->party[i].name[k] = rname[k];
+                    st->party[i].name[k] = '\0';
+                    st->party[i].hp = 1;
+                } else {
+                    int k;
+                    for (k = 0; k < 15 && rname[k]; k++) st->target_name[k] = rname[k];
+                    st->target_name[k] = '\0';
+                }
+            }
+        } else {
+            st->item_count = peers;
+        }
+        if (sm && st->active_slot >= 0 && st->active_slot < 3) {
+            const u8 *src = (const u8 *)FUN_020870c4(sm);
+            if (src) {
+                PszFrontendSlot *sl = &st->slots[st->active_slot];
+                sl->occupied = (src[100] != 0) ? 1 : 0;
+                sl->level = (s32)src[86];
+                sl->class_id = (s32)src[36];
+                sl->meseta = *(const s32 *)(src + 52);
+                sl->playtime_sec = *(const s32 *)(src + 104);
+                fe_decode_psz_name(sl->name, (int)sizeof(sl->name), src);
+            }
+        }
     }
 
     return (u32)(unsigned long)st;
@@ -1926,9 +2010,44 @@ void psz_port_set_analog(s32 lx, s32 ly, s32 rx) {
     if (lx < -127) lx = -127; else if (lx > 127) lx = 127;
     if (ly < -127) ly = -127; else if (ly > 127) ly = 127;
     if (rx < -127) rx = -127; else if (rx > 127) rx = 127;
+    /* Radial deadzone + generous cardinal angular snap (~22.8 deg N/S, ~19.8 deg E/W)
+     * with smooth cone remapping outside the snap zone so pushing straight forward on
+     * DualSense / Xbox / Switch / Vita sticks walks dead-straight with zero camera wobble. */
+    if (lx * lx + ly * ly < 26 * 26) {
+        lx = 0;
+        ly = 0;
+    } else {
+        s32 ax = lx < 0 ? -lx : lx;
+        s32 ay = ly < 0 ? -ly : ly;
+        if (ay >= ax) {
+            s32 xcone = (ay * 42) / 100; /* tan(22.8 deg) */
+            if (xcone < 26) xcone = 26;
+            if (ax <= xcone) {
+                lx = 0;
+            } else {
+                s32 span = ay - xcone;
+                s32 rem  = ax - xcone;
+                s32 out  = (span > 0) ? ((rem * ay) / span) : rem;
+                if (out > 127) out = 127;
+                lx = (lx > 0) ? out : -out;
+            }
+        } else {
+            s32 ycone = (ax * 36) / 100; /* tan(19.8 deg) */
+            if (ycone < 26) ycone = 26;
+            if (ay <= ycone) {
+                ly = 0;
+            } else {
+                s32 span = ax - ycone;
+                s32 rem  = ay - ycone;
+                s32 out  = (span > 0) ? ((rem * ax) / span) : rem;
+                if (out > 127) out = 127;
+                ly = (ly > 0) ? out : -out;
+            }
+        }
+    }
     g_analog_lx = lx;
     g_analog_ly = ly;
-    g_analog_rx = rx;
+    g_analog_rx = (rx >= 24 || rx <= -24) ? rx : 0;
 }
 
 __attribute__((export_name("psz_port_set_camera_opts")))

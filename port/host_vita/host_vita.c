@@ -969,61 +969,6 @@ static void render_vita_scene_gxm(const uint8_t *mem, int scene_mode, uint32_t s
         return;
     }
 
-    if (!g_single_swapped && (g_fe.gs == 4 || g_fe.gs == 5 || g_fe.gs == 6)) {
-        /* Single-Screen Multi-Play / Online Lobby (ov013 GS=4, ov009 GS=5/6):
-         * Full-bleed icy-blue PSZ studio backdrop + Left panel (touchable Engine B menu/PictChat)
-         * + Right panel (Engine A 4-player party booths + live native 3D avatars). */
-        const int rx = 488, ry = 78, rw = 456, rh = 342;
-        ensure_studio_bg_tex(slot, 0);
-        int any_b = 0, any_f = 0;
-        if (!has_3d) {
-            render_ds_screen_ex(mem, 0, g_tmp_behind, 4u);
-            memcpy(g_gxm.e0_beh_px[slot], g_tmp_behind, DS_W * DS_H * sizeof(uint32_t));
-            any_b = 1;
-        } else {
-            int seen_3d = 0;
-            for (int prio = 3; prio >= 0; prio--) {
-                for (int bg = 3; bg >= 0; bg--) {
-                    if (!(dispcnt & (1u << (8 + bg)))) continue;
-                    uint16_t bgcnt = rd16(mem, DS_IO_BASE + 0x08u + (uint32_t)bg * 2u);
-                    if ((bgcnt & 3u) != (uint32_t)prio) continue;
-                    if (bg == 0 && (dispcnt & 8u)) { seen_3d = 1; continue; }
-                    uint32_t *dst2d = seen_3d ? g_tmp_front : g_tmp_behind;
-                    if (seen_3d) { if (!any_f) { memset(dst2d, 0, DS_W * DS_H * sizeof(uint32_t)); any_f = 1; } }
-                    else         { if (!any_b) { memset(dst2d, 0, DS_W * DS_H * sizeof(uint32_t)); any_b = 1; } }
-                    render_ds_bg_fast(mem, 0, bg, dispcnt, dst2d);
-                }
-                if (dispcnt & (1u << 12)) {
-                    uint32_t *dst2d = seen_3d ? g_tmp_front : g_tmp_behind;
-                    if (seen_3d) { if (!any_f) { memset(dst2d, 0, DS_W * DS_H * sizeof(uint32_t)); any_f = 1; } }
-                    else         { if (!any_b) { memset(dst2d, 0, DS_W * DS_H * sizeof(uint32_t)); any_b = 1; } }
-                    render_ds_oam_prio(mem, 0, dispcnt, prio, dst2d);
-                }
-            }
-            if (any_b) memcpy(g_gxm.e0_beh_px[slot], g_tmp_behind, DS_W * DS_H * sizeof(uint32_t));
-            if (any_f) memcpy(g_gxm.e0_frt_px[slot], g_tmp_front,  DS_W * DS_H * sizeof(uint32_t));
-        }
-        gxm_begin_frame(0.75f, 0.85f, 0.93f, 1.0f);
-        gxm_push_2d_quad(&g_gxm.bg_tex[slot], 0, 0, 0, (float)VITA_W, (float)VITA_H,
-                         0.0f, 0.0f, 340.0f / 344.0f, 1.0f, 0xffffffffu);
-        /* Right panel frame (Party Roster + 3D Characters) */
-        fb_fill_rect(NULL, rx + 4, ry + 5, rw, rh, 6, 12, 24, 110);
-        fb_fill_rect(NULL, rx - 3, ry - 3, rw + 6, rh + 6, 42, 56, 80, 255);
-        fb_fill_rect(NULL, rx - 1, ry - 1, rw + 2, rh + 2, 224, 240, 252, 255);
-        if (any_b) {
-            gxm_blit_256(&g_gxm.e0_beh_tex[slot], has_3d ? 1 : 0, 0, 0, DS_W, DS_H, rx, ry, rw, rh);
-        }
-        if (has_3d) {
-            gxm_draw_3d_scene((float)rx + (float)rw * 0.5f, ((float)rw * 0.5f) * (340.0f / 256.0f),
-                              (float)ry + (float)rh * 0.5f, -(float)rh * 0.5f,
-                              1, (uint32_t)rx, (uint32_t)ry, (uint32_t)(rx + rw - 1), (uint32_t)(ry + rh - 1));
-        }
-        if (any_f) {
-            gxm_blit_256(&g_gxm.e0_frt_tex[slot], 1, 0, 0, DS_W, DS_H, rx, ry, rw, rh);
-        }
-        return;
-    }
-
     /* NORMAL / VN / SPLASH */
     uint32_t bd_argb = rgb555_to_argb8888(rd16(mem, DS_PAL_BASE));
     if (scene_mode == PSZ_SCENE_SPLASH && (psz_is_ds_magenta_key(bd_argb) || disp_mode == 0)) bd_argb = 0xffffffffu;
@@ -1496,22 +1441,57 @@ static void render_vita_overlays(uint32_t *fb, const PszFrontendUiState *fe, uin
     }
 
     if (fe->gs == 4 || fe->gs == 5 || fe->gs == 6) {
-        /* Single-Screen Multi-Play / Online Lobby: top banner + left interactive Engine B panel */
+        /* True Single-Screen Multi-Play Lobby: left icy-blue glass panel + right live 3D party avatars! */
         const char *title = (fe->gs == 4) ? "MULTI-PLAY LOBBY" : "ONLINE / WIRELESS";
-        int tw = fb_text_width(title, 2);
-        int bw = tw + 48;
-        int bx = (VITA_W - bw) / 2;
-        fb_fill_rect(fb, bx + 3, 25, bw, 36, 6, 12, 24, 110);
-        fb_fill_rect(fb, bx, 22, bw, 36, 42, 52, 72, 242);
-        fb_draw_rect(fb, bx, 22, bw, 36, 168, 212, 246, 255);
-        fb_draw_text(fb, bx + 24, 33, 2, 255, 255, 255, 255, title);
-
-        const int lx = 16, ly = 78, lw = 456, lh = 342;
-        fb_fill_rect(fb, lx + 4, ly + 5, lw, lh, 6, 12, 24, 110);
-        fb_fill_rect(fb, lx - 3, ly - 3, lw + 6, lh + 6, 42, 56, 80, 255);
-        fb_fill_rect(fb, lx - 1, ly - 1, lw + 2, lh + 2, 224, 240, 252, 255);
-        gxm_blit_256(&g_gxm.e1_tex[slot], 0, 0, 0, DS_W, DS_H, lx, ly, lw, lh);
-        draw_hint_bar(fb, "D-PAD: MOVE   X: SELECT   O: BACK   START: LAUNCH   TOUCH MENU");
+        int lstate = fe->page_id;
+        int peers  = fe->sub_cursor > 0 ? fe->sub_cursor : 1;
+        int lmode  = fe->play_lv;
+        int rstat  = fe->play_pb;
+        draw_psz_win(fb, 24, 24, 480, 408, title);
+        int cy = 74;
+        if (fe->gs != 4) {
+            draw_psz_pill(fb, 36, cy, 456, 56, 1, "MULTI-PLAY RELAY", "", "USE MULTI-PLAY TO HOST OR JOIN PARTIES");
+        } else if (lstate == 0) {
+            draw_psz_pill(fb, 36, cy,      456, 56, fe->cursor == 0, "FORM PARTY", "HOST",   "OPEN A NEW MULTI-PLAY ROOM (UP TO 4)");
+            draw_psz_pill(fb, 36, cy + 64, 456, 56, fe->cursor != 0, "JOIN PARTY", "SEARCH", "BROWSE OPEN ROOMS ON THE RELAY");
+        } else if (lstate == 1) {
+            char sb[64];
+            snprintf(sb, sizeof(sb), "ROOM OPEN - %d / 4 PLAYERS", peers);
+            draw_psz_pill(fb, 36, cy, 456, 56, peers < 2, sb, "HOST",
+                          peers >= 2 ? "PRESS CONFIRM TO LOCK ENTRY" : "WAITING FOR HUNTERS TO JOIN...");
+            if (peers >= 2) {
+                draw_psz_pill(fb, 36, cy + 64, 456, 52, 1, "LOCK PARTY & PREPARE", "READY", "");
+            }
+        } else if (lstate == 2) {
+            int rcnt = fe->item_count;
+            if (rcnt <= 0) {
+                draw_psz_pill(fb, 36, cy, 456, 56, 1, "SCANNING FOR OPEN PARTIES...", "SCAN", "OPEN ROOMS APPEAR AUTOMATICALLY");
+            } else {
+                for (int i = 0; i < rcnt && i < 4; i++) {
+                    const char *rn = (i < 3) ? fe->party[i].name : fe->target_name;
+                    char lb[48];
+                    snprintf(lb, sizeof(lb), "%d. %s", i + 1, (rn && rn[0]) ? rn : "OPEN PARTY");
+                    draw_psz_pill(fb, 36, cy + i * 54, 456, 48, fe->cursor == i, lb, "JOIN", "");
+                }
+            }
+        } else if (lstate == 3) {
+            char sb[64];
+            snprintf(sb, sizeof(sb), "JOINED PARTY - %d / 4 PLAYERS", peers);
+            draw_psz_pill(fb, 36, cy, 456, 56, 1, sb, "GUEST", "WAITING FOR LEADER TO LOCK ENTRY...");
+        } else if (lstate == 4) {
+            char sb[64];
+            snprintf(sb, sizeof(sb), "PARTY LOCKED - %d / 4 HUNTERS", peers);
+            draw_psz_pill(fb, 36, cy, 456, 56, lmode != 0 || rstat == 2, sb, rstat == 2 ? "GO!" : "LOCKED",
+                          rstat == 2 ? "DEPARTING TO DAIRON CITY..." : (lmode == 0 ? "PRESS CONFIRM TO DEPART!" : "WAITING FOR LEADER..."));
+            if (lmode == 0 && rstat != 2 && peers >= 2) {
+                draw_psz_pill(fb, 36, cy + 64, 456, 52, 1, "DEPART TO DAIRON CITY", "GO!", "");
+            }
+        } else {
+            draw_psz_pill(fb, 36, cy, 456, 56, 1, "CONNECTION LOST", "RETURN", "PRESS CONFIRM TO RETURN TO LOBBY");
+        }
+        draw_hint_bar(fb, g_swap_xo
+            ? "D-PAD: MOVE   O: SELECT   X: BACK   SELECT: PICTOCHAT / DS VIEW"
+            : "D-PAD: MOVE   X: SELECT   O: BACK   SELECT: PICTOCHAT / DS VIEW");
         return;
     }
 
@@ -2558,29 +2538,22 @@ static void poll_vita_input(struct w2c_env *env) {
             int in_free_roam = (g_fe.gs == 1 && g_fe.hud_id <= 0 && !g_single_swapped);
             int dpad_held = (b & (SCE_CTRL_UP | SCE_CTRL_DOWN | SCE_CTRL_LEFT | SCE_CTRL_RIGHT)) != 0;
             if (in_free_roam) {
-                if (!dpad_held && (lx * lx + ly * ly) >= 24 * 24) {
-                    /* Axial cardinal deadzone (~14 deg forward/back cone) prevents PSZ's auto-follow
-                     * camera from slowly drifting when holding forward on an analog stick. */
-                    int ax = lx < 0 ? -lx : lx;
-                    int ay = ly < 0 ? -ly : ly;
-                    if (ay >= 24) {
-                        int xdead = ay / 4;
-                        if (xdead < 24) xdead = 24;
-                        if (ax <= xdead) lx = 0;
-                        else lx = (lx > 0) ? (lx - xdead) : (lx + xdead);
-                    } else if (ay <= 20) {
-                        ly = 0;
-                    }
+                if (!dpad_held && (lx * lx + ly * ly) >= 26 * 26) {
                     alx = lx;
                     aly = ly;
-                    ki &= ~(1u << 6); /* Hold consistent move trigger; FUN_0203d388 uses exact 360 deg (lx, ly) */
+                    ki &= ~(1u << 6); /* Hold consistent move trigger; FUN_0203d388 uses exact 360 deg (lx, ly) with cardinal snap */
                 }
                 if (rx >= 24 || rx <= -24) arx = rx;
-            } else {
-                if (lx > 42)  ki &= ~(1u << 4);
-                if (lx < -42) ki &= ~(1u << 5);
-                if (ly < -42) ki &= ~(1u << 6);
-                if (ly > 42)  ki &= ~(1u << 7);
+            } else if ((lx * lx + ly * ly) >= 52 * 52) {
+                int ax = lx < 0 ? -lx : lx;
+                int ay = ly < 0 ? -ly : ly;
+                if (ax > ay) {
+                    if (lx > 0) ki &= ~(1u << 4);
+                    else        ki &= ~(1u << 5);
+                } else {
+                    if (ly < 0) ki &= ~(1u << 6);
+                    else        ki &= ~(1u << 7);
+                }
             }
         }
         w2c_psz__game_psz_port_set_analog(env->game, (u32)alx, (u32)aly, (u32)arx);
@@ -2638,13 +2611,6 @@ static void poll_vita_input(struct w2c_env *env) {
                     env->touch_down = 1;
                     break;
                 }
-            }
-        } else if (g_fe.gs == 4 || g_fe.gs == 5 || g_fe.gs == 6) {
-            const int lx = 16, ly = 78, lw = 456, lh = 342;
-            if (vx >= lx && vx < lx + lw && vy >= ly && vy < ly + lh) {
-                env->touch_x = (uint16_t)(((vx - lx) * DS_W) / lw);
-                env->touch_y = (uint16_t)(((vy - ly) * DS_H) / lh);
-                env->touch_down = 1;
             }
         } else if (g_fe.gs == 9 && g_fe.page_id == 2) {
             int dw = 480, dh = 360, dx = (VITA_W - dw) / 2, dy = (VITA_H - dh) / 2 - 12;
@@ -2706,16 +2672,12 @@ static void present_vita_frame_ex(struct w2c_env *env, int is_midpoint) {
         int want_hud0  = (!g_single_swapped && g_fe.gs == 1 && g_fe.hud_id <= 0);
         int want_sub   = (!g_single_swapped && g_fe.gs == 1 && g_fe.hud_id >= 2 && g_fe.hud_id != 14 && g_fe.hud_id != 15 && g_fe.hud_id != 19);
         int want_name  = (!g_single_swapped && g_fe.gs == 9 && g_fe.page_id == 2);
-        int want_lobby = (!g_single_swapped && (g_fe.gs == 4 || g_fe.gs == 5 || g_fe.gs == 6));
-        int need_e1    = (g_single_swapped || want_hud0 || want_sub || want_name || want_lobby ||
+        int need_e1    = (g_single_swapped || want_hud0 || want_sub || want_name ||
                           (g_fe.gs == 1 && (g_fe.hud_id == 14 || g_fe.hud_id == 15)));
         if (need_e1) {
             static uint32_t s_e1_tmp[DS_W * DS_H];
             if (want_name) {
                 render_ds_screen_layers(m->data, 1, s_e1_tmp, 0x0fu, 1, 0, 4u);
-                memcpy(g_gxm.e1_px[slot], s_e1_tmp, DS_W * DS_H * sizeof(uint32_t));
-            } else if (want_lobby) {
-                render_ds_screen_ex(m->data, 1, s_e1_tmp, 4u);
                 memcpy(g_gxm.e1_px[slot], s_e1_tmp, DS_W * DS_H * sizeof(uint32_t));
             } else if (want_hud0) {
                 /* Extract ONLY the 3 HUD corner widgets via cached RAM -> sequential write-combined burst! */
@@ -3090,24 +3052,48 @@ static int vita_audio_thread(SceSize args, void *argp) {
 }
 
 /* ---- ROM Auto-Discovery + Setup Screen ---- */
-static int check_rom_path(const char *path, SceUID *fd_out, uint32_t *sz_out) {
+static int check_rom_path(const char *path, SceUID *fd_out, uint32_t *sz_out, char *err_out, size_t err_cap) {
     SceUID fd = sceIoOpen(path, SCE_O_RDONLY, 0);
     if (fd < 0) return 0;
     uint8_t hdr[0x20];
     int got = sceIoRead(fd, hdr, sizeof(hdr));
-    if (got < 0x10 || memcmp(hdr + 0x0c, "C24E", 4) != 0) {
-        sceIoClose(fd);
-        return 0;
-    }
     SceOff sz = sceIoLseek(fd, 0, SCE_SEEK_END);
     sceIoLseek(fd, 0, SCE_SEEK_SET);
-    if (sz < 0x100000) { sceIoClose(fd); return 0; }
+    if (got < 0x10 || sz < 0x100000) {
+        char msg[160];
+        snprintf(msg, sizeof(msg), "[rom] Rejected %s: file too small/corrupt (%lld bytes)\n", path, (long long)sz);
+        psz_vita_log(msg);
+        if (err_out && err_cap) {
+            snprintf(err_out, err_cap, "CORRUPT OR TRUNCATED ROM (< 1 MB)");
+        }
+        sceIoClose(fd);
+        return -1;
+    }
+    if (memcmp(hdr + 0x0c, "C24E", 4) != 0) {
+        char code[5];
+        for (int i = 0; i < 4; i++) {
+            uint8_t c = hdr[0x0c + i];
+            code[i] = (c >= 0x20 && c <= 0x7e) ? (char)c : '?';
+        }
+        code[4] = '\0';
+        char msg[160];
+        snprintf(msg, sizeof(msg), "[rom] Rejected %s: wrong game code '%s' (need C24E USA)\n", path, code);
+        psz_vita_log(msg);
+        if (err_out && err_cap) {
+            if (strcmp(code, "C24P") == 0) snprintf(err_out, err_cap, "FOUND EUR ROM (C24P) - NEEDS USA (C24E)");
+            else if (strcmp(code, "C24J") == 0) snprintf(err_out, err_cap, "FOUND JPN ROM (C24J) - NEEDS USA (C24E)");
+            else snprintf(err_out, err_cap, "WRONG ROM CODE (%s) - NEEDS USA (C24E)", code);
+        }
+        sceIoClose(fd);
+        return -1;
+    }
     *fd_out = fd;
     *sz_out = (uint32_t)sz;
     return 1;
 }
 
-static int find_rom_on_vita(SceUID *fd_out, uint32_t *sz_out, char *found_path, size_t path_cap) {
+static int find_rom_on_vita(SceUID *fd_out, uint32_t *sz_out, char *found_path, size_t path_cap, char *err_out, size_t err_cap) {
+    if (err_out && err_cap) err_out[0] = '\0';
     static const char *kCands[] = {
         "ux0:data/psz/psz-us.nds",
         "ux0:data/psz/Phantasy Star 0 (USA).nds",
@@ -3115,7 +3101,7 @@ static int find_rom_on_vita(SceUID *fd_out, uint32_t *sz_out, char *found_path, 
         "app0:psz-us.nds"
     };
     for (int i = 0; i < 4; i++) {
-        if (check_rom_path(kCands[i], fd_out, sz_out)) {
+        if (check_rom_path(kCands[i], fd_out, sz_out, err_out, err_cap) == 1) {
             snprintf(found_path, path_cap, "%s", kCands[i]);
             return 1;
         }
@@ -3129,7 +3115,7 @@ static int find_rom_on_vita(SceUID *fd_out, uint32_t *sz_out, char *found_path, 
             if (nl > 4 && nds_ci_eq(ent.d_name + nl - 4, ".nds", 4)) {
                 char full[512];
                 snprintf(full, sizeof(full), "%s/%s", PSZ_DATA_DIR, ent.d_name);
-                if (check_rom_path(full, fd_out, sz_out)) {
+                if (check_rom_path(full, fd_out, sz_out, err_out, err_cap) == 1) {
                     sceIoDclose(dfd);
                     snprintf(found_path, path_cap, "%s", full);
                     return 1;
@@ -3321,11 +3307,12 @@ int main(int argc, char *argv[]) {
     SceUID rom_fd = -1;
     uint32_t rom_size = 0;
     char rom_path[512] = "";
-    while (!find_rom_on_vita(&rom_fd, &rom_size, rom_path, sizeof(rom_path))) {
+    char rom_err[128] = "";
+    while (!find_rom_on_vita(&rom_fd, &rom_size, rom_path, sizeof(rom_path), rom_err, sizeof(rom_err))) {
         show_status_screen("PHANTASY STAR ZERO - BYO ROM REQUIRED",
                            "COPY PHANTASY STAR 0 (USA).NDS TO:",
                            "UX0:DATA/PSZ/PSZ-US.NDS",
-                           "REQUIRES USA RETAIL DUMP (GAME CODE C24E)",
+                           rom_err[0] ? rom_err : "REQUIRES USA RETAIL DUMP (GAME CODE C24E)",
                            "X: RETRY SCAN     O: EXIT TO LIVEAREA");
         SceCtrlData pad;
         memset(&pad, 0, sizeof(pad));

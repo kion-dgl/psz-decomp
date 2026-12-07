@@ -150,7 +150,7 @@ static int psz_draw_single_screen_frontend(SDL_Renderer *ren, SDL_Rect vp,
                                            int plat, int confirm_south,
                                            const PszFrontendUiState *st) {
     if (!ren || !st) return 0;
-    if (st->gs != 0 && st->gs != 3 && st->gs != 9) return 0;
+    if (st->gs != 0 && st->gs != 3 && st->gs != 4 && st->gs != 5 && st->gs != 6 && st->gs != 9) return 0;
 
     SDL_SetRenderDrawBlendMode(ren, SDL_BLENDMODE_BLEND);
     int ok_ic = confirm_south ? PSZ_PROMPT_SOUTH : PSZ_PROMPT_EAST;
@@ -449,6 +449,145 @@ static int psz_draw_single_screen_frontend(SDL_Renderer *ren, SDL_Rect vp,
             fe_draw_hint_bar(ren, vp, prompts, plat, hints, 2);
             return 1;
         }
+    }
+
+    /* ==================== GS 4 / 5 / 6: SINGLE-SCREEN MULTI-PLAY LOBBY ==================== */
+    if (st->gs == 4 || st->gs == 5 || st->gs == 6) {
+        int lstate = st->page_id;
+        int peers  = st->sub_cursor > 0 ? st->sub_cursor : 1;
+        int lmode  = st->play_lv;
+        int rstat  = st->play_pb;
+        const char *title = (st->gs == 4) ? "MULTI-PLAY LOBBY" : "ONLINE / WIRELESS";
+        int card_h = (vp.h * 74) / 100;
+        if (card_h < 340) card_h = 340;
+        if (card_h > vp.h - 76) card_h = vp.h - 76;
+        int card_y = vp.y + (vp.h - 44 - card_h) / 2;
+        if (card_y < vp.y + 12) card_y = vp.y + 12;
+
+        fe_draw_psz_window(ren, card_x, card_y, card_w, card_h, tsc, title);
+        int cur_y = card_y + rib_h + 14;
+        int inner_x = card_x + 14;
+        int inner_w = card_w - 28;
+
+        if (st->gs != 4) {
+            fe_fill_rect(ren, inner_x, cur_y, inner_w, 92, 255, 255, 255, 224);
+            fe_draw_rect(ren, inner_x, cur_y, inner_w, 92, 150, 180, 210, 220);
+            psz_ui_draw_text(ren, inner_x + 14, cur_y + 18, tsc, 26, 36, 56, 255, "MULTI-PLAY RELAY");
+            psz_ui_draw_text(ren, inner_x + 14, cur_y + 52, 1, 56, 86, 122, 255, "USE MULTI-PLAY MODE TO FORM OR JOIN PARTIES.");
+            const PszHintItem hints[2] = { { back_ic, "BACK" }, { PSZ_PROMPT_SELECT, "DS VIEW" } };
+            fe_draw_hint_bar(ren, vp, prompts, plat, hints, 2);
+            return 1;
+        }
+
+        if (lstate == 0) {
+            /* Step 0: Form Party / Join Party */
+            fe_draw_pill(ren, inner_x, cur_y, inner_w, 58, st->cursor == 0, tsc,
+                         "FORM PARTY", "HOST", "OPEN A NEW MULTI-PLAY ROOM (UP TO 4 PLAYERS)");
+            cur_y += 68;
+            fe_draw_pill(ren, inner_x, cur_y, inner_w, 58, st->cursor != 0, tsc,
+                         "JOIN PARTY", "SEARCH", "BROWSE AND JOIN OPEN ROOMS ON THE RELAY");
+            cur_y += 74;
+        } else if (lstate == 1) {
+            /* Step 1: Hosting Party */
+            char sbuf[64];
+            snprintf(sbuf, sizeof(sbuf), "ROOM OPEN  |  PLAYERS: %d / 4", peers);
+            fe_fill_rect(ren, inner_x, cur_y, inner_w, 86, 255, 255, 255, 228);
+            fe_draw_rect(ren, inner_x, cur_y, inner_w, 86, 150, 180, 210, 220);
+            psz_ui_draw_text(ren, inner_x + 14, cur_y + 16, tsc, 20, 48, 92, 255, sbuf);
+            psz_ui_draw_text(ren, inner_x + 14, cur_y + 50, 1, 56, 86, 122, 255,
+                             peers >= 2 ? "PARTY READY! CONFIRM TO LOCK ENTRY."
+                                        : "WAITING FOR OTHER HUNTERS TO JOIN...");
+            cur_y += 98;
+            if (peers >= 2) {
+                fe_draw_pill(ren, inner_x, cur_y, inner_w, 50, 1, tsc,
+                             "LOCK PARTY & PREPARE", "READY", "PRESS CONFIRM TO PROCEED");
+                cur_y += 62;
+            }
+        } else if (lstate == 2) {
+            /* Step 2: Scanning / Room List */
+            int rcnt = st->item_count;
+            if (rcnt <= 0) {
+                const char *dots = ((st->frame_tick / 18) % 4 == 0) ? "" :
+                                   ((st->frame_tick / 18) % 4 == 1) ? "." :
+                                   ((st->frame_tick / 18) % 4 == 2) ? ".." : "...";
+                char sbuf[64];
+                snprintf(sbuf, sizeof(sbuf), "SCANNING FOR OPEN PARTIES%s", dots);
+                fe_fill_rect(ren, inner_x, cur_y, inner_w, 86, 255, 255, 255, 228);
+                fe_draw_rect(ren, inner_x, cur_y, inner_w, 86, 150, 180, 210, 220);
+                psz_ui_draw_text(ren, inner_x + 14, cur_y + 18, tsc, 20, 48, 92, 255, sbuf);
+                psz_ui_draw_text(ren, inner_x + 14, cur_y + 52, 1, 56, 86, 122, 255,
+                                 "OPEN ROOMS ON THE RELAY APPEAR HERE AUTOMATICALLY.");
+                cur_y += 98;
+            } else {
+                for (int i = 0; i < rcnt && i < 4; i++) {
+                    const char *rname = (i < 3) ? st->party[i].name : st->target_name;
+                    char row_lbl[48];
+                    snprintf(row_lbl, sizeof(row_lbl), "%d. %s", i + 1, (rname && rname[0]) ? rname : "OPEN PARTY");
+                    fe_draw_pill(ren, inner_x, cur_y, inner_w, 46, st->cursor == i, tsc,
+                                 row_lbl, "JOIN", NULL);
+                    cur_y += 52;
+                }
+            }
+        } else if (lstate == 3) {
+            /* Step 3: Joined Room (Guest) */
+            char sbuf[64];
+            snprintf(sbuf, sizeof(sbuf), "JOINED PARTY  |  PLAYERS: %d / 4", peers);
+            fe_fill_rect(ren, inner_x, cur_y, inner_w, 86, 255, 255, 255, 228);
+            fe_draw_rect(ren, inner_x, cur_y, inner_w, 86, 150, 180, 210, 220);
+            psz_ui_draw_text(ren, inner_x + 14, cur_y + 16, tsc, 20, 48, 92, 255, sbuf);
+            psz_ui_draw_text(ren, inner_x + 14, cur_y + 50, 1, 56, 86, 122, 255,
+                             "WAITING FOR THE PARTY LEADER TO LOCK ENTRY...");
+            cur_y += 98;
+        } else if (lstate == 4) {
+            /* Step 4: Party Locked / Ready to Depart */
+            char sbuf[64];
+            snprintf(sbuf, sizeof(sbuf), "PARTY LOCKED  |  %d / 4 HUNTERS", peers);
+            fe_fill_rect(ren, inner_x, cur_y, inner_w, 78, 255, 255, 255, 228);
+            fe_draw_rect(ren, inner_x, cur_y, inner_w, 78, 150, 180, 210, 220);
+            psz_ui_draw_text(ren, inner_x + 14, cur_y + 14, tsc, 20, 48, 92, 255, sbuf);
+            psz_ui_draw_text(ren, inner_x + 14, cur_y + 46, 1, 56, 86, 122, 255,
+                             (rstat == 2) ? "DEPARTING TO DAIRON CITY..."
+                                          : (lmode == 0 ? "PRESS CONFIRM TO DEPART TO DAIRON CITY!"
+                                                        : "WAITING FOR LEADER TO DEPART..."));
+            cur_y += 90;
+            if (lmode == 0 && rstat != 2 && peers >= 2) {
+                fe_draw_pill(ren, inner_x, cur_y, inner_w, 50, 1, tsc,
+                             "DEPART TO DAIRON CITY", "GO!", NULL);
+                cur_y += 62;
+            }
+        } else {
+            /* Step 5: Disconnected */
+            fe_fill_rect(ren, inner_x, cur_y, inner_w, 72, 255, 244, 240, 234);
+            fe_draw_rect(ren, inner_x, cur_y, inner_w, 72, 208, 96, 72, 230);
+            psz_ui_draw_text(ren, inner_x + 14, cur_y + 16, tsc, 178, 42, 32, 255, "CONNECTION LOST");
+            psz_ui_draw_text(ren, inner_x + 14, cur_y + 44, 1, 96, 48, 40, 255, "THE MULTI-PLAY SESSION ENDED.");
+            cur_y += 84;
+            fe_draw_pill(ren, inner_x, cur_y, inner_w, 46, 1, tsc, "RETURN TO LOBBY MENU", NULL, NULL);
+            cur_y += 56;
+        }
+
+        /* Active Hunter summary footer inside the glass card */
+        if (st->active_slot >= 0 && st->active_slot < 3 && st->slots[st->active_slot].occupied) {
+            const PszFrontendSlot *sl = &st->slots[st->active_slot];
+            int fy = card_y + card_h - 60;
+            if (fy > cur_y) {
+                char cbuf[64], sbuf[64];
+                snprintf(cbuf, sizeof(cbuf), "%s   (%s)", sl->name[0] ? sl->name : "HUNTER", psz_class_name_safe(sl->class_id));
+                snprintf(sbuf, sizeof(sbuf), "LV.%d   |   %d MESETA", sl->level > 0 ? sl->level : 1, sl->meseta);
+                fe_fill_rect(ren, inner_x, fy, inner_w, 46, 255, 255, 255, 204);
+                fe_draw_rect(ren, inner_x, fy, inner_w, 46, 150, 180, 210, 210);
+                psz_ui_draw_text(ren, inner_x + 12, fy + 8, 1, 26, 36, 56, 255, cbuf);
+                psz_ui_draw_text(ren, inner_x + 12, fy + 26, 1, 56, 86, 122, 255, sbuf);
+            }
+        }
+
+        const PszHintItem hints[3] = {
+            { ok_ic, "SELECT" },
+            { back_ic, "BACK" },
+            { PSZ_PROMPT_SELECT, "PICTOCHAT / DS VIEW" }
+        };
+        fe_draw_hint_bar(ren, vp, prompts, plat, hints, 3);
+        return 1;
     }
 
     return 0;

@@ -1683,26 +1683,19 @@
         const rx = Math.max(-127, Math.min(127, Math.round((activePad.axes[2] || 0) * 127)));
         const dpadHeld = ((keyinput & 0x00f0) !== 0x00f0);
         if (inFreeRoam) {
-          if (!dpadHeld && (lx * lx + ly * ly) >= 24 * 24) {
-            // Axial cardinal deadzone (~14 deg forward/back cone) prevents PSZ's auto-follow
-            // camera from slowly drifting when holding forward on an analog stick.
-            const ax = Math.abs(lx), ay = Math.abs(ly);
-            if (ay >= 24) {
-              const xdead = Math.max(24, (ay / 4) | 0);
-              if (ax <= xdead) lx = 0;
-              else lx = (lx > 0) ? (lx - xdead) : (lx + xdead);
-            } else if (ay <= 20) {
-              ly = 0;
-            }
+          if (!dpadHeld && (lx * lx + ly * ly) >= 26 * 26) {
             alx = lx; aly = ly;
             keyinput &= ~(1 << 6);
           }
           if (Math.abs(rx) >= 24) arx = rx;
-        } else {
-          if (lx >  42) keyinput &= ~(1 << 4);
-          if (lx < -42) keyinput &= ~(1 << 5);
-          if (ly < -42) keyinput &= ~(1 << 6);
-          if (ly >  42) keyinput &= ~(1 << 7);
+        } else if ((lx * lx + ly * ly) >= 52 * 52) {
+          if (Math.abs(lx) > Math.abs(ly)) {
+            if (lx > 0) keyinput &= ~(1 << 4);
+            else        keyinput &= ~(1 << 5);
+          } else {
+            if (ly < 0) keyinput &= ~(1 << 6);
+            else        keyinput &= ~(1 << 7);
+          }
         }
       }
     } else {
@@ -3471,16 +3464,69 @@
         return { active: false, subMode: "" };
       }
 
-      // Multi-Play Lobby (GS 4/5/6): crisp side-by-side Single-Screen layout
+      // Multi-Play Lobby (GS 4/5/6): Crisp Single-Screen psz-godot glass menu over full-bleed 3D Party Showcase!
       if (fe.gs === 4 || fe.gs === 5 || fe.gs === 6) {
         const okIc = confirmSouth ? "south" : "east";
         const backIc = confirmSouth ? "east" : "south";
-        const sig = `lobby:${fe.gs}:${promptStyle}:${confirmSouth}`;
+        const lstate = fe.page_id | 0;
+        const peers = fe.sub_cursor > 0 ? fe.sub_cursor : 1;
+        const lmode = fe.play_lv | 0;
+        const rstat = fe.play_pb | 0;
+        const rcnt = Math.max(0, Math.min(4, fe.item_count | 0));
+        const rnames = [];
+        for (let i = 0; i < rcnt; i++) {
+          const rn = (i < 3 ? (fe.party[i]?.name || "") : (fe.target_name || "")) || `Party ${i + 1}`;
+          rnames.push(rn);
+        }
+        const dotIdx = Math.floor((fe.frame_tick || 0) / 18) % 4;
+        const dots = ".".repeat(dotIdx);
+        const aslot = (fe.active_slot >= 0 && fe.active_slot < 3 && fe.slots[fe.active_slot]?.occupied)
+          ? fe.slots[fe.active_slot] : null;
+        const sig = `lobby1:${fe.gs}:${lstate}:${fe.cursor}:${peers}:${lmode}:${rstat}:${rcnt}:${rnames.join(",")}:${lstate === 2 && rcnt === 0 ? dotIdx : 0}:${aslot ? aslot.name : ""}:${promptStyle}:${confirmSouth}`;
         if (sig !== lastFeSig) {
           lastFeSig = sig;
-          frontendUi.innerHTML = hintBarHtml([[okIc, "SELECT"], [backIc, "BACK"]]);
+          const title = (fe.gs === 4) ? "MULTI-PLAY LOBBY" : "ONLINE / WIRELESS";
+          let body = "";
+          if (fe.gs !== 4) {
+            body = `<div class="psz-pill sel"><span class="pip"></span><div class="main"><div>MULTI-PLAY RELAY</div><div class="sub">Use Multi-Play mode to host or join live parties.</div></div></div>`;
+          } else if (lstate === 0) {
+            body = `
+              <div class="psz-pill${fe.cursor === 0 ? " sel" : ""}"><span class="pip"></span><div class="main"><div>Form Party</div><div class="sub">Host a new Multi-Play room (up to 4 players)</div></div><span class="tag">HOST</span></div>
+              <div class="psz-pill${fe.cursor !== 0 ? " sel" : ""}"><span class="pip"></span><div class="main"><div>Join Party</div><div class="sub">Search for open rooms on the relay server</div></div><span class="tag">SEARCH</span></div>`;
+          } else if (lstate === 1) {
+            body = `
+              <div class="psz-pill"><span class="pip"></span><div class="main"><div>Room Open — ${peers} / 4 Players</div><div class="sub">${peers >= 2 ? "Party ready! Press Confirm to lock entry." : "Waiting for other Hunters to join your room..."}</div></div><span class="tag">HOST</span></div>
+              ${peers >= 2 ? `<div class="psz-pill sel"><span class="pip"></span><div class="main"><div>Lock Party &amp; Prepare</div><div class="sub">Confirm to close entry and depart to Dairon City</div></div><span class="tag">READY</span></div>` : ""}`;
+          } else if (lstate === 2) {
+            if (rcnt <= 0) {
+              body = `<div class="psz-pill sel"><span class="pip"></span><div class="main"><div>Scanning for Open Parties${dots}</div><div class="sub">Open rooms on the relay appear here automatically.</div></div><span class="tag">SCAN</span></div>`;
+            } else {
+              body = rnames.map((rn, i) => `
+                <div class="psz-pill${fe.cursor === i ? " sel" : ""}"><span class="pip"></span><div class="main"><div>${i + 1}. ${escHtml(rn)}</div><div class="sub">Open Multi-Play Party</div></div><span class="tag">JOIN</span></div>`).join("");
+            }
+          } else if (lstate === 3) {
+            body = `<div class="psz-pill sel"><span class="pip"></span><div class="main"><div>Joined Party — ${peers} / 4 Players</div><div class="sub">Waiting for the Party Leader to lock entry...</div></div><span class="tag">GUEST</span></div>`;
+          } else if (lstate === 4) {
+            body = `
+              <div class="psz-pill${lmode !== 0 || rstat === 2 ? " sel" : ""}"><span class="pip"></span><div class="main"><div>Party Locked — ${peers} / 4 Hunters</div><div class="sub">${rstat === 2 ? "Departing to Dairon City..." : (lmode === 0 ? "Press Confirm to depart to Dairon City!" : "Waiting for Party Leader to depart...")}</div></div><span class="tag">${rstat === 2 ? "GO!" : "LOCKED"}</span></div>
+              ${lmode === 0 && rstat !== 2 && peers >= 2 ? `<div class="psz-pill sel"><span class="pip"></span><div class="main"><div>Depart to Dairon City</div><div class="sub">Launch the Multi-Play session now</div></div><span class="tag">GO!</span></div>` : ""}`;
+          } else {
+            body = `
+              <div class="psz-pill"><span class="pip"></span><div class="main"><div>Connection Lost</div><div class="sub">The Multi-Play session ended or disconnected.</div></div></div>
+              <div class="psz-pill sel"><span class="pip"></span><div class="main"><div>Return to Lobby Menu</div></div></div>`;
+          }
+          const foot = aslot
+            ? `<div class="psz-padcheck"><span>${escHtml(aslot.name || "Hunter")} · ${escHtml(CLASS_NAMES[aslot.class_id] || "Hunter")} · Lv.${aslot.level || 1}</span></div>`
+            : "";
+          frontendUi.innerHTML = `
+            <div class="psz-win">
+              <div class="psz-ribbon">${title}</div>
+              <div class="psz-list">${body}</div>
+              ${foot}
+            </div>
+            ${hintBarHtml([[okIc, "SELECT"], [backIc, "BACK"], ["select", "PICTOCHAT / DS VIEW"]])}`;
         }
-        return { active: true, subMode: "lobby" };
+        return { active: true, subMode: "" };
       }
 
       // City Shops & Facilities (GS 8): True native psz-godot ShopColumns glass UI!

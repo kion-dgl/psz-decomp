@@ -222,26 +222,48 @@ def main():
 
     objs = [str(co) for _, _, co, _ in res]
     t_link = time.time()
-    run([
-        cc, "-Wl,-q", "-mcpu=cortex-a9", "-mfpu=neon", "-mthumb",
-        *objs,
-        "-lSceGxm_stub",
-        "-lSceDisplay_stub",
-        "-lSceCtrl_stub",
-        "-lSceTouch_stub",
-        "-lSceAudio_stub",
-        "-lScePower_stub",
-        "-lSceNet_stub",
-        "-lSceNetCtl_stub",
-        "-lSceSysmodule_stub",
-        "-lSceSysmem_stub",
-        "-lSceIofilemgr_stub",
-        "-lSceKernelThreadMgr_stub",
-        "-lSceLibKernel_stub",
-        "-lSceProcessmgr_stub",
-        "-lm",
-        "-o", str(elf_path),
-    ], env=env)
+    def link_elf(extra_ld_flags=()):
+        run([
+            cc, "-Wl,-q", *extra_ld_flags, "-mcpu=cortex-a9", "-mfpu=neon", "-mthumb",
+            *objs,
+            "-lSceGxm_stub",
+            "-lSceDisplay_stub",
+            "-lSceCtrl_stub",
+            "-lSceTouch_stub",
+            "-lSceAudio_stub",
+            "-lScePower_stub",
+            "-lSceNet_stub",
+            "-lSceNetCtl_stub",
+            "-lSceSysmodule_stub",
+            "-lSceSysmem_stub",
+            "-lSceIofilemgr_stub",
+            "-lSceKernelThreadMgr_stub",
+            "-lSceLibKernel_stub",
+            "-lSceProcessmgr_stub",
+            "-lm",
+            "-o", str(elf_path),
+        ], env=env)
+
+    link_elf()
+    # vita-elf-create appends ~3 KB of SCE metadata to LOAD segment 0; if segment 0 ends
+    # within 16 KiB of segment 1's 64 KiB boundary, push .init_array to the next 64 KiB page.
+    with elf_path.open("rb") as ef:
+        eh = ef.read(52)
+        e_phoff, e_phentsize, e_phnum = struct.unpack_from("<I", eh, 28)[0], struct.unpack_from("<H", eh, 42)[0], struct.unpack_from("<H", eh, 44)[0]
+        ef.seek(e_phoff)
+        loads = []
+        for _ in range(e_phnum):
+            ph = ef.read(e_phentsize)
+            p_type, _p_off, p_vaddr, _p_paddr, _p_filesz, p_memsz = struct.unpack_from("<6I", ph, 0)
+            if p_type == 1:
+                loads.append((p_vaddr, p_memsz))
+    if len(loads) >= 2:
+        seg0_end = loads[0][0] + loads[0][1]
+        seg1_start = loads[1][0]
+        if seg1_start - seg0_end < 0x4000:
+            new_seg1 = ((seg0_end + 0x4000 + 0xffff) & ~0xffff)
+            print(f"[INFO] Vita ELF segment gap {seg1_start - seg0_end}B < 16KiB; aligning .init_array to 0x{new_seg1:x}")
+            link_elf([f"-Wl,--section-start=.init_array=0x{new_seg1:x}"])
     print(f"[OK] Linked {elf_path.name} ({elf_path.stat().st_size / (1024*1024):.2f} MiB) in {time.time() - t_link:.1f}s")
 
     run([str(sdk_bin / "vita-elf-create"), str(elf_path), str(velf_path)], env=env)
