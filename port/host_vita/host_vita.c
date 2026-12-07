@@ -863,17 +863,26 @@ static void render_vita_scene_gxm(const uint8_t *mem, int scene_mode, uint32_t s
         static uint16_t tmp_shop_q[DS_W * DS_H];
         uint32_t *shop_m = g_gxm.shop_m_px[slot];
         uint32_t *shop_f = g_gxm.shop_f_px[slot];
-        render_ds_screen_layers(mem, 1, g_tmp_front,     0x08u, 0, 1, 4u);
         if (g_shop_ui.active && g_shop_ui.view_mode > 0) {
-            /* Native psz-godot ShopColumns mode: full-bleed right-aligned Shopkeeper + Stall via GXM! */
+            /* Native psz-godot ShopColumns mode (1=Root, 2=List+Detail, 3=Transition):
+             * Render the live 960x544 3D Dairon City scene directly on GXM GPU (falls back to portrait only if no 3D)! */
+            if (g_gx.has_front && g_gxm.front_v_cnt > 0 && g_gxm.front_b_cnt > 0) {
+                gxm_begin_frame(0.10f, 0.14f, 0.22f, 1.0f);
+                gxm_draw_3d_scene((float)VITA_W * 0.54f, (float)VITA_W * 0.55f,
+                                  (float)VITA_H * 0.50f, -(float)VITA_H * 0.55f,
+                                  0, 0, 0, 0, 0);
+                return;
+            }
+            render_ds_screen_layers(mem, 1, g_tmp_front, 0x08u, 0, 1, 4u);
             memcpy(g_gxm.e0_beh_px[slot], g_tmp_front, DS_W * DS_H * sizeof(uint32_t));
             gxm_begin_frame(0.10f, 0.14f, 0.22f, 1.0f);
-            int bg_w = (VITA_H * 256) / 176; /* 791px */
-            int bg_x0 = VITA_W - bg_w;       /* 169px */
+            int bg_w = (VITA_H * 256) / 176;
+            int bg_x0 = VITA_W - bg_w;
             gxm_blit_256(&g_gxm.e0_beh_tex[slot], 0, 0, 0, 48, 176, 0, 0, bg_x0 + 2, VITA_H);
             gxm_blit_256(&g_gxm.e0_beh_tex[slot], 0, 0, 0, 256, 176, bg_x0, 0, bg_w, VITA_H);
             return;
         }
+        render_ds_screen_layers(mem, 1, g_tmp_front,     0x08u, 0, 1, 4u);
         render_ds_screen_layers(mem, 1, shop_f,          0x07u, 1, 0, 4u);
         render_ds_screen_layers(mem, 0, g_tmp_behind,    0x07u, 1, 0, 4u);
         render_ds_screen_ex    (mem, 0, tmp_shop_e0full,              4u);
@@ -941,7 +950,14 @@ static void render_vita_scene_gxm(const uint8_t *mem, int scene_mode, uint32_t s
                 if (fp && psz_is_ds_magenta_key(argb_to_rgba(fp))) shop_f[i] = 0u;
             }
         }
-        /* Copy Shopkeeper Portrait into e0_beh_px (256x192) and blit right-aligned full-bleed backdrop! */
+        /* Render live 960x544 3D Dairon City scene behind fallback glass panel when available! */
+        if (g_gx.has_front && g_gxm.front_v_cnt > 0 && g_gxm.front_b_cnt > 0) {
+            gxm_begin_frame(0.10f, 0.14f, 0.22f, 1.0f);
+            gxm_draw_3d_scene((float)VITA_W * 0.54f, (float)VITA_W * 0.55f,
+                              (float)VITA_H * 0.50f, -(float)VITA_H * 0.55f,
+                              0, 0, 0, 0, 0);
+            return;
+        }
         memcpy(g_gxm.e0_beh_px[slot], g_tmp_front, DS_W * DS_H * sizeof(uint32_t));
         gxm_begin_frame(0.10f, 0.14f, 0.22f, 1.0f);
         {
@@ -1521,9 +1537,11 @@ static void render_vita_overlays(uint32_t *fb, const PszFrontendUiState *fe, uin
         return;
     }
 
-    if (fe->gs == 8) {
+    if (fe->gs == 8 || (fe->gs == 1 && g_shop_ui.active && g_shop_ui.view_mode > 0)) {
         /* Native psz-godot ShopColumns Glass UI at 960x544 (matching tools/shop-3d/item):
          *   Far-left LIST panel (x=18..318) + middle DETAIL panel (x=330..586) + unobstructed Shopkeeper right! */
+        /* Native transition frame (Root <-> List or exiting shop): keep 3D backdrop clean, ZERO DS flash! */
+        if (g_shop_ui.active && g_shop_ui.view_mode == 3) return;
         if (g_shop_ui.active && g_shop_ui.view_mode > 0) {
             const PszShopUiState *sh = &g_shop_ui;
             int lx = 18, ly = 24, lw = 302;
@@ -2609,7 +2627,7 @@ static void poll_vita_input(struct w2c_env *env) {
                 env->touch_y = (uint16_t)(((vy - ay0) * DS_H) / ah);
                 env->touch_down = 1;
             }
-        } else if (g_fe.gs == 1 && g_fe.hud_id >= 2 && g_fe.hud_id != 14 && g_fe.hud_id != 15) {
+        } else if (g_fe.gs == 1 && g_fe.hud_id >= 2 && g_fe.hud_id != 14 && g_fe.hud_id != 15 && g_fe.hud_id != 19) {
             int blits[3][8];
             int nb = get_start_submenu_blits(g_fe.hud_id, blits);
             for (int i = 0; i < nb; i++) {
@@ -2665,7 +2683,7 @@ static void present_vita_frame_ex(struct w2c_env *env, int is_midpoint) {
         } else {
             memset(&g_fmap, 0, sizeof(g_fmap));
         }
-        if (g_fe.gs == 8) {
+        if (g_fe.gs == 1 || g_fe.gs == 8) {
             u32 sh_ptr = w2c_psz__game_psz_port_query_shop_ui(env->game);
             if (sh_ptr && (uint64_t)sh_ptr + sizeof(PszShopUiState) <= m->size) {
                 memcpy(&g_shop_ui, m->data + sh_ptr, sizeof(PszShopUiState));
@@ -2686,7 +2704,7 @@ static void present_vita_frame_ex(struct w2c_env *env, int is_midpoint) {
     uint32_t e1_slot = is_midpoint ? g_last_2d_slot : slot;
     if (!is_midpoint) {
         int want_hud0  = (!g_single_swapped && g_fe.gs == 1 && g_fe.hud_id <= 0);
-        int want_sub   = (!g_single_swapped && g_fe.gs == 1 && g_fe.hud_id >= 2 && g_fe.hud_id != 14 && g_fe.hud_id != 15);
+        int want_sub   = (!g_single_swapped && g_fe.gs == 1 && g_fe.hud_id >= 2 && g_fe.hud_id != 14 && g_fe.hud_id != 15 && g_fe.hud_id != 19);
         int want_name  = (!g_single_swapped && g_fe.gs == 9 && g_fe.page_id == 2);
         int want_lobby = (!g_single_swapped && (g_fe.gs == 4 || g_fe.gs == 5 || g_fe.gs == 6));
         int need_e1    = (g_single_swapped || want_hud0 || want_sub || want_name || want_lobby ||

@@ -1122,14 +1122,23 @@ void FUN_overlay_4__0211e8d8(void) {
         if (m) FUN_02096754(m);
     }
     {
-        void *h = FUN_02072af0();
-        if (h) FUN_02072b34(h);
-    }
-    if (DAT_overlay_4__0212ecc0) FUN_overlay_4__0211ec84(DAT_overlay_4__0212ecc0);
-    {
-        extern void FUN_overlay_4__0211fb08(void *);
-        void *ap = FUN_overlay_4__0211fa60();
-        if (ap) FUN_overlay_4__0211fb08(ap);
+        extern int  psz_inline_shop_cam_active(void);
+        extern void psz_inline_shop_tick(void);
+        if (psz_inline_shop_cam_active()) {
+            psz_inline_shop_tick();
+        } else {
+            psz_inline_shop_tick(); /* drains post-exit cooldown */
+            {
+                void *h = FUN_02072af0();
+                if (h) FUN_02072b34(h);
+            }
+            if (DAT_overlay_4__0212ecc0) FUN_overlay_4__0211ec84(DAT_overlay_4__0212ecc0);
+            {
+                extern void FUN_overlay_4__0211fb08(void *);
+                void *ap = FUN_overlay_4__0211fa60();
+                if (ap) FUN_overlay_4__0211fb08(ap);
+            }
+        }
     }
     FUN_0208772c();
     FUN_02088634();
@@ -1409,6 +1418,8 @@ void FUN_02077f6c(void) {
 }
 
 void FUN_overlay_4__0211ea30(void) {
+    extern void psz_inline_shop_force_reset(void);
+    psz_inline_shop_force_reset();
     psz_host_log((u32)(unsigned long)"[GameState 1: ov004 City/Field] EXIT");
     if (DAT_02108c5c) FUN_02031438((u32 *)DAT_02108c5c);
     if (DAT_0210e24c) FUN_02051c58(DAT_0210e24c);

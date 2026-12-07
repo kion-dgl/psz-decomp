@@ -919,6 +919,9 @@ static void draw_single_screen_vn_prompts(struct w2c_env *env, SDL_Rect r_main) 
 /* Composite Main Engine (eng 0) at native HD 3D scale (base_w*S x 192*S, where base_w is
  * 256 for 4:3, 308 for 16:10, 342 for 16:9, 448 for 21:9, or dynamic Fit-to-Device width). */
 static PszShopUiState g_mac_shop_ui;
+static uint32_t       g_mac_shop_bg_3d[GX_MAX_W * GX_MAX_H];
+static int            g_mac_shop_bg_w = 0, g_mac_shop_bg_h = 0;
+static int            g_mac_cur_gs = -1;
 
 static void render_ds_eng0_hd(const uint8_t *mem, uint32_t *out_hd,
                               uint32_t *tmp_behind, uint32_t *tmp_front,
@@ -995,11 +998,15 @@ static void render_ds_eng0_hd(const uint8_t *mem, uint32_t *out_hd,
         static uint32_t tmp_shop_e0full[DS_W * DS_H];
         static uint8_t  tmp_shop_sky[DS_W * DS_H];
         static uint16_t tmp_shop_q[DS_W * DS_H];
-        render_ds_screen_layers(mem, 1, tmp_front,       0x08u, 0, 1, 4u);
         if (g_mac_shop_ui.active && g_mac_shop_ui.view_mode > 0) {
-            psz_compose_shop_backdrop_hd(out_hd, hd_w, hd_h, tmp_front, NULL, NULL, 0, 1, 0);
+            if (g_mac_shop_bg_w <= 0) render_ds_screen_layers(mem, 1, tmp_front, 0x08u, 0, 1, 4u);
+            psz_compose_shop_3d_hd(out_hd, hd_w, hd_h,
+                                   g_mac_shop_bg_w > 0 ? g_mac_shop_bg_3d : NULL,
+                                   g_mac_shop_bg_w, g_mac_shop_bg_h,
+                                   tmp_front, NULL, NULL, 0, 1, 0);
             return;
         }
+        render_ds_screen_layers(mem, 1, tmp_front,       0x08u, 0, 1, 4u);
         render_ds_screen_layers(mem, 1, tmp_shop_fg,     0x07u, 1, 0, 4u);
         render_ds_screen_layers(mem, 0, tmp_behind,      0x07u, 1, 0, 4u);
         render_ds_screen_ex    (mem, 0, tmp_shop_e0full,              4u);
@@ -1071,8 +1078,11 @@ static void render_ds_eng0_hd(const uint8_t *mem, uint32_t *out_hd,
             }
         }
 
-        psz_compose_shop_backdrop_hd(out_hd, hd_w, hd_h, tmp_front, tmp_behind, tmp_shop_fg,
-                                     scene_mode == PSZ_SCENE_QUEST_COUNTER, 0, 0);
+        psz_compose_shop_3d_hd(out_hd, hd_w, hd_h,
+                               g_mac_shop_bg_w > 0 ? g_mac_shop_bg_3d : NULL,
+                               g_mac_shop_bg_w, g_mac_shop_bg_h,
+                               tmp_front, tmp_behind, tmp_shop_fg,
+                               scene_mode == PSZ_SCENE_QUEST_COUNTER, 0, 0);
         return;
     }
 
@@ -1291,6 +1301,10 @@ static void render_ds_eng0_hd(const uint8_t *mem, uint32_t *out_hd,
             }
             out_hd[i] = 0xff000000u | (r << 16) | (g << 8) | b;
         }
+    } else if (g_mac_cur_gs == 1 && has_3d) {
+        memcpy(g_mac_shop_bg_3d, out_hd, (size_t)(hd_w * hd_h) * sizeof(uint32_t));
+        g_mac_shop_bg_w = hd_w;
+        g_mac_shop_bg_h = hd_h;
     }
 }
 
@@ -1937,7 +1951,7 @@ static void pump_input_and_render(struct w2c_env *env) {
                     memcpy(&fe, m->data + fe_ptr, sizeof(fe));
                 }
                 memset(&g_mac_shop_ui, 0, sizeof(g_mac_shop_ui));
-                if (fe.gs == 8) {
+                if (fe.gs == 1 || fe.gs == 8) {
                     u32 sh_ptr = w2c_psz__game_psz_port_query_shop_ui(env->game);
                     if (sh_ptr && (size_t)sh_ptr + sizeof(g_mac_shop_ui) <= m->size) {
                         memcpy(&g_mac_shop_ui, m->data + sh_ptr, sizeof(g_mac_shop_ui));
@@ -1949,11 +1963,12 @@ static void pump_input_and_render(struct w2c_env *env) {
                 }
                 env->last_fe_gs = fe.gs;
                 env->last_fe_hud_id = fe.hud_id;
+                g_mac_cur_gs = fe.gs;
             }
             int bw = env_compute_base_w(env);
             /* Shops / Quest Counter / Bank (GS 8) have zero 3D polygons; enforce >=2x + nearest
              * so 8px DS menu text is never downscaled/blurred when the user selects 1x resolution! */
-            int want_crisp = (env->screen_mode == PSZ_LAYOUT_SINGLE && fe.gs == 8) ? 1 : 0;
+            int want_crisp = (env->screen_mode == PSZ_LAYOUT_SINGLE && fe.gs == 8 && !(g_mac_shop_ui.active && g_mac_shop_ui.view_mode > 0)) ? 1 : 0;
             int eff_sc = (want_crisp && sc < 2) ? 2 : sc;
             if (bw != env->active_base_w || g_gx.base_w != bw || g_gx.scale != sc) {
                 gx_set_viewport_mode(sc, bw);
@@ -2004,6 +2019,10 @@ static void pump_input_and_render(struct w2c_env *env) {
                     SDL_Rect full = { 0, 0, ww, wh };
                     SDL_RenderFillRect(env->ren, &full);
                     SDL_RenderCopy(env->ren, env->tex_eng1, NULL, &r_sub);
+                } else if (cur_gs == 1 && g_mac_shop_ui.active && g_mac_shop_ui.view_mode > 0) {
+                    /* Seamless Live-3D In-Game Shop (Weapon/Armor/Item/Photon Collector) */
+                    env->rect_bot = r_main;
+                    psz_draw_desktop_shop_chrome(env->ren, r_main, env->tex_prompts, plat, env->confirm_south, &fe, &g_mac_shop_ui);
                 } else if (cur_gs == 1 && fe.hud_id >= 2 && env->tex_eng1_alpha) {
                     /* PSO L-Shaped Start Menu submenus (Items/Equip/Palette/Mags/Techs/Quest/Save):
                      * Draw seamless translucent PSO L-frame + Status Card + Submenu Header +
@@ -2107,7 +2126,7 @@ static void pump_input_and_render(struct w2c_env *env) {
                         SDL_Rect src_e0 = { (bw - DS_W) * eff_sc / 2, 0, DS_W * eff_sc, DS_H * eff_sc };
                         SDL_RenderCopy(env->ren, env->tex_eng0, &src_e0, &r_right);
                         env->rect_bot = r_left;
-                    } else if (cur_gs != 1 && cur_gs != 12 && cur_gs != 14 && swap_lcd && env->tex_eng1_alpha) {
+                    } else if (cur_gs >= 0 && cur_gs != 1 && cur_gs != 8 && cur_gs != 12 && cur_gs != 14 && swap_lcd && env->tex_eng1_alpha) {
                         /* Facilities / Multi-Play lobby: transparent centered DS sub-screen */
                         SDL_Rect r_sub = fit_aspect_rect(ww, wh, DS_W, DS_H);
                         env->rect_bot = r_sub;

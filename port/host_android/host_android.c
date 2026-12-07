@@ -526,6 +526,8 @@ static void render_ds_screen(const uint8_t *mem, int eng, uint32_t *out) {
 static uint32_t g_studio_cache_argb[GX_MAX_W * GX_MAX_H];
 static uint32_t g_studio_cache_rgba[GX_MAX_W * GX_MAX_H];
 static int g_studio_cache_w = 0, g_studio_cache_h = 0, g_studio_cache_starry = -1;
+static uint32_t g_and_shop_bg_3d[GX_MAX_W * GX_MAX_H];
+static int g_and_shop_bg_w = 0, g_and_shop_bg_h = 0;
 
 static void ensure_studio_cache(int hd_w, int hd_h, int starry) {
     if (g_studio_cache_w == hd_w && g_studio_cache_h == hd_h && g_studio_cache_starry == starry) return;
@@ -620,11 +622,15 @@ static void render_ds_eng0_hd(struct w2c_env *env, const uint8_t *mem, uint32_t 
         static uint32_t g_tmp_shop_e0full[DS_W * DS_H];
         static uint8_t  g_tmp_shop_sky[DS_W * DS_H];
         static uint16_t g_tmp_shop_q[DS_W * DS_H];
-        render_ds_screen_layers(mem, 1, env->tmp_front,    0x08u, 0, 1, 4u);
         if (env->cur_shop.active && env->cur_shop.view_mode > 0) {
-            psz_compose_shop_backdrop_hd(out_hd, hd_w, hd_h, env->tmp_front, NULL, NULL, 0, 1, 1);
+            if (g_and_shop_bg_w <= 0) render_ds_screen_layers(mem, 1, env->tmp_front, 0x08u, 0, 1, 4u);
+            psz_compose_shop_3d_hd(out_hd, hd_w, hd_h,
+                                   g_and_shop_bg_w > 0 ? g_and_shop_bg_3d : NULL,
+                                   g_and_shop_bg_w, g_and_shop_bg_h,
+                                   env->tmp_front, NULL, NULL, 0, 1, 1);
             return;
         }
+        render_ds_screen_layers(mem, 1, env->tmp_front,    0x08u, 0, 1, 4u);
         render_ds_screen_layers(mem, 1, g_tmp_shop_fg,     0x07u, 1, 0, 4u);
         render_ds_screen_layers(mem, 0, env->tmp_behind,   0x07u, 1, 0, 4u);
         render_ds_screen_ex    (mem, 0, g_tmp_shop_e0full,              4u);
@@ -696,8 +702,11 @@ static void render_ds_eng0_hd(struct w2c_env *env, const uint8_t *mem, uint32_t 
             }
         }
 
-        psz_compose_shop_backdrop_hd(out_hd, hd_w, hd_h, env->tmp_front, env->tmp_behind, g_tmp_shop_fg,
-                                     scene_mode == PSZ_SCENE_QUEST_COUNTER, 0, 1);
+        psz_compose_shop_3d_hd(out_hd, hd_w, hd_h,
+                               g_and_shop_bg_w > 0 ? g_and_shop_bg_3d : NULL,
+                               g_and_shop_bg_w, g_and_shop_bg_h,
+                               env->tmp_front, env->tmp_behind, g_tmp_shop_fg,
+                               scene_mode == PSZ_SCENE_QUEST_COUNTER, 0, 1);
         return;
     }
 
@@ -795,6 +804,11 @@ static void render_ds_eng0_hd(struct w2c_env *env, const uint8_t *mem, uint32_t 
                 p = 0xff000000u | (r << 16) | (g << 8) | b;
             }
             out_hd[i] = argb_to_rgba(p);
+        }
+        if (env->cur_fe.gs == 1 && !do_fade) {
+            memcpy(g_and_shop_bg_3d, out_hd, (size_t)npix * sizeof(uint32_t));
+            g_and_shop_bg_w = hd_w;
+            g_and_shop_bg_h = hd_h;
         }
         return;
     }
@@ -920,6 +934,11 @@ static void render_ds_eng0_hd(struct w2c_env *env, const uint8_t *mem, uint32_t 
         }
     } else {
         for (int i = 0; i < npix; i++) out_hd[i] = argb_to_rgba(out_hd[i]);
+        if (env->cur_fe.gs == 1) {
+            memcpy(g_and_shop_bg_3d, out_hd, (size_t)npix * sizeof(uint32_t));
+            g_and_shop_bg_w = hd_w;
+            g_and_shop_bg_h = hd_h;
+        }
     }
 }
 
@@ -950,7 +969,7 @@ static void pump_input_and_render(struct w2c_env *env) {
             memcpy(&env->cur_fmap, m->data + fm_ptr, sizeof(env->cur_fmap));
         }
         memset(&env->cur_shop, 0, sizeof(env->cur_shop));
-        if (env->cur_fe.gs == 8) {
+        if (env->cur_fe.gs == 1 || env->cur_fe.gs == 8) {
             u32 sh_ptr = w2c_psz__game_psz_port_query_shop_ui(env->game);
             if (sh_ptr && (size_t)sh_ptr + sizeof(env->cur_shop) <= m->size) {
                 memcpy(&env->cur_shop, m->data + sh_ptr, sizeof(env->cur_shop));

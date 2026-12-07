@@ -31,7 +31,7 @@ typedef struct {
 typedef struct {
     int32_t active;            /* +0   1 when GS == 8 and shop data valid */
     int32_t fac_mode;          /* +4   0..9 (DAT_0211a3c0) */
-    int32_t view_mode;         /* +8   0=fallback DS menu, 1=root menu, 2=item list + detail */
+    int32_t view_mode;         /* +8   0=fallback DS menu, 1=root menu, 2=item list + detail, 3=native transition (no DS flash) */
     int32_t currency_type;     /* +12  0=Meseta, 1=Photon Drops, 2=None */
 
     int32_t meseta;            /* +16  Live player Meseta */

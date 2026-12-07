@@ -1147,9 +1147,9 @@ static void psz_draw_desktop_field_map(SDL_Renderer *ren, SDL_Rect area, const P
  *     currency footer, clerk SpeechBubble, and Yes/No confirm modal — keeping Shopkeeper unobstructed on right!
  *   - view_mode == 0 (Guild Counter, Password Machine, Title Collector): Fallback slanted header + hint bar. */
 static void psz_draw_shop_glass_panel(SDL_Renderer *ren, int x, int y, int w, int h) {
-    fe_fill_rect(ren, x, y, w, h, 168, 204, 232, 214);
+    fe_fill_rect(ren, x, y, w, h, 168, 204, 232, 198);
     for (int sy = y + 2; sy < y + h; sy += 4) {
-        fe_fill_rect(ren, x, sy, w, 2, 120, 160, 200, 24);
+        fe_fill_rect(ren, x, sy, w, 2, 120, 160, 200, 22);
     }
     fe_draw_rect(ren, x, y, w, h, 122, 160, 192, 235);
 }
@@ -1237,6 +1237,9 @@ static void psz_draw_desktop_shop_chrome(SDL_Renderer *ren, SDL_Rect vp, SDL_Tex
 
     int ok_ic   = confirm_south ? PSZ_PROMPT_SOUTH : PSZ_PROMPT_EAST;
     int back_ic = confirm_south ? PSZ_PROMPT_EAST  : PSZ_PROMPT_SOUTH;
+
+    /* Native transition frame (Root <-> List or exiting shop): keep 3D backdrop clean, ZERO DS flash! */
+    if (sh && sh->active && sh->view_mode == 3) return;
 
     /* Native psz-godot ShopColumns Glass UI (view_mode == 1 Root Menu or view_mode == 2 List + Detail) */
     if (sh && sh->active && sh->view_mode > 0) {

@@ -161,6 +161,8 @@ static int      g_studio_gpu_starry = -1;
 static PszFrontendUiState g_web_frontend_ui;
 static PszFieldMapState   g_web_field_map;
 static PszShopUiState     g_web_shop_ui;
+static uint32_t g_web_shop_bg_3d[GX_MAX_W * GX_MAX_H];
+static int      g_web_shop_bg_w = 0, g_web_shop_bg_h = 0;
 
 /* Cache SDAT ROM slices in g_aud_pool by NitroFS file_id so re-opening never grows RAM */
 #define WEB_MAX_SDAT_CACHE 16
@@ -782,11 +784,23 @@ static void render_ds_eng0_hd(const uint8_t *mem, uint32_t *out_hd, int scale, i
         static uint32_t g_tmp_shop_e0full[DS_W * DS_H];
         static uint8_t  g_tmp_shop_sky[DS_W * DS_H];
         static uint16_t g_tmp_shop_q[DS_W * DS_H];
-        render_ds_screen_layers(mem, 1, g_tmp_front,       0x08u, 0, 1, 4u); /* eng1 BG3 = pure Shopkeeper + Stall */
         if (g_web_shop_ui.active && g_web_shop_ui.view_mode > 0) {
-            psz_compose_shop_backdrop_hd(out_hd, hd_w, hd_h, g_tmp_front, NULL, NULL, 0, 1, 1);
+            /* Native psz-godot ShopColumns mode (1=Root, 2=List+Detail, 3=Transition):
+             * Render the captured 4x HD 3D Dairon City scene directly on the WebGL GPU! */
+            if (g_gx.hw_enabled &&
+                js_gpu_composite(gpu_slot, hd_w, hd_h, x_off, scale, 4, 0xff0a1020u,
+                                 0u, 0, 0u, 0, 0, 0, 0)) {
+                g_web_gpu_slot_valid[gpu_slot] = 1;
+                return;
+            }
+            render_ds_screen_layers(mem, 1, g_tmp_front, 0x08u, 0, 1, 4u);
+            psz_compose_shop_3d_hd(out_hd, hd_w, hd_h,
+                                   g_web_shop_bg_w > 0 ? g_web_shop_bg_3d : NULL,
+                                   g_web_shop_bg_w, g_web_shop_bg_h,
+                                   g_tmp_front, NULL, NULL, 0, 1, 1);
             return;
         }
+        render_ds_screen_layers(mem, 1, g_tmp_front,       0x08u, 0, 1, 4u); /* eng1 BG3 fallback */
         render_ds_screen_layers(mem, 1, g_tmp_shop_fg,     0x07u, 1, 0, 4u); /* eng1 fg  = Description + Stats/Capacity */
         render_ds_screen_layers(mem, 0, g_tmp_behind,      0x07u, 1, 0, 4u); /* eng0 fg  = text, icons, OAM buttons */
         render_ds_screen_ex    (mem, 0, g_tmp_shop_e0full,              4u); /* eng0 full (includes BG3 window frames) */
@@ -868,11 +882,19 @@ static void render_ds_eng0_hd(const uint8_t *mem, uint32_t *out_hd, int scale, i
             }
         }
 
-        /* Compose full-bleed right-aligned Shopkeeper + Stall backdrop (pure in native ShopColumns mode;
-         * translucent glass fallback panel on left for Guild Counter / Password Machine / Title Collector). */
-        int native_shop_ui = (g_web_shop_ui.active && g_web_shop_ui.view_mode > 0) ? 1 : 0;
-        psz_compose_shop_backdrop_hd(out_hd, hd_w, hd_h, g_tmp_front, g_tmp_behind, g_tmp_shop_fg,
-                                     scene_mode == PSZ_SCENE_QUEST_COUNTER, native_shop_ui, 1);
+        /* Fallback facilities (Guild Counter / Password Machine / Title Collector):
+         * Float the translucent glass DS menu over the captured 3D Dairon City / Guild Hall scene! */
+        if (g_gx.hw_enabled && scene_mode != PSZ_SCENE_QUEST_COUNTER &&
+            js_gpu_composite(gpu_slot, hd_w, hd_h, x_off, scale, 5, 0xff0a1020u,
+                             0u, 0, (uint32_t)(uintptr_t)g_tmp_behind, 1, 0, 0, 0)) {
+            g_web_gpu_slot_valid[gpu_slot] = 1;
+            return;
+        }
+        psz_compose_shop_3d_hd(out_hd, hd_w, hd_h,
+                               g_web_shop_bg_w > 0 ? g_web_shop_bg_3d : NULL,
+                               g_web_shop_bg_w, g_web_shop_bg_h,
+                               g_tmp_front, g_tmp_behind, g_tmp_shop_fg,
+                               scene_mode == PSZ_SCENE_QUEST_COUNTER, 0, 1);
         return;
     }
 
@@ -969,12 +991,13 @@ static void render_ds_eng0_hd(const uint8_t *mem, uint32_t *out_hd, int scale, i
     if (scene_mode == PSZ_SCENE_SPLASH && psz_is_ds_magenta_key(backdrop)) backdrop = 0xffffffffu;
     /* Pure-3D fast path (City/Field gameplay with no 2D BGs & no OAM on Engine A):
      * skips 2D tilemap/OAM scan and fuses ARGB->RGBA + brightness fade into ONE linear pass! */
+    int cap_shop_3d = (g_web_gamestate == 1 && (mb_mode == 0u || evy == 0u)) ? 32 : 0;
     if ((dispcnt & 0x0e00u) == 0u && (dispcnt & (1u << 12)) == 0u) {
         uint32_t bg = (scene_mode == PSZ_SCENE_SPLASH) ? 0xffffffffu
                     : (psz_is_ds_magenta_key(backdrop) ? 0xff0a1020u : backdrop);
         if (g_gx.hw_enabled) {
             if (js_gpu_composite(gpu_slot, hd_w, hd_h, x_off, scale, 0, bg,
-                                 0u, 0, 0u, 0, (int32_t)mb_mode, (int32_t)evy, 0)) {
+                                 0u, 0, 0u, 0, (int32_t)mb_mode, (int32_t)evy, cap_shop_3d)) {
                 g_web_gpu_slot_valid[gpu_slot] = 1;
                 return;
             }
@@ -1006,6 +1029,11 @@ static void render_ds_eng0_hd(const uint8_t *mem, uint32_t *out_hd, int scale, i
                 p = 0xff000000u | (r << 16) | (g << 8) | b;
             }
             out_hd[i] = argb_to_rgba(p);
+        }
+        if (cap_shop_3d) {
+            memcpy(g_web_shop_bg_3d, out_hd, (size_t)npix * sizeof(uint32_t));
+            g_web_shop_bg_w = hd_w;
+            g_web_shop_bg_h = hd_h;
         }
         return;
     }
@@ -1080,7 +1108,7 @@ static void render_ds_eng0_hd(const uint8_t *mem, uint32_t *out_hd, int scale, i
 
     if (g_gx.hw_enabled) {
         int bad_bg = psz_is_ds_magenta_key(backdrop);
-        int gflags = ((scene_mode == PSZ_SCENE_SPLASH) ? 1 : 0) | (bad_bg ? 2 : 0);
+        int gflags = ((scene_mode == PSZ_SCENE_SPLASH) ? 1 : 0) | (bad_bg ? 2 : 0) | cap_shop_3d;
         if (js_gpu_composite(gpu_slot, hd_w, hd_h, x_off, scale, 1, backdrop,
                              (uint32_t)(uintptr_t)g_tmp_behind, 1,
                              (uint32_t)(uintptr_t)g_tmp_front, 1,
@@ -1155,6 +1183,11 @@ static void render_ds_eng0_hd(const uint8_t *mem, uint32_t *out_hd, int scale, i
         }
     } else {
         for (int i = 0; i < npix; i++) out_hd[i] = argb_to_rgba(out_hd[i]);
+    }
+    if (cap_shop_3d) {
+        memcpy(g_web_shop_bg_3d, out_hd, (size_t)npix * sizeof(uint32_t));
+        g_web_shop_bg_w = hd_w;
+        g_web_shop_bg_h = hd_h;
     }
 }
 

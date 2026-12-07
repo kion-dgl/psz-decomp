@@ -1098,7 +1098,7 @@ public class MainActivity extends Activity {
                 }
                 return false;
             }
-            if (gs == 1 && hud >= 2 && topRect.width() > 0 && topRect.height() > 0) {
+            if (gs == 1 && hud >= 2 && hud != 19 && topRect.width() > 0 && topRect.height() > 0) {
                 float vx = ((x - topRect.left) * VW) / topRect.width();
                 float vy = ((y - topRect.top) * VH) / topRect.height();
                 for (int[] b : getStartSubmenuBlits(hud)) {
@@ -1752,8 +1752,10 @@ public class MainActivity extends Activity {
                 drawRoundBox(c, 708f, 452f, 208f, 34f, 8f, Color.rgb(22, 62, 118), Color.rgb(96, 184, 248), 1.5f);
                 drawTxt(c, "IMPORT SAVE (.SAV)", 812f, 474f, 12f, Color.WHITE, Paint.Align.CENTER);
                 drawHintBar(c, "↑↓: SELECT   ·   ◀▶ / " + okLbl + ": TOGGLE   ·   " + backLbl + ": RETURN");
-            } else if (gs == 8) {
-                if (shopViewMode > 0) {
+            } else if (gs == 8 || (gs == 1 && shopViewMode > 0)) {
+                if (shopViewMode == 3) {
+                    // Native transition frame: keep 3D backdrop clean, ZERO DS flash!
+                } else if (shopViewMode > 0) {
                     // Native psz-godot ShopColumns Glass UI (far-left LIST + middle DETAIL + unobstructed Shopkeeper right!)
                     int curType = readLe32(shopBytes, 12);
                     int meseta = readLe32(shopBytes, 16);
@@ -2597,7 +2599,7 @@ public class MainActivity extends Activity {
                 boolean okFe = nativeGetFrontendUi(feInts, feNames) != 0;
                 hasFe = okFe;
                 hasFieldMap = (nativeGetFieldMap(fmapHdr, fmapRooms) != 0);
-                shopViewMode = (okFe && feInts[0] == 8) ? nativeGetShopUi(shopBytes) : 0;
+                shopViewMode = (okFe && (feInts[0] == 1 || feInts[0] == 8)) ? nativeGetShopUi(shopBytes) : 0;
                 if (okFe) {
                     int prevGs = curGs;
                     curGs = feInts[0];

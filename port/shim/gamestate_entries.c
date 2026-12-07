@@ -1365,6 +1365,8 @@ extern void  FUN_020c193c(s32, s32, s32, s32, s32);
 #include "../host_mac/psz_shop_state.h"
 
 extern void psz_ov12_query_shop_ui(PszShopUiState *out);
+extern int  psz_inline_shop_cam_active(void);
+extern void psz_inline_shop_query_ui(PszShopUiState *out);
 
 static PszFrontendUiState g_psz_frontend_ui;
 static PszFieldMapState   g_psz_field_map;
@@ -1375,7 +1377,9 @@ __attribute__((export_name("psz_port_query_shop_ui")))
 u32 psz_port_query_shop_ui(void) {
     u8 *gsm = (u8 *)FUN_0200d16c();
     s32 gs = gsm ? *(s32 *)(gsm + 12) : -1;
-    if (gs == 8) {
+    if (gs == 1 && psz_inline_shop_cam_active()) {
+        psz_inline_shop_query_ui(&g_psz_shop_ui);
+    } else if (gs == 8) {
         psz_ov12_query_shop_ui(&g_psz_shop_ui);
     } else {
         g_psz_shop_ui.active = 0;
@@ -1402,7 +1406,7 @@ u32 psz_port_query_field_map(void) {
         g_psz_field_map_overlay = 0;
     }
 
-    fm->visible = (gs == 1 && hud_id <= 0 && g_psz_field_map_overlay != 0) ? 1 : 0;
+    fm->visible = (gs == 1 && hud_id <= 0 && g_psz_field_map_overlay != 0 && !psz_inline_shop_cam_active()) ? 1 : 0;
     fm->is_grid = 0;
     fm->room_count = 0;
     fm->cur_col = -1;
@@ -1666,7 +1670,11 @@ u32 psz_port_query_frontend_ui(void) {
     if (gs == 1) {
         s32 *hm = (s32 *)FUN_02072af0();
         void *hud_src = FUN_02077930();
-        if (hm) st->hud_id = hm[2];
+        if (psz_inline_shop_cam_active()) {
+            st->hud_id = 19; /* hide gameplay HUD cleanly during live-3D inline shop & camera glide */
+        } else if (hm) {
+            st->hud_id = hm[2];
+        }
         if (st->hud_id <= 0) {
             psz_ov4_query_target_info(&st->target_mode, &st->target_attr, &st->target_extra,
                                       st->target_name, (int)sizeof(st->target_name),
@@ -2051,6 +2059,11 @@ void FUN_0207137c(u8 *self) {
 
     FUN_020712e8(self);
 
+    if (psz_inline_shop_cam_active()) {
+        vt[30](self);
+        return;
+    }
+
     if (!((*flags_p) & 2u) && (rx >= 18 || rx <= -18)) {
         int mag = (rx > 0) ? (rx - 18) : (-rx - 18);
         int max_step = (psz_host_fps_mode() == 60u) ? 512 : 1024;
@@ -2194,6 +2207,10 @@ static int psz_try_direct_dodge(u8 *s) {
 
 void FUN_020adb08(char *self) {
     u32 item[4];
+    if (psz_inline_shop_cam_active()) {
+        g_dodge_pending = 0;
+        return;
+    }
     if ((*(u32 *)(self + 248) & 4096u) != 0u) {
         if (*(s16 *)(self + 3614) <= 0) {
             self[3613] = (char)FUN_02035b60(9u);

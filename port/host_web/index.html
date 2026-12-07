@@ -525,7 +525,7 @@
   }
   .gshop-panel {
     position: absolute; display: flex; flex-direction: column; overflow: hidden;
-    background-color: rgba(168, 204, 232, 0.84);
+    background-color: rgba(168, 204, 232, 0.78);
     background-image: repeating-linear-gradient(
       0deg, transparent 0px, transparent 2px, rgba(0, 0, 0, 0.045) 2px, rgba(0, 0, 0, 0.045) 4px
     );
@@ -1891,10 +1891,11 @@
       vbo: null, quadVbo: null,
       fbo: null, colorTex: null, depthRb: null,
       compFbo: [null, null], compTex: [null, null],
+      shopBgFbo: null, shopBgTex: null, shopBgW: 0, shopBgH: 0, hasShopBg: false,
       texBehind: null, texFront: null, whiteTex: null,
       texSlots: new Array(1024).fill(null),
       locPos: -1, locUv: -1, locCol: -1,
-      cLoc: null, bLocTex: null,
+      cLoc: null, bLocFlip: null,
       rtW: 0, rtH: 0, compW: 0, compH: 0,
       wrapMode(gl, a) {
         if (a === 1) return gl.REPEAT;
@@ -2027,7 +2028,7 @@
             "    } else {\n" +
             "      col = bg;\n" +
             "    }\n" +
-            "  } else {\n" +
+            "  } else if (mode < 3.5) {\n" +
             "    float hx = v_uv.x * u_params.x;\n" +
             "    float dsW = 256.0 * u_params.w;\n" +
             "    float x0 = u_params.z;\n" +
@@ -2042,6 +2043,21 @@
             "      vec3 edge = texture2D(u_behind, vec2(hx < x0 ? 0.002 : 0.998, v_uv.y)).rgb;\n" +
             "      col = isMag(edge) ? vec3(0.0392, 0.0627, 0.1255) : edge;\n" +
             "    }\n" +
+            "  } else {\n" +
+            "    vec2 suv = vec2(v_uv.x * 0.90 + 0.01, v_uv.y * 0.90 + 0.05);\n" +
+            "    col = texture2D(u_3d, suv).rgb;\n" +
+            "    if (mode > 4.5) {\n" +
+            "      if (v_uv.x >= 0.0167 && v_uv.x <= 0.60 && v_uv.y >= 0.0919 && v_uv.y <= 0.9007) {\n" +
+            "        float sl = step(0.5, fract(v_uv.y * u_params.y * 0.25));\n" +
+            "        vec3 glass = mix(vec3(0.659, 0.800, 0.910), vec3(0.620, 0.769, 0.886), sl);\n" +
+            "        col = mix(col, glass, 0.80);\n" +
+            "      }\n" +
+            "      if (v_uv.x >= 0.025 && v_uv.x <= 0.5917 && v_uv.y >= 0.1066 && v_uv.y <= 0.886) {\n" +
+            "        vec2 muv = vec2((v_uv.x - 0.025) / 0.5667, (v_uv.y - 0.1066) / 0.7794);\n" +
+            "        vec4 fg = texture2D(u_front, muv);\n" +
+            "        if (fg.a > 0.05) col = fg.rgb;\n" +
+            "      }\n" +
+            "    }\n" +
             "  }\n" +
             "  float mb = u_opts.y;\n" +
             "  float evy = u_opts.z;\n" +
@@ -2054,10 +2070,11 @@
 
           const vsBlit =
             "attribute vec2 a_pos;\n" +
+            "uniform float u_flipY;\n" +
             "varying vec2 v_uv;\n" +
             "void main() {\n" +
             "  gl_Position = vec4(a_pos, 0.0, 1.0);\n" +
-            "  v_uv = vec2(a_pos.x * 0.5 + 0.5, 0.5 - a_pos.y * 0.5);\n" +
+            "  v_uv = vec2(a_pos.x * 0.5 + 0.5, u_flipY > 0.5 ? (0.5 - a_pos.y * 0.5) : (a_pos.y * 0.5 + 0.5));\n" +
             "}\n";
           const fsBlit =
             "precision mediump float;\n" +
@@ -2086,6 +2103,7 @@
 
           gl.useProgram(blitProg);
           gl.uniform1i(gl.getUniformLocation(blitProg, "u_tex"), 0);
+          this.bLocFlip = gl.getUniformLocation(blitProg, "u_flipY");
 
           const vbo = gl.createBuffer();
           const quadVbo = gl.createBuffer();
@@ -2116,6 +2134,8 @@
           this.fbo = gl.createFramebuffer();
           this.compFbo = [gl.createFramebuffer(), gl.createFramebuffer()];
           this.compTex = [null, null];
+          this.shopBgFbo = gl.createFramebuffer();
+          this.shopBgTex = null; this.shopBgW = 0; this.shopBgH = 0; this.hasShopBg = false;
           this.rtW = 0; this.rtH = 0; this.compW = 0; this.compH = 0;
           appendLog(`[gpu] WebGL${isGL2 ? "2" : "1"} zero-copy GPU 3D + compositor initialized`);
           return 1;
@@ -2265,9 +2285,30 @@
         // ZERO gl.readPixels()! 3D stays in GPU colorTex and composites directly into compTex[slot].
         return 1;
       },
+      ensureShopBg(w, h) {
+        const gl = this.gl;
+        if (this.shopBgTex && this.shopBgW === w && this.shopBgH === h) return true;
+        if (this.shopBgTex) { gl.deleteTexture(this.shopBgTex); this.shopBgTex = null; }
+        gl.bindFramebuffer(gl.FRAMEBUFFER, this.shopBgFbo);
+        const t = gl.createTexture();
+        gl.bindTexture(gl.TEXTURE_2D, t);
+        gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA, w, h, 0, gl.RGBA, gl.UNSIGNED_BYTE, null);
+        gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MIN_FILTER, gl.LINEAR);
+        gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MAG_FILTER, gl.LINEAR);
+        gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_S, gl.CLAMP_TO_EDGE);
+        gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_T, gl.CLAMP_TO_EDGE);
+        gl.framebufferTexture2D(gl.FRAMEBUFFER, gl.COLOR_ATTACHMENT0, gl.TEXTURE_2D, t, 0);
+        if (gl.checkFramebufferStatus(gl.FRAMEBUFFER) !== gl.FRAMEBUFFER_COMPLETE) {
+          gl.deleteTexture(t);
+          return false;
+        }
+        this.shopBgTex = t; this.shopBgW = w; this.shopBgH = h;
+        return true;
+      },
       composite(slot, w, h, xOff, scale, mode, backdropArgb, behindPtr, hasBehind, frontPtr, hasFront, mbMode, evy, flags) {
         const gl = this.gl;
         if (!gl || w <= 0 || h <= 0) return 0;
+        if ((mode === 4 || mode === 5) && !this.hasShopBg) return 0;
         const s = slot & 1;
         if (!this.ensureComp(w, h)) return 0;
 
@@ -2295,7 +2336,7 @@
 
         gl.useProgram(this.compProg);
         gl.activeTexture(gl.TEXTURE0);
-        gl.bindTexture(gl.TEXTURE_2D, this.colorTex || this.whiteTex);
+        gl.bindTexture(gl.TEXTURE_2D, (mode === 4 || mode === 5) ? this.shopBgTex : (this.colorTex || this.whiteTex));
         gl.activeTexture(gl.TEXTURE1);
         gl.bindTexture(gl.TEXTURE_2D, this.texBehind);
         gl.activeTexture(gl.TEXTURE2);
@@ -2314,6 +2355,18 @@
         gl.enableVertexAttribArray(0);
         gl.vertexAttribPointer(0, 2, gl.FLOAT, false, 0, 0);
         gl.drawArrays(gl.TRIANGLE_STRIP, 0, 4);
+
+        // Snapshot clean 3D Dairon City scene straight on GPU for ShopColumns backdrop (zero readPixels!)
+        if ((mode === 0 || mode === 1) && (flags & 32) !== 0 && this.ensureShopBg(w, h)) {
+          gl.bindFramebuffer(gl.FRAMEBUFFER, this.shopBgFbo);
+          gl.viewport(0, 0, w, h);
+          gl.useProgram(this.blitProg);
+          gl.uniform1f(this.bLocFlip, 0.0);
+          gl.activeTexture(gl.TEXTURE0);
+          gl.bindTexture(gl.TEXTURE_2D, this.compTex[s]);
+          gl.drawArrays(gl.TRIANGLE_STRIP, 0, 4);
+          this.hasShopBg = true;
+        }
         return 1;
       },
       presentTo(ctx2d, slot, w, h) {
@@ -2330,6 +2383,7 @@
         gl.disable(gl.BLEND);
         gl.depthMask(false);
         gl.useProgram(this.blitProg);
+        gl.uniform1f(this.bLocFlip, 1.0);
         gl.activeTexture(gl.TEXTURE0);
         gl.bindTexture(gl.TEXTURE_2D, this.compTex[s]);
         gl.bindBuffer(gl.ARRAY_BUFFER, this.quadVbo);
@@ -2350,8 +2404,10 @@
           if (this.texBehind) gl.deleteTexture(this.texBehind);
           if (this.texFront)  gl.deleteTexture(this.texFront);
           if (this.colorTex)  gl.deleteTexture(this.colorTex);
+          if (this.shopBgTex) gl.deleteTexture(this.shopBgTex);
           if (this.depthRb)   gl.deleteRenderbuffer(this.depthRb);
           if (this.fbo)       gl.deleteFramebuffer(this.fbo);
+          if (this.shopBgFbo) gl.deleteFramebuffer(this.shopBgFbo);
           for (let s = 0; s < 2; s++) {
             if (this.compTex[s]) gl.deleteTexture(this.compTex[s]);
             if (this.compFbo[s]) gl.deleteFramebuffer(this.compFbo[s]);
@@ -3433,6 +3489,15 @@
         const backIc = confirmSouth ? "east" : "south";
         const sh = readShopUi();
         lastShopSnap = sh;
+        if (sh && sh.view_mode === 3) {
+          // Native transition frame (Root <-> List or exiting shop): keep 3D backdrop clean, ZERO DS flash!
+          const sig = `gshop-tr:${sh.fac_mode}`;
+          if (sig !== lastFeSig) {
+            lastFeSig = sig;
+            frontendUi.innerHTML = "";
+          }
+          return { active: true, subMode: "" };
+        }
         if (sh && sh.view_mode > 0) {
           const sig = `gshop:${sh.fac_mode}:${sh.view_mode}:${sh.root_cursor}:${sh.active_tab}:${sh.sel}:${sh.item_count}:${sh.meseta}:${sh.photon_drops}:${sh.bag_used}:${sh.dialog_active}:${sh.dialog_cursor}:${sh.dialog_text}:${sh.sel_name}:${promptStyle}:${confirmSouth}`;
           if (sig !== lastFeSig) {
@@ -3538,6 +3603,28 @@
       // - hud_id >= 2: Interactive submenu docked seamlessly inside PSO L-frame (live 3D visible!)
       // - hud_id <= 0: Top screen ONLY + Native PSZ Vector SVG Status HUD + Staggered 3-Slot Hex Action Palette!
       if (fe.gs === 1) {
+        const sh = readShopUi();
+        if (sh && sh.active && sh.view_mode > 0) {
+          const okIc = confirmSouth ? "south" : "east";
+          const backIc = confirmSouth ? "east" : "south";
+          lastShopSnap = sh;
+          if (sh.view_mode === 3) {
+            const sig = `gshop1-tr:${sh.fac_mode}`;
+            if (sig !== lastFeSig) {
+              lastFeSig = sig;
+              frontendUi.innerHTML = "";
+            }
+            return { active: true, subMode: "" };
+          }
+          const sig = `gshop1:${sh.fac_mode}:${sh.view_mode}:${sh.root_cursor}:${sh.active_tab}:${sh.sel}:${sh.item_count}:${sh.meseta}:${sh.photon_drops}:${sh.bag_used}:${sh.dialog_active}:${sh.dialog_cursor}:${sh.dialog_text}:${sh.sel_name}:${promptStyle}:${confirmSouth}`;
+          if (sig !== lastFeSig) {
+            lastFeSig = sig;
+            frontendUi.innerHTML = renderShopColumnsHtml(sh, okIc, backIc);
+            const selEl = frontendUi.querySelector(".gshop-list .gshop-pill.sel");
+            if (selEl) selEl.scrollIntoView({ block: "nearest" });
+          }
+          return { active: true, subMode: "" };
+        }
         if (fe.hud_id === 14 || fe.hud_id === 15) {
           if (lastFeSig !== "") { lastFeSig = ""; frontendUi.innerHTML = ""; }
           return { active: false, subMode: "dialog" };
@@ -3873,8 +3960,9 @@
       const swap = wasmInst.exports.psz_web_swap_lcd() !== 0;
       const fe = readFrontendUi();
       const gs = fe ? fe.gs : wasmInst.exports.psz_web_gamestate();
-      // Shops / Quest Counter / Bank (GS 8) have zero 3D polygons — enforce >=2x so 8px DS text never blurs at 1x!
-      const effSc = (screenMode === "single" && !singleSwapped && gs === 8 && resScale < 2) ? 2 : resScale;
+      // Only bump 1x->2x for GS 8 fallback DS bitmaps (native ShopColumns renders over native-res 3D!)
+      const shSnapNow = (gs === 8) ? readShopUi() : null;
+      const effSc = (screenMode === "single" && !singleSwapped && gs === 8 && resScale < 2 && (!shSnapNow || shSnapNow.view_mode === 0)) ? 2 : resScale;
       if (effSc !== activeEng0Scale) {
         activeEng0Scale = effSc;
         wasmInst.exports.psz_web_set_scale(activeEng0Scale);
@@ -3893,7 +3981,7 @@
           const res = updateFrontendUi(fe);
           wantFe = res.active;
           if (res.subMode) wantMode = res.subMode;
-          else if (!wantFe && gs !== 1 && gs !== 12 && gs !== 14 && swap) wantMode = "overlay";
+          else if (!wantFe && gs >= 0 && gs !== 1 && gs !== 8 && gs !== 12 && gs !== 14 && swap) wantMode = "overlay";
         }
         const inGameplayNow = !!(fe && fe.gs === 1 && fe.hud_id <= 0 && !singleSwapped);
         if (wantMode !== lastSubMode || wantFe !== frontendActive || inGameplayNow !== lastInGameplay) {
@@ -3903,7 +3991,7 @@
           syncStageClasses();
         }
         if (topCanvas.width !== w0 || topCanvas.height !== h0) { topCanvas.width = w0; topCanvas.height = h0; }
-        topCanvas.classList.toggle("pixelated", resScale === 1 || gs === 8);
+        topCanvas.classList.toggle("pixelated", resScale === 1 && !(gs === 8 && shSnapNow && shSnapNow.view_mode > 0));
         const gpuSlot = wasmInst.exports.psz_web_gpu_slot ? wasmInst.exports.psz_web_gpu_slot(isV0 ? 1 : 0) : -1;
         if (!(gpuSlot >= 0 && gpu3d.presentTo(topCtx, gpuSlot, w0, h0))) {
           topCtx.putImageData(isV0 ? eng0ImgV0 : eng0Img, 0, 0);

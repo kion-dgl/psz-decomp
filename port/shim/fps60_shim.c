@@ -22,10 +22,21 @@ extern int  FUN_0200d3f8(int);
 extern void FUN_02068450(void);
 extern void FUN_020343fc(void);
 extern void FUN_02034600(void *cam);
+extern void psz_inline_shop_render_3d(u8 *scene, int is_midpoint);
 
 extern int   D_02101dd4[];
 extern void *DAT_02108c74[];
 extern u8    DAT_020f8e08[]; /* ModelObject (FUN_02041d80 / FUN_02041f0c) vtable */
+
+static int g_fps60_in_midpoint = 0;
+
+/* Override 0x020343fc (single 3D render entry point for both 30Hz and 60Hz frames):
+ * routes through psz_inline_shop_render_3d() for seamless in-game 3D shop camera
+ * glide and player invisibility while keeping normal gameplay zero-overhead. */
+void FUN_020343fc(void) {
+    u8 *s = (u8 *)DAT_02108c74[4];
+    if (s) psz_inline_shop_render_3d(s, g_fps60_in_midpoint);
+}
 
 #define FPS60_MAX_OBJS     256
 #define FPS60_POS_CUT_FX   (8 * 4096)   /* > 8.0 world units = teleport/cut -> snap */
@@ -270,7 +281,9 @@ void FUN_0200d024(int a0) {
     capture_scene(&g_curr_snap);
     if (g_curr_snap.valid && g_prev_snap.valid && g_curr_snap.scene == g_prev_snap.scene) {
         apply_midpoint(&g_prev_snap, &g_curr_snap);
+        g_fps60_in_midpoint = 1;
         FUN_020343fc();
+        g_fps60_in_midpoint = 0;
         if (FUN_0200d3f8(FUN_0200d16c()) == 1) {
             *(volatile int *)0x04000540 = 1;
         } else {
