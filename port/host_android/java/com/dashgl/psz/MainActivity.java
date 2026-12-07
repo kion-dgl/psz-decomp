@@ -1098,11 +1098,11 @@ public class MainActivity extends Activity {
                 return false;
             }
             if (gs == 8 && topRect.width() > 0 && topRect.height() > 0) {
-                boolean isQc = (pg == 0);
-                float bx0 = topRect.width() * (isQc ? 0.475f : 0.312f);
-                float bx1 = topRect.width() * (isQc ? 0.985f : 0.796f);
-                float by0 = topRect.height() * (isQc ? 0.040f : 0.080f);
-                float by1 = topRect.height() * (isQc ? 0.910f : 0.860f);
+                // Matches psz_shop_menu_rect_in (Left Panel menu body: x=24..568 / 960, y=56..484 / 544)
+                float bx0 = topRect.width() * (24f / 960f);
+                float bx1 = topRect.width() * (568f / 960f);
+                float by0 = topRect.height() * (56f / 544f);
+                float by1 = topRect.height() * (484f / 544f);
                 float aw = bx1 - bx0, ah = aw * DS_H / DS_W;
                 if (ah > (by1 - by0)) { ah = by1 - by0; aw = ah * DS_W / DS_H; }
                 float ax0 = topRect.left + bx0 + ((bx1 - bx0) - aw) * 0.5f;
@@ -1740,8 +1740,45 @@ public class MainActivity extends Activity {
                 drawTxt(c, "IMPORT SAVE (.SAV)", 812f, 474f, 12f, Color.WHITE, Paint.Align.CENTER);
                 drawHintBar(c, "↑↓: SELECT   ·   ◀▶ / " + okLbl + ": TOGGLE   ·   " + backLbl + ": RETURN");
             } else if (gs == 8) {
-                // Unified Seamless Shop (already rendered in eng0Bmp!)
-                drawHintBar(c, okLbl + ": SELECT   ·   " + backLbl + ": BACK   ·   L / R: TABS   ·   TAP CENTER MENU TO SELECT");
+                // Adapted psz-godot ShopScreen Chrome (Title Ribbon + live Meseta/Bag pills + rounded white Hint Bar)
+                String[] facTitles = {
+                        "GUILD COUNTER", "STORAGE", "ITEM TRUNK", "WEAPON SHOP", "CUSTOM SHOP",
+                        "TITLE COLLECTOR", "PASSWORD MACHINE", "ARMOR SHOP", "ITEM SHOP", "PHOTON COLLECTOR"
+                };
+                String ftitle = (pg >= 0 && pg < facTitles.length) ? facTitles[pg] : "CITY FACILITY";
+                pFill.setColor(Color.rgb(42, 52, 72));
+                c.drawRect(16f, 14f, 576f, 50f, pFill);
+                pFill.setColor(Color.rgb(30, 40, 56));
+                c.drawRect(464f, 14f, 576f, 50f, pFill);
+                pFill.setColor(Color.argb(210, 94, 128, 166));
+                c.drawRect(16f, 14f, 576f, 16f, pFill);
+                pFill.setColor(Color.rgb(20, 28, 42));
+                c.drawRect(16f, 48f, 576f, 50f, pFill);
+                drawTxt(c, ftitle, 28f, 38f, 16.5f, Color.WHITE, Paint.Align.LEFT);
+
+                float prx = 568f;
+                if (feInts[38] >= 0) {
+                    String mStr = String.format(Locale.US, "%,d M", feInts[38]);
+                    pText.setTextSize(12.5f);
+                    float mw = pText.measureText(mStr) + 18f;
+                    prx -= mw;
+                    drawRoundBox(c, prx, 21f, mw, 22f, 10f, Color.argb(242, 240, 246, 252), Color.rgb(138, 168, 200), 1.2f);
+                    drawTxt(c, mStr, prx + mw * 0.5f, 36.5f, 12.5f, Color.rgb(26, 26, 42), Paint.Align.CENTER);
+                    prx -= 6f;
+                }
+                if (feInts[3] > 0) {
+                    String bStr = "BAG " + feInts[4] + "/" + feInts[3];
+                    pText.setTextSize(11.5f);
+                    float bw = pText.measureText(bStr) + 16f;
+                    prx -= bw;
+                    drawRoundBox(c, prx, 21f, bw, 22f, 10f, Color.argb(230, 26, 46, 74), Color.rgb(122, 160, 192), 1.2f);
+                    drawTxt(c, bStr, prx + bw * 0.5f, 36f, 11.5f, Color.rgb(214, 234, 252), Paint.Align.CENTER);
+                }
+
+                // Bottom frosted white rounded Hint Pill
+                drawRoundBox(c, 16f, 496f, 560f, 34f, 14f, Color.argb(218, 240, 247, 253), Color.rgb(138, 168, 200), 1.4f);
+                drawTxt(c, okLbl + ": SELECT   ·   " + backLbl + ": BACK   ·   L / R: TABS   ·   TAP MENU",
+                        296f, 518f, 12f, Color.rgb(26, 36, 56), Paint.Align.CENTER);
             } else if (gs == 12) {
                 // Story Visual Novel Cutscene: top-right SKIP / LOG touchable pills
                 drawRoundBox(c, vnSkipBtn.left, vnSkipBtn.top, vnSkipBtn.width(), vnSkipBtn.height(), 16f,

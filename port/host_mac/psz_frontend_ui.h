@@ -1140,6 +1140,83 @@ static void psz_draw_desktop_field_map(SDL_Renderer *ren, SDL_Rect area, const P
     }
 }
 
+/* psz-godot ShopScreen Chrome for Desktop (GS == 8: Shops, Storage, Guild Counter, Custom, Collectors)
+ * Draws the slanted #2a3448/#1e2838 Title Ribbon + live Meseta/Bag pills + rounded white Hint Bar */
+static void psz_draw_desktop_shop_chrome(SDL_Renderer *ren, SDL_Rect vp, SDL_Texture *prompts[4][8],
+                                         int plat, int confirm_south, const PszFrontendUiState *fe) {
+    if (!fe || vp.w <= 0 || vp.h <= 0) return;
+    SDL_SetRenderDrawBlendMode(ren, SDL_BLENDMODE_BLEND);
+
+    int lx = vp.x + (vp.w * 16) / 960;
+    int lw = (vp.w * 560) / 960;
+    int ty = vp.y + (vp.h * 14) / 544;
+    int th = (vp.h * 36) / 544;
+    if (th < 24) th = 24;
+
+    /* Exact psz-godot slanted navy title ribbon (#2a3448 + stepped #1e2838 right notch) */
+    fe_fill_rect(ren, lx, ty, lw, th, 42, 52, 72, 255);
+    int slant_x = lx + (lw * 80) / 100;
+    fe_fill_rect(ren, slant_x, ty, lw - (lw * 80) / 100, th, 30, 40, 56, 255);
+    fe_fill_rect(ren, lx, ty, lw, 2, 94, 128, 166, 200);
+    fe_fill_rect(ren, lx, ty + th - 2, lw, 2, 20, 28, 42, 255);
+
+    int tsc = (vp.h >= 620) ? 2 : 1;
+    const char *title = psz_facility_title(fe->page_id);
+    psz_ui_draw_text(ren, lx + 12, ty + (th - 7 * tsc) / 2, tsc, 255, 255, 255, 255, title);
+
+    /* Right-pinned Meseta & Bag pills inside title ribbon */
+    int rx = lx + lw - 8;
+    if (fe->play_meseta >= 0) {
+        char mbuf[32];
+        snprintf(mbuf, sizeof(mbuf), "%d M", fe->play_meseta);
+        int mw = psz_ui_text_width(mbuf, 1) + 14;
+        int mh = th - 10;
+        if (mh < 14) mh = 14;
+        rx -= mw;
+        fe_fill_rect(ren, rx, ty + (th - mh) / 2, mw, mh, 240, 246, 252, 238);
+        fe_draw_rect(ren, rx, ty + (th - mh) / 2, mw, mh, 138, 168, 200, 220);
+        psz_ui_draw_text(ren, rx + 7, ty + (th - 7) / 2, 1, 26, 26, 42, 255, mbuf);
+        rx -= 6;
+    }
+    if (fe->sub_cursor > 0) {
+        char bbuf[24];
+        snprintf(bbuf, sizeof(bbuf), "BAG %d/%d", fe->item_count, fe->sub_cursor);
+        int bw = psz_ui_text_width(bbuf, 1) + 12;
+        int mh = th - 10;
+        if (mh < 14) mh = 14;
+        rx -= bw;
+        fe_fill_rect(ren, rx, ty + (th - mh) / 2, bw, mh, 26, 46, 74, 225);
+        fe_draw_rect(ren, rx, ty + (th - mh) / 2, bw, mh, 122, 160, 192, 200);
+        psz_ui_draw_text(ren, rx + 6, ty + (th - 7) / 2, 1, 214, 234, 252, 250, bbuf);
+    }
+
+    /* Bottom frosted white rounded Hint Bar (x=16..576, y=496..530) */
+    int hy = vp.y + (vp.h * 496) / 544;
+    int hh = (vp.h * 34) / 544;
+    if (hh < 22) hh = 22;
+    fe_fill_rect(ren, lx, hy, lw, hh, 240, 247, 253, 218);
+    fe_draw_rect(ren, lx, hy, lw, hh, 138, 168, 200, 235);
+
+    int ok_ic   = confirm_south ? PSZ_PROMPT_SOUTH : PSZ_PROMPT_EAST;
+    int back_ic = confirm_south ? PSZ_PROMPT_EAST  : PSZ_PROMPT_SOUTH;
+    int ic_sz = (hh >= 30) ? 18 : 14;
+    int fx = lx + 14;
+    int iy = hy + (hh - ic_sz) / 2;
+    int ty_h = hy + (hh - 7) / 2;
+    struct { int ic; const char *lbl; } hints[4] = {
+        { ok_ic,        "SELECT" },
+        { back_ic,      "BACK" },
+        { PSZ_PROMPT_L, "PREV TAB" },
+        { PSZ_PROMPT_R, "NEXT TAB" }
+    };
+    for (int i = 0; i < 4; i++) {
+        psz_draw_prompt_icon(ren, prompts, plat, hints[i].ic, fx, iy, ic_sz);
+        fx += ic_sz + 5;
+        psz_ui_draw_text(ren, fx, ty_h, 1, 26, 36, 56, 255, hints[i].lbl);
+        fx += psz_ui_text_width(hints[i].lbl, 1) + 18;
+    }
+}
+
 /* Custom Desktop Single-Screen Options Menu (GS 10 / Title -> Select File -> Options) */
 static void psz_draw_desktop_options(SDL_Renderer *ren, SDL_Rect vp, SDL_Texture *prompts[4][8],
                                      int plat, int confirm_south, int cursor,

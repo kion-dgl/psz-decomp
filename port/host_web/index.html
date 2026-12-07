@@ -1235,9 +1235,9 @@
   function updateFacilityTouchFromTop(e) {
     const rect = topCanvas.getBoundingClientRect();
     if (rect.width <= 0 || rect.height <= 0) return false;
-    const isQc = !!(lastFeSnap && lastFeSnap.gs === 8 && lastFeSnap.page_id === 0);
-    const bx0 = rect.width * (isQc ? 0.475 : 0.312), bx1 = rect.width * (isQc ? 0.985 : 0.796);
-    const by0 = rect.height * (isQc ? 0.04 : 0.08), by1 = rect.height * (isQc ? 0.91 : 0.86);
+    // Matches psz_shop_menu_rect_in (Left Panel menu body: x=24..568 / 960, y=56..484 / 544)
+    const bx0 = rect.width * (24 / 960), bx1 = rect.width * (568 / 960);
+    const by0 = rect.height * (56 / 544), by1 = rect.height * (484 / 544);
     let aw = bx1 - bx0, ah = aw * 192 / 256;
     if (ah > (by1 - by0)) { ah = by1 - by0; aw = ah * 256 / 192; }
     const ax0 = rect.left + bx0 + ((bx1 - bx0) - aw) * 0.5;
@@ -2727,15 +2727,36 @@
         return { active: true, subMode: "lobby" };
       }
 
-      // City Shops & Facilities (GS 8): Full-bleed unified single-screen Shop (NO Picture-in-Picture!)
-      // Shopkeeper + stall fill topCanvas edge-to-edge while Shop Menu floats cleanly on the right!
+      // City Shops & Facilities (GS 8): Adapted psz-godot ShopScreen chrome!
+      // Slanted #2a3448/#1e2838 Title Ribbon + live Meseta/Bag pills + rounded white Hint Bar.
       if (fe.gs === 8) {
         const okIc = confirmSouth ? "south" : "east";
         const backIc = confirmSouth ? "east" : "south";
-        const sig = `8:${promptStyle}:${confirmSouth}`;
+        const FAC_TITLES = [
+          "GUILD COUNTER", "STORAGE", "ITEM TRUNK", "WEAPON SHOP", "CUSTOM SHOP",
+          "TITLE COLLECTOR", "PASSWORD MACHINE", "ARMOR SHOP", "ITEM SHOP", "PHOTON COLLECTOR"
+        ];
+        const title = FAC_TITLES[fe.page_id] || "CITY FACILITY";
+        const mesetaStr = `${Math.max(0, fe.play_meseta || 0).toLocaleString()} M`;
+        const bagStr = fe.sub_cursor > 0 ? `BAG ${fe.item_count}/${fe.sub_cursor}` : "";
+        const sig = `8:${fe.page_id}:${fe.play_meseta}:${fe.item_count}:${fe.sub_cursor}:${promptStyle}:${confirmSouth}`;
         if (sig !== lastFeSig) {
           lastFeSig = sig;
-          frontendUi.innerHTML = hintBarHtml([[okIc, "SELECT"], [backIc, "BACK"], ["l", "PREV TAB"], ["r", "NEXT TAB"]]);
+          frontendUi.innerHTML = `
+            <div style="position:absolute;left:1.67%;top:2.57%;width:58.33%;height:6.62%;pointer-events:none;display:flex;align-items:center;padding:0 1.2%;box-sizing:border-box;background:#2a3448;border-top:2px solid rgba(120,160,200,0.6);border-bottom:2px solid #141c2a;overflow:hidden;box-shadow:0 2px 6px rgba(0,0,0,0.22)">
+              <div style="position:absolute;top:0;right:0;bottom:0;width:24%;background:linear-gradient(135deg,transparent 24%,#1e2838 24%,#1e2838 30%,#243044 30%);pointer-events:none"></div>
+              <span style="position:relative;z-index:1;color:#fff;font-weight:800;font-style:italic;letter-spacing:0.06em;font-size:clamp(11px,1.7vw,17px);text-shadow:1px 1px 0 rgba(0,0,0,0.5)">${title}</span>
+              <span style="position:relative;z-index:1;margin-left:auto;display:flex;align-items:center;gap:6px">
+                ${bagStr ? `<span style="font-size:clamp(9px,1.1vw,12px);font-weight:700;color:#d6eafc;background:rgba(26,46,74,0.88);border:1px solid #7aa0c0;border-radius:10px;padding:2px 9px">${bagStr}</span>` : ""}
+                <span style="font-size:clamp(10px,1.2vw,13px);font-weight:800;color:#1a1a2a;background:rgba(244,249,254,0.92);border:1px solid #8aa8c8;border-radius:10px;padding:2px 10px">${mesetaStr}</span>
+              </span>
+            </div>
+            <div style="position:absolute;left:1.67%;top:91.18%;width:58.33%;height:6.25%;pointer-events:none;display:flex;align-items:center;justify-content:center;gap:14px;background:rgba(242,248,254,0.82);border:1px solid #8aa8c8;border-radius:0 0 18px 18px;box-sizing:border-box;color:#1a2438;font-size:clamp(9px,1.15vw,13px);font-weight:700">
+              <span style="display:inline-flex;align-items:center;gap:4px">${promptIconHtml(okIc, "select")}SELECT</span>
+              <span style="display:inline-flex;align-items:center;gap:4px">${promptIconHtml(backIc, "back")}BACK</span>
+              <span style="display:inline-flex;align-items:center;gap:4px">${promptIconHtml("l", "prev")}PREV TAB</span>
+              <span style="display:inline-flex;align-items:center;gap:4px">${promptIconHtml("r", "next")}NEXT TAB</span>
+            </div>`;
         }
         return { active: true, subMode: "" };
       }

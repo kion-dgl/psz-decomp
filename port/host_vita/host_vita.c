@@ -929,11 +929,12 @@ static void render_vita_scene_gxm(const uint8_t *mem, int scene_mode, uint32_t s
                 if (fp && psz_is_ds_magenta_key(argb_to_rgba(fp))) shop_f[i] = 0u;
             }
         }
-        /* Copy Shopkeeper BG into e0_beh_px (256x192) and let GPU scale & scrim full-bleed! */
+        /* Copy Shopkeeper Portrait into e0_beh_px (256x192) and draw icy-blue scanline studio backdrop! */
         memcpy(g_gxm.e0_beh_px[slot], g_tmp_front, DS_W * DS_H * sizeof(uint32_t));
-        gxm_begin_frame(0.05f, 0.09f, 0.16f, 1.0f);
-        gxm_blit_256(&g_gxm.e0_beh_tex[slot], 0, 34, 0, DS_W - 34, 168, 0, 0, VITA_W, VITA_H);
-        fb_fill_rect(NULL, (VITA_W * 30) / 100, 0, VITA_W - (VITA_W * 30) / 100, VITA_H, 12, 22, 42, 48);
+        ensure_studio_bg_tex(slot, 0);
+        gxm_begin_frame(0.66f, 0.80f, 0.91f, 1.0f);
+        gxm_push_2d_quad(&g_gxm.bg_tex[slot], 0, 0, 0, (float)VITA_W, (float)VITA_H,
+                         0.0f, 0.0f, 340.0f / 344.0f, 1.0f, 0xffffffffu);
         return;
     }
 
@@ -1506,19 +1507,67 @@ static void render_vita_overlays(uint32_t *fb, const PszFrontendUiState *fe, uin
     }
 
     if (fe->gs == 8) {
-        if (fe->page_id == 0) {
-            /* Guild Quest Counter (GS 8 Mode 0): Clean 2-column layout (Card left, Menu right) */
-            {
-                int bx0 = (VITA_W * 475) / 1000, bx1 = (VITA_W * 985) / 1000;
-                int by0 = (VITA_H * 40)  / 1000, by1 = (VITA_H * 910) / 1000;
-                int bw = bx1 - bx0, bh = by1 - by0;
-                int aw = bw, ah = (aw * DS_H) / DS_W;
-                if (ah > bh) { ah = bh; aw = (ah * DS_W) / DS_H; }
-                int ax0 = bx0 + (bw - aw) / 2, ay0 = by0 + (bh - ah) / 2;
-                gxm_blit_256(&g_gxm.shop_m_tex[slot], 1, 0, 0, DS_W, DS_H, ax0, ay0, aw, ah);
-            }
-            {
-                const uint32_t *sf = g_gxm.shop_f_px[slot];
+        /* Adapted psz-godot ShopScreen at native 960x544:
+         *   Left Panel (x=16..576): Slanted #2a3448 Title Ribbon + Meseta/Bag pills + Interactive eng0 Menu + White Hint Bar
+         *   Right Column (x=586..944): Top white DetailPanel (y=14..260) + Bottom 4:3 animated Shopkeeper Portrait (y=268..530) */
+        const char *ftitle = psz_facility_title(fe->page_id);
+        /* Left Panel Title Ribbon (x=16..576, y=14..50) */
+        fb_fill_rect(fb, 16, 14, 560, 36, 42, 52, 72, 255);
+        fb_fill_rect(fb, 464, 14, 112, 36, 30, 40, 56, 255);
+        fb_fill_rect(fb, 16, 14, 560, 2, 94, 128, 166, 210);
+        fb_fill_rect(fb, 16, 48, 560, 2, 20, 28, 42, 255);
+        fb_draw_text(fb, 28, 25, 2, 255, 255, 255, 255, ftitle);
+
+        /* Right-pinned Meseta & Bag pills inside Title Ribbon */
+        int prx = 568;
+        if (fe->play_meseta >= 0) {
+            char mbuf[32];
+            snprintf(mbuf, sizeof(mbuf), "%d M", fe->play_meseta);
+            int mw = fb_text_width(mbuf, 1) + 14;
+            prx -= mw;
+            fb_fill_rect(fb, prx, 21, mw, 22, 240, 246, 252, 242);
+            fb_draw_rect(fb, prx, 21, mw, 22, 138, 168, 200, 225);
+            fb_draw_text(fb, prx + 7, 29, 1, 26, 26, 42, 255, mbuf);
+            prx -= 6;
+        }
+        if (fe->sub_cursor > 0) {
+            char bbuf[24];
+            snprintf(bbuf, sizeof(bbuf), "BAG %d/%d", fe->item_count, fe->sub_cursor);
+            int bw = fb_text_width(bbuf, 1) + 12;
+            prx -= bw;
+            fb_fill_rect(fb, prx, 21, bw, 22, 26, 46, 74, 230);
+            fb_draw_rect(fb, prx, 21, bw, 22, 122, 160, 192, 210);
+            fb_draw_text(fb, prx + 6, 29, 1, 214, 234, 252, 250, bbuf);
+        }
+
+        /* Left Panel Body (x=16..576, y=50..490) + crisp interactive eng0 menu */
+        fb_fill_rect(fb, 16, 50, 560, 440, 184, 214, 238, 235);
+        fb_fill_rect(fb, 16, 50, 560, 2, 42, 52, 72, 255);
+        fb_fill_rect(fb, 16, 488, 560, 2, 122, 160, 192, 255);
+        fb_draw_rect(fb, 16, 50, 560, 440, 138, 168, 200, 220);
+        {
+            int mx, my, mw, mh;
+            psz_shop_menu_rect_in(0, 0, VITA_W, VITA_H, &mx, &my, &mw, &mh);
+            gxm_blit_256(&g_gxm.shop_m_tex[slot], 1, 0, 0, DS_W, DS_H, mx, my, mw, mh);
+        }
+
+        /* Left Panel Rounded Hint Pill (x=16..576, y=496..530) */
+        fb_fill_rect(fb, 16, 496, 560, 34, 240, 247, 253, 224);
+        fb_draw_rect(fb, 16, 496, 560, 34, 138, 168, 200, 235);
+        const char *vhint = g_swap_xo
+            ? "O: SELECT   X: BACK   L/R: TABS   TOUCH MENU"
+            : "X: SELECT   O: BACK   L/R: TABS   TOUCH MENU";
+        int htw = fb_text_width(vhint, 1);
+        fb_draw_text(fb, 16 + (560 - htw) / 2, 510, 1, 26, 36, 56, 255, vhint);
+
+        /* Right-Top white DetailPanel (x=586..944, y=14..260) */
+        fb_fill_rect(fb, 586, 14, 358, 246, 242, 247, 252, 238);
+        fb_draw_rect(fb, 586, 14, 358, 246, 138, 168, 200, 225);
+        fb_fill_rect(fb, 586, 14, 358, 3, 42, 52, 72, 255);
+        {
+            const uint32_t *sf = g_gxm.shop_f_px[slot];
+            int ix0 = 594, iy0 = 24, iw = 342, ih = 228;
+            if (fe->page_id == 0) {
                 int minx = DS_W, maxx = -1, miny = 167, maxy = -1, cnt = 0;
                 for (int y = 4; y <= 166; y++) {
                     const uint32_t *srow = sf + y * DS_W;
@@ -1531,55 +1580,52 @@ static void render_vita_overlays(uint32_t *fb, const PszFrontendUiState *fe, uin
                         cnt++;
                     }
                 }
-                if (cnt >= 150 && (maxx - minx) >= 32 && (maxy - miny) >= 24) {
+                if (cnt >= 120 && (maxx - minx) >= 24 && (maxy - miny) >= 20) {
                     int sx0 = (minx > 2) ? (minx - 2) : 0;
                     int sy0 = (miny > 2) ? (miny - 2) : 0;
                     int sx1 = (maxx + 2 < DS_W) ? (maxx + 2) : (DS_W - 1);
                     int sy1 = (maxy + 2 <= 166) ? (maxy + 2) : 166;
                     int sw = sx1 - sx0 + 1, sh = sy1 - sy0 + 1;
-                    int bx0 = (VITA_W * 15)  / 1000, bx1 = (VITA_W * 460) / 1000;
-                    int by0 = (VITA_H * 450) / 1000, by1 = (VITA_H * 945) / 1000;
-                    int bw = bx1 - bx0, bh = by1 - by0;
-                    int aw = bw, ah = (aw * sh) / sw;
-                    if (ah > bh) { ah = bh; aw = (ah * sw) / sh; }
-                    int ax0 = bx0 + (bw - aw) / 2, ay0 = by1 - ah;
-                    gxm_blit_256(&g_gxm.shop_f_tex[slot], 1, sx0, sy0, sw, sh, ax0, ay0, aw, ah);
+                    int aw = iw, ah = (aw * sh) / sw;
+                    if (ah > ih) { ah = ih; aw = (ah * sw) / sh; }
+                    gxm_blit_256(&g_gxm.shop_f_tex[slot], 1, sx0, sy0, sw, sh,
+                                 ix0 + (iw - aw) / 2, iy0 + (ih - ah) / 2, aw, ah);
+                }
+            } else {
+                int stats_px = 0, desc_px = 0;
+                for (int y = 24; y < 190; y += 2) {
+                    const uint32_t *srow = sf + y * DS_W;
+                    for (int x = 164; x < 255; x += 2) if ((srow[x] >> 24) != 0u) stats_px++;
+                }
+                for (int y = 104; y < 171; y += 2) {
+                    const uint32_t *srow = sf + y * DS_W;
+                    for (int x = 4; x < 162; x += 2) if ((srow[x] >> 24) != 0u) desc_px++;
+                }
+                if (stats_px >= 40) {
+                    int split_w = (iw * 61) / 100;
+                    int right_w = iw - split_w - 4;
+                    if (desc_px >= 20) {
+                        int aw = split_w, ah = (aw * 67) / 158;
+                        if (ah > ih) { ah = ih; aw = (ah * 158) / 67; }
+                        gxm_blit_256(&g_gxm.shop_f_tex[slot], 1, 4, 104, 158, 67,
+                                     ix0 + (split_w - aw) / 2, iy0 + (ih - ah) / 2, aw, ah);
+                    }
+                    int aw = right_w, ah = (aw * 167) / 92;
+                    if (ah > ih) { ah = ih; aw = (ah * 92) / 167; }
+                    gxm_blit_256(&g_gxm.shop_f_tex[slot], 1, 164, 24, 92, 167,
+                                 ix0 + split_w + 4 + (right_w - aw) / 2, iy0 + (ih - ah) / 2, aw, ah);
+                } else if (desc_px >= 20) {
+                    int aw = iw, ah = (aw * 67) / 158;
+                    if (ah > ih) { ah = ih; aw = (ah * 158) / 67; }
+                    gxm_blit_256(&g_gxm.shop_f_tex[slot], 1, 4, 104, 158, 67,
+                                 ix0 + (iw - aw) / 2, iy0 + (ih - ah) / 2, aw, ah);
                 }
             }
-            draw_hint_bar(fb, "X: SELECT   O: BACK   TOUCH RIGHT MENU");
-            return;
         }
-        /* Composite crisp full-res Shop cards directly via SceGxm at native 960x544 */
-        {
-            int bx0 = (VITA_W * 312) / 1000, bx1 = (VITA_W * 796) / 1000;
-            int by0 = (VITA_H * 80)  / 1000, by1 = (VITA_H * 860) / 1000;
-            int bw = bx1 - bx0, bh = by1 - by0;
-            int aw = bw, ah = (aw * DS_H) / DS_W;
-            if (ah > bh) { ah = bh; aw = (ah * DS_W) / DS_H; }
-            int ax0 = bx0 + (bw - aw) / 2, ay0 = by0 + (bh - ah) / 2;
-            gxm_blit_256(&g_gxm.shop_m_tex[slot], 1, 0, 0, DS_W, DS_H, ax0, ay0, aw, ah);
-        }
-        {
-            const int sx0 = 4, sy0 = 104, sw = 158, sh = 67;
-            int bx0 = (VITA_W * 10) / 1000, bx1 = (VITA_W * 292) / 1000;
-            int by0 = (VITA_H * 700) / 1000, by1 = (VITA_H * 945) / 1000;
-            int bw = bx1 - bx0, bh = by1 - by0;
-            int aw = bw, ah = (aw * sh) / sw;
-            if (ah > bh) { ah = bh; aw = (ah * sw) / sh; }
-            int ax0 = bx0 + (bw - aw) / 2, ay0 = by1 - ah;
-            gxm_blit_256(&g_gxm.shop_f_tex[slot], 1, sx0, sy0, sw, sh, ax0, ay0, aw, ah);
-        }
-        {
-            const int sx0 = 164, sy0 = 24, sw = 92, sh = 167;
-            int bx0 = (VITA_W * 805) / 1000, bx1 = (VITA_W * 990) / 1000;
-            int by0 = (VITA_H * 110) / 1000, by1 = (VITA_H * 810) / 1000;
-            int bw = bx1 - bx0, bh = by1 - by0;
-            int aw = bw, ah = (aw * sh) / sw;
-            if (ah > bh) { ah = bh; aw = (ah * sw) / sh; }
-            int ax0 = bx0 + (bw - aw) / 2, ay0 = by0 + (bh - ah) / 2;
-            gxm_blit_256(&g_gxm.shop_f_tex[slot], 1, sx0, sy0, sw, sh, ax0, ay0, aw, ah);
-        }
-        draw_hint_bar(fb, "X: SELECT   O: BACK   L/R: TAB   TOUCH CENTER MENU");
+
+        /* Right-Bottom 4:3 animated Shopkeeper Portrait (x=586..944, y=268..530) */
+        fb_fill_rect(fb, 586, 268, 358, 262, 42, 52, 72, 255);
+        gxm_blit_256(&g_gxm.e0_beh_tex[slot], 0, 0, 0, 256, 176, 588, 270, 354, 258);
         return;
     }
 
@@ -2362,13 +2408,8 @@ static void poll_vita_input(struct w2c_env *env) {
                 env->touch_down = 1;
             }
         } else if (g_fe.gs == 8) {
-            int is_qc = (g_fe.page_id == 0);
-            int bx0 = (VITA_W * (is_qc ? 475 : 312)) / 1000, bx1 = (VITA_W * (is_qc ? 985 : 796)) / 1000;
-            int by0 = (VITA_H * (is_qc ? 40  : 80))  / 1000, by1 = (VITA_H * (is_qc ? 910 : 860)) / 1000;
-            int bw = bx1 - bx0, bh = by1 - by0;
-            int aw = bw, ah = (aw * DS_H) / DS_W;
-            if (ah > bh) { ah = bh; aw = (ah * DS_W) / DS_H; }
-            int ax0 = bx0 + (bw - aw) / 2, ay0 = by0 + (bh - ah) / 2;
+            int ax0, ay0, aw, ah;
+            psz_shop_menu_rect_in(0, 0, VITA_W, VITA_H, &ax0, &ay0, &aw, &ah);
             if (vx >= ax0 && vx < ax0 + aw && vy >= ay0 && vy < ay0 + ah) {
                 env->touch_x = (uint16_t)(((vx - ax0) * DS_W) / aw);
                 env->touch_y = (uint16_t)(((vy - ay0) * DS_H) / ah);

@@ -1576,6 +1576,7 @@ extern void psz_ov4_query_target_info(s32 *out_mode, s32 *out_attr, s32 *out_ext
                                       char *out_desc, int desc_cap);
 extern void *FUN_02077794(void *);
 extern void  FUN_02077b40(void *, void *);
+extern int   FUN_020b0494(void *);
 
 __attribute__((export_name("psz_port_query_frontend_ui")))
 u32 psz_port_query_frontend_ui(void) {
@@ -1755,6 +1756,24 @@ u32 psz_port_query_frontend_ui(void) {
         }
     } else if (gs == 8) {
         st->page_id = (s32)DAT_0211a3c0; /* 0 = Guild Quest Counter, 1..9 = Trunk/Shops/Collectors */
+        if (sm && FUN_02087138(sm) != 0) {
+            st->item_count = (s32)FUN_020b0494((u8 *)sm + 0x10); /* live bag items used */
+            st->sub_cursor = (s32)*(s16 *)((u8 *)sm + 0x18);     /* live bag capacity (40) */
+            if (st->active_slot >= 0 && st->active_slot < 3) {
+                const u8 *src = (const u8 *)FUN_020870c4(sm);
+                if (src) {
+                    PszFrontendSlot *sl = &st->slots[st->active_slot];
+                    sl->occupied = (src[100] != 0) ? 1 : 0;
+                    sl->level = (s32)src[86];
+                    sl->class_id = (s32)src[36];
+                    sl->meseta = *(const s32 *)(src + 52);
+                    sl->playtime_sec = *(const s32 *)(src + 104);
+                    st->play_lv = sl->level;
+                    st->play_meseta = sl->meseta;
+                    fe_decode_psz_name(sl->name, (int)sizeof(sl->name), src);
+                }
+            }
+        }
     } else if (gs == 10) {
         st->page_id = 0;
         st->cursor = g_ov10_opt_cursor;
