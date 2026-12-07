@@ -1027,7 +1027,7 @@ static void render_vita_scene_gxm(const uint8_t *mem, int scene_mode, uint32_t s
     /* NORMAL / VN / SPLASH */
     uint32_t bd_argb = rgb555_to_argb8888(rd16(mem, DS_PAL_BASE));
     if (scene_mode == PSZ_SCENE_SPLASH && (psz_is_ds_magenta_key(bd_argb) || disp_mode == 0)) bd_argb = 0xffffffffu;
-    else if (psz_is_ds_magenta_key(bd_argb)) bd_argb = 0xff0a1020u;
+    else if (psz_is_ds_magenta_key(bd_argb)) bd_argb = 0xff141c2au;
     float cr = (float)((bd_argb >> 16) & 0xffu) * (1.0f / 255.0f);
     float cg = (float)((bd_argb >> 8)  & 0xffu) * (1.0f / 255.0f);
     float cb = (float)(bd_argb & 0xffu)         * (1.0f / 255.0f);

@@ -1166,8 +1166,10 @@ static void render_ds_eng0_hd(const uint8_t *mem, uint32_t *out_hd,
         return;
     }
 
-    uint32_t backdrop = rgb555_to_argb8888(rd16(mem, pal));
-    if (scene_mode == PSZ_SCENE_SPLASH && psz_is_ds_magenta_key(backdrop)) backdrop = 0xffffffffu;
+    uint32_t raw_backdrop = rgb555_to_argb8888(rd16(mem, pal));
+    int bad_bg = psz_is_ds_magenta_key(raw_backdrop);
+    uint32_t backdrop = (scene_mode == PSZ_SCENE_SPLASH && bad_bg) ? 0xffffffffu
+                      : (bad_bg ? 0xff141c2au : raw_backdrop);
     for (int i = 0; i < DS_W * DS_H; i++) {
         tmp_behind[i] = backdrop;
         tmp_front[i] = 0u;
@@ -1240,7 +1242,6 @@ static void render_ds_eng0_hd(const uint8_t *mem, uint32_t *out_hd,
     /* Left & right widescreen 3D wings (when x_off > 0): composite 3D over clean non-magenta wing backdrop */
     int premul = g_gx.fb_premul;
     if (x_off > 0) {
-        int bad_bg = psz_is_ds_magenta_key(backdrop);
         for (int hy = 0; hy < hd_h; hy++) {
             int sy = hy / scale;
             uint32_t *dst = out_hd + hy * hd_w;
@@ -1253,7 +1254,7 @@ static void render_ds_eng0_hd(const uint8_t *mem, uint32_t *out_hd,
                     wbg = 0xffffffffu;
                 } else if (bad_bg) {
                     uint32_t edge = tmp_behind[sy * DS_W + (side == 0 ? 0 : (DS_W - 1))];
-                    wbg = psz_is_ds_magenta_key(edge) ? 0xff0a1020u : edge;
+                    wbg = psz_is_ds_magenta_key(edge) ? 0xff141c2au : edge;
                 }
                 for (int hx = x0; hx < x1; hx++) {
                     dst[hx] = composite_3d_over_bg(gxr[hx], wbg, premul);

@@ -1979,7 +1979,7 @@
             "uniform vec4 u_params;\n" + // x=w, y=h, z=x_off, w=scale
             "uniform vec4 u_opts;\n" +   // x=mode, y=mbMode, z=evy/16, w=flags
             "varying vec2 v_uv;\n" +
-            "bool isMag(vec3 c) { return c.r > 0.92 && c.g < 0.08 && c.b > 0.92; }\n" +
+            "bool isMag(vec3 c) { return c.r > 0.78 && c.g < 0.18 && c.b > 0.68; }\n" +
             "void main() {\n" +
             "  float mode = u_opts.x;\n" +
             "  float flags = u_opts.w;\n" +
@@ -2009,7 +2009,7 @@
             "        wbg = vec3(1.0);\n" +
             "      } else if (mod(floor(flags * 0.5), 2.0) >= 0.5) {\n" +
             "        vec3 edge = texture2D(u_behind, vec2(hx < x0 ? 0.002 : 0.998, dsy)).bgra.rgb;\n" +
-            "        wbg = isMag(edge) ? vec3(0.0392, 0.0627, 0.1255) : edge;\n" +
+            "        wbg = isMag(edge) ? vec3(0.0784, 0.1098, 0.1647) : edge;\n" +
             "      }\n" +
             "      vec4 c3 = texture2D(u_3d, v_uv);\n" +
             "      col = c3.rgb + wbg * (1.0 - c3.a);\n" +
@@ -2041,7 +2041,7 @@
             "      col = u_backdrop.rgb;\n" +
             "    } else {\n" +
             "      vec3 edge = texture2D(u_behind, vec2(hx < x0 ? 0.002 : 0.998, v_uv.y)).rgb;\n" +
-            "      col = isMag(edge) ? vec3(0.0392, 0.0627, 0.1255) : edge;\n" +
+            "      col = isMag(edge) ? vec3(0.0784, 0.1098, 0.1647) : edge;\n" +
             "    }\n" +
             "  } else {\n" +
             "    vec2 suv = vec2(v_uv.x * 0.90 + 0.01, v_uv.y * 0.90 + 0.05);\n" +
@@ -2639,9 +2639,21 @@
 
     function renderShopColumnsHtml(sh, okIc, backIc) {
       const isPd = (sh.currency_type === 1);
+      const hasWallet = (sh.currency_type !== 2);
       const curLabel = isPd ? "Photon Drops:" : "Your Meseta:";
       const curVal = isPd ? `${sh.photon_drops.toLocaleString()} PD` : `${Math.max(0, sh.meseta).toLocaleString()} M`;
       const bagBadge = sh.bag_cap > 0 ? `<span class="gshop-hdr-badge">BAG ${sh.bag_used}/${sh.bag_cap}</span>` : "";
+      const walletHtml = hasWallet ? `
+                <div class="gshop-div"></div>
+                <div class="gshop-wallet">
+                  <span class="gshop-wallet-lbl">${curLabel}</span>
+                  <span class="gshop-wallet-val${isPd ? " pd" : ""}">${curVal}</span>
+                </div>` : "";
+      const bubbleHtml = (!sh.dialog_active && sh.dialog_text) ? `
+          <div class="gshop-bubble">
+            <div class="gshop-bubble-spk">${escHtml(sh.title)}</div>
+            <div>${escHtml(sh.dialog_text)}</div>
+          </div>` : "";
 
       let modalHtml = "";
       if (sh.dialog_active > 0) {
@@ -2665,11 +2677,6 @@
             <span class="gshop-pill-name">${escHtml(lbl)}</span>
             ${i === sh.root_cursor ? `<span class="gshop-pill-right">▸</span>` : ""}
           </div>`).join("");
-        const bubble = (!sh.dialog_active && sh.dialog_text) ? `
-          <div class="gshop-bubble">
-            <div class="gshop-bubble-spk">${escHtml(sh.title)}</div>
-            <div>${escHtml(sh.dialog_text)}</div>
-          </div>` : "";
         return `
           <div class="gshop-wrap">
             <div class="gshop-panel root-col">
@@ -2679,28 +2686,25 @@
               </div>
               <div class="gshop-body">
                 <div class="gshop-list">${rows}</div>
-                <div class="gshop-div"></div>
-                <div class="gshop-wallet">
-                  <span class="gshop-wallet-lbl">${curLabel}</span>
-                  <span class="gshop-wallet-val${isPd ? " pd" : ""}">${curVal}</span>
-                </div>
+                ${walletHtml}
               </div>
               <div class="gshop-hint">
                 <span>${promptIconHtml(okIc, "ok")}Select</span>
                 <span>${promptIconHtml(backIc, "back")}Leave</span>
               </div>
             </div>
-            ${bubble}
+            ${bubbleHtml}
             ${modalHtml}
           </div>`;
       }
 
-      // view_mode === 2: Authentic psz-godot ShopColumns (LIST far-left + DETAIL middle + unobstructed Shopkeeper right!)
+      // view_mode === 2: Authentic psz-godot ShopColumns (LIST far-left + DETAIL middle + unobstructed NPC right!)
       const tabsHtml = (sh.tab_count > 1)
         ? `<div class="gshop-tabs">${sh.tab_labels.map((t, i) =>
             `<div class="gshop-tab${i === sh.active_tab ? " active" : ""}" data-shop-tab="${i}">${escHtml(t)}</div>`
           ).join("")}</div>`
         : "";
+      const badgeTxt = (sh.fac_mode === 0) ? "★" : "E";
       const listHtml = sh.items.length > 0
         ? sh.items.map((it, idx) => {
             const absIdx = sh.row_base + idx;
@@ -2711,7 +2715,7 @@
             return `
               <div class="gshop-pill${isSel ? " sel" : ""}${it.affordable ? "" : " dim"}" data-shop-item="${absIdx}">
                 <span class="gshop-pill-name">
-                  ${it.equipped ? `<span class="gshop-eq">E</span>` : ""}
+                  ${it.equipped ? `<span class="gshop-eq">${badgeTxt}</span>` : ""}
                   <span class="${it.rarity >= 4 && !isSel ? "gshop-rare" : ""}">${escHtml(it.name)}</span>
                 </span>
                 ${rightTxt ? `<span class="gshop-pill-right${isPd ? " pd" : ""}">${escHtml(rightTxt)}</span>` : ""}
@@ -2728,7 +2732,7 @@
           return `<div class="gshop-srow"><span class="gshop-sk">${escHtml(st.label)}</span><span class="gshop-sv${cls}">${escHtml(st.value)}</span></div>`;
         }).join("");
         const actLabel = sh.action_label || "Select";
-        const btnTxt = (sh.sel_price > 0 && (actLabel === "Buy" || actLabel === "Exchange"))
+        const btnTxt = (sh.sel_price > 0 && hasWallet && actLabel !== "Sell" && actLabel !== "Select")
           ? `${actLabel} — ${sh.sel_price.toLocaleString()}${isPd ? " PD" : " M"}`
           : actLabel;
         detailHtml = `
@@ -2761,11 +2765,7 @@
             <div class="gshop-body">
               ${tabsHtml}
               <div class="gshop-list">${listHtml}</div>
-              <div class="gshop-div"></div>
-              <div class="gshop-wallet">
-                <span class="gshop-wallet-lbl">${curLabel}</span>
-                <span class="gshop-wallet-val${isPd ? " pd" : ""}">${curVal}</span>
-              </div>
+              ${walletHtml}
             </div>
             <div class="gshop-hint">
               <span>${promptIconHtml(okIc, "ok")}${escHtml(sh.action_label || "Select")}</span>
@@ -2774,6 +2774,7 @@
             </div>
           </div>
           ${detailHtml}
+          ${bubbleHtml}
           ${modalHtml}
         </div>`;
     }

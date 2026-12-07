@@ -1915,23 +1915,34 @@ void psz_ov12_query_shop_ui(PszShopUiState *out) {
 }
 
 /* ============================================================================
- * Seamless Live-3D In-Game Shop Engine (GS == 1 / Dairon City)
+ * Seamless Live-3D In-Game City Facility Engine (GS == 1 / Dairon City)
  *
- * When the player walks up to the Weapon Shop (3), Armor Shop (7), Item Shop (8),
- * or Photon Collector (9) in Dairon City and presses A, instead of leaving the
- * 3D world into GS == 8, we stay 100% live inside Dairon City:
- *   - Smoothly glide the live 3D camera to a fixed portrait angle facing the NPC
- *     (framed on the right ~40% so translucent ShopColumns glass panels sit cleanly
- *     on the left ~60% over the live animated 3D city + shopkeeper)
- *   - Hide the player + Mag ModelObjects while zoomed in front of the NPC
- *   - Load the exact retail shop catalog (.bin) via FUN_overlay_12__02134784()
- *   - Execute authentic retail Buy / Sell / Photon Drop Exchange transactions
- *   - Smoothly glide the camera back behind the player and restore visibility on exit
+ * When the player walks up to ANY interactive city counter in Dairon City and
+ * presses A, instead of cutting out of the 3D world into GS == 8, we stay 100%
+ * live inside the 3D world:
+ *   - mode 0: Guild Quest Counter (Accept Quest / Free Field / Cancel Quest)
+ *   - mode 1: Item Storage (Personal Trunk + Joint Trunk Deposit / Withdraw)
+ *   - mode 2: Weapon & Armor Shop (3-tab Weapons/Armor/Units + 4-tab Sell)
+ *   - mode 3: Item Shop (shop4.narc + 4-tab Sell)
+ *   - mode 4: Custom Shop (Element Boost + Fortify Weapon)
+ *   - mode 5: Photon Collector in Sewer (shop5.narc, Photon Drops currency)
+ *   - mode 6: Enemy Collector in Sewer (17 Enemy Parts -> rare Enemy Weapons)
+ *   - mode 7: Rare Weapon Shop (shop6.narc + 4-tab Sell)
+ *   - mode 8: Rare Armor Shop (shop7.narc + 4-tab Sell)
+ *   - mode 9: Title Collector / Records (glides camera first, then GS == 8)
+ *
+ * Camera smoothly glides to a fixed front-of-NPC portrait angle, player + Mag
+ * turn invisible, translucent ShopColumns glass UI floats on the left while
+ * the live animated 3D NPC & city remain unobstructed on the right, and on exit
+ * the camera glides smoothly back behind the player.
  * ============================================================================ */
 extern void *DAT_02108c74[];
 extern void *DAT_02108d04;
 extern u8    DAT_020f8e08[];
+extern u8    DAT_0211a3c4[];
+extern u8    DAT_overlay_12__0213bec0[];
 extern int   FUN_02033418(void *, int, int);
+extern int   FUN_02033448(void *, u32, u32, u32, u32);
 extern void  FUN_020343b4(void *);
 extern void  FUN_02034600(void *);
 extern int   FUN_020bbf94(u32);
@@ -1943,6 +1954,15 @@ extern int   FUN_020b07f4(void *);
 extern int   FUN_020b086c(void *);
 extern int   FUN_020b08e4(u32, u32);
 extern void  FUN_020a11b4(int);
+extern int   FUN_02084bf8(const void *);
+extern int   FUN_02089928(void *, u32);
+extern int   FUN_0204dbf0(void *, u32, int);
+extern void *FUN_0203955c(void *);
+extern void *FUN_02045990(void *, const void *);
+extern void  FUN_0209bf08(void *, int);
+extern void *FUN_02031c98(void *);
+extern int   FUN_02032208(void *, int, int, int, int);
+extern void *FUN_020942dc(void *, int);
 extern void  FUN_overlay_12__021321f4(void *);
 extern void  FUN_overlay_12__02134784(u32);
 extern u32   FUN_overlay_12__02134214(void);
@@ -1950,6 +1970,17 @@ extern int   FUN_overlay_12__021344e4(void);
 extern void *FUN_overlay_12__021344bc(int);
 extern int   FUN_overlay_12__021344f8(u32);
 extern void  FUN_overlay_12__02134810(void);
+extern int   FUN_overlay_12__02126ea8(void *, void *);
+extern int   FUN_overlay_12__02126cfc(void *, void *);
+extern int   FUN_overlay_12__02126ec4(void *, void *, int);
+extern int   FUN_overlay_12__02134ae8(u8 *);
+extern int   FUN_overlay_12__02127948(void *, void *);
+extern int   FUN_overlay_12__021277f4(void *, void *);
+extern void  FUN_overlay_12__02135f68(u8 *, u32);
+extern void  FUN_overlay_12__021341d4(u32, u32);
+extern int   FUN_overlay_12__021204e4(void *, int);
+extern int   FUN_overlay_12__02120600(void *, int);
+extern int   FUN_overlay_12__0212d3b8(void *, int, int);
 
 enum {
     INLINE_SHOP_CLOSED   = 0,
@@ -1958,21 +1989,62 @@ enum {
     INLINE_SHOP_BUY      = 3,
     INLINE_SHOP_SELL     = 4,
     INLINE_SHOP_EXITING  = 5,
-    INLINE_SHOP_PRE_GS8  = 6
+    INLINE_SHOP_PRE_GS8  = 6,
+    INLINE_CUSTOM_WEAPON = 7,
+    INLINE_CUSTOM_SUB    = 8,
+    INLINE_STORAGE_LIST  = 9,
+    INLINE_QUEST_LIST    = 10,
+    INLINE_ENEMY_LIST    = 11
+};
+
+enum {
+    IDLG_ACT_NONE            = 0,
+    IDLG_ACT_BUY             = 1,
+    IDLG_ACT_SELL            = 2,
+    IDLG_ACT_CUSTOM_ELEMENT  = 3,
+    IDLG_ACT_CUSTOM_FORTIFY  = 4,
+    IDLG_ACT_STORAGE_MOVE    = 5,
+    IDLG_ACT_QUEST_ACCEPT    = 6,
+    IDLG_ACT_QUEST_CANCEL    = 7,
+    IDLG_ACT_ENEMY_FORGE     = 8
 };
 
 typedef struct {
+    s32 id;
+    s32 cat;            /* 0=Free Field, 1=Story Mission, 2=Side Quest */
+    s8  title_idx;
+    s8  desc_idx;
+    u8  stars;
+    u8  cleared;
+    const u8 *row_ptr;
+} InlineQuestEntry;
+
+typedef struct {
+    int  recipe_idx;    /* 0..16 in DAT_overlay_12__0213bec0 */
+    int  bag_slot;
+    s32  price;
+    u8   out_head[4];
+} InlineEnemyEntry;
+
+typedef struct {
     int  phase;
-    int  mode;           /* 2=Weapon/Armor/Unit, 3=Item, 7/8=Rare, 9=Photon Collector; 0/1/4/5/6=pre-GS8 */
+    int  mode;           /* 0=Quest, 1=Storage, 2=Weapon/Armor, 3=Item, 4=Custom, 5=Photon, 6=Enemy, 7/8=Rare, 9=Title */
     u32 *trigger_self;   /* FUN_02076d20 city facility interactable */
     int  exit_cooldown;  /* frames before trigger_self[18] unlocks */
-    int  catalog_ready;  /* 0=loading, 1=loaded, 2=failed */
+    int  catalog_ready;  /* 0=loading, 1=loaded, 2=failed, 3=not needed */
     int  load_ticks;
     int  pre_gs8_hold;   /* frames held at blend=4096 before handing off to GS==8 */
-    int  root_cursor;    /* 0=Buy, 1=Sell */
+    int  quest_loaded_by_us;
+
+    /* Root menu */
+    int  root_cursor;
+
+    /* Buy / Photon Collector */
     int  buy_tab;        /* 0=Weapons, 1=Armor, 2=Units (used by mode==2) */
     int  buy_sel;
     int  buy_top;
+
+    /* Sell Inventory (4 tabs) */
     int  sell_tab;       /* 0..3 */
     int  sell_sel[4];
     int  sell_top[4];
@@ -1980,11 +2052,51 @@ typedef struct {
     int  sell_slots[4][40];
     int  sell_prices[4][40];
     u8   sell_equipped[4][40];
+
+    /* Custom Shop (mode == 4: Element Boost / Fortify Weapon) */
+    int  custom_op;      /* 0=Element Boost, 1=Fortify Weapon */
+    int  custom_weap_cnt;
+    int  custom_weap_sel;
+    int  custom_weap_slots[40];
+    s32  custom_weap_fees[40];
+    u8   custom_weap_eq[40];
+    int  custom_chosen_slot;
+    s32  custom_chosen_fee;
+    int  custom_mat_cnt;
+    int  custom_mat_sel;
+    int  custom_mat_slots[40];
+    int  custom_mat_effects[40];
+    int  custom_attr_sel; /* 0..3 -> stat 1..4 (Native/Beast/Machine/Dark) */
+
+    /* Item Storage (mode == 1: Personal/Joint Deposit/Withdraw) */
+    int  storage_op;     /* 0=Dep Personal, 1=Wdr Personal, 2=Dep Joint, 3=Wdr Joint */
+    int  storage_tab;    /* 0..3 */
+    int  storage_sel[4];
+    int  storage_counts[4];
+    int  storage_slots[4][100];
+    u8   storage_equipped[4][100];
+
+    /* Guild Quest Counter (mode == 0) */
+    int  quest_mode;     /* 0=Accept Quest (Story+Side), 1=Free Field */
+    int  quest_diff;     /* 0=Normal, 1=Hard, 2=Super Hard */
+    int  quest_diff_cnt; /* 1..3 */
+    int  quest_cnt;
+    int  quest_sel;
+    InlineQuestEntry quests[48];
+
+    /* Enemy Collector (mode == 6) */
+    int  enemy_cnt;
+    int  enemy_sel;
+    InlineEnemyEntry enemies[17];
+
+    /* Confirm / Info dialog */
     int  dlg_mode;       /* 0=none, 1=info, 2=yes/no confirm */
     int  dlg_cursor;     /* 0=Yes, 1=No */
+    int  dlg_action;     /* IDLG_ACT_* */
     char dlg_text[128];
     int  toast_ticks;
     char toast_text[128];
+
     /* 3D camera glide & player invisibility */
     s32  blend_prev;     /* 0..4096 */
     s32  blend_curr;     /* 0..4096 */
@@ -2021,12 +2133,23 @@ static s32 ishop_dist_xz(s32 ax, s32 az, s32 bx, s32 bz) {
 }
 
 static const char *ishop_greeting(int mode) {
+    if (mode == 0) return "Welcome to the Hunters Guild! Select a quest or explore Free Field.";
+    if (mode == 1) return "Welcome to Item Storage! Store or retrieve gear from your trunks.";
     if (mode == 2) return "Welcome to the Weapon & Armor Shop! Browse Weapons, Armor, or Units.";
     if (mode == 3) return "Welcome to the Item Shop! Stock up before heading out.";
+    if (mode == 4) return "Welcome to the Custom Shop! Boost weapon Elements or Fortify attributes.";
+    if (mode == 5) return "Bring me Photon Drops and I will trade you rare goods.";
+    if (mode == 6) return "Bring me Enemy Parts and I will craft them into rare weapons!";
     if (mode == 7) return "Welcome! Take a look at our special weapons.";
     if (mode == 8) return "Welcome! Take a look at our special armor.";
-    if (mode == 9) return "Bring me Photon Drops and I will trade you rare goods.";
     return "Welcome! How can I help you?";
+}
+
+static int ishop_root_count(int mode) {
+    if (mode == 0) return (*(s32 *)(DAT_0211a3c4 + 8) >= 0) ? 3 : 2;
+    if (mode == 1) return 4;
+    if (mode == 4) return 2;
+    return 2;
 }
 
 static void ishop_lock_camera(void) {
@@ -2064,7 +2187,7 @@ static void ishop_lock_camera(void) {
         }
     }
 
-    /* Scan active 3D scene buckets for the Shopkeeper NPC ModelObject right in front of the player */
+    /* Scan active 3D scene buckets for the NPC ModelObject right in front of the player */
     {
         int b;
         for (b = 0; b < 13; b++) {
@@ -2104,9 +2227,6 @@ static void ishop_lock_camera(void) {
         s32 p_dx = px - nx;
         s32 p_dz = pz - nz;
         s32 p_len = ishop_dist_xz(p_dx, p_dz, 0, 0);
-        /* Use the NPC's own world-space +Z facing vector (NNS_G3d row-major MtxFx33 row 2)
-         * so the shop camera always locks to the EXACT fixed front-of-NPC portrait spot
-         * regardless of what angle the player walked up from! */
         s32 f_x = *(s32 *)(best_npc + 144 + 6 * 4);
         s32 f_z = *(s32 *)(best_npc + 144 + 8 * 4);
         s32 f_len = ishop_dist_xz(f_x, f_z, 0, 0);
@@ -2138,7 +2258,6 @@ static void ishop_lock_camera(void) {
         if (g_inline_shop.hide_radius > 5400) g_inline_shop.hide_radius = 5400;
         if (g_inline_shop.hide_radius < 2400) g_inline_shop.hide_radius = 2400;
     } else {
-        /* Fallback: place virtual focal point straight ahead of camera */
         g_inline_shop.npc_obj = (u8 *)0;
         nx = px + (s32)(((s64)cam_fwd_x * 9000) >> 12);
         ny = py;
@@ -2151,13 +2270,9 @@ static void ishop_lock_camera(void) {
         g_inline_shop.hide_radius = 4800;
     }
 
-    /* Right vector for camera looking along (-dir_x, 0, -dir_z) with +Y up:
-     * right = (-dir) x (0, 1, 0) = (dir_z, 0, -dir_x) */
     right_x = dir_z;
     right_z = -dir_x;
 
-    /* Frame Shopkeeper NPC cleanly on the right ~36% of the viewport so translucent
-     * ShopColumns glass panels (LIST + DETAIL) sit over the left ~60% without covering the NPC */
     g_inline_shop.shop_tgt[0] = nx - (s32)(((s64)right_x * 3200) >> 12);
     g_inline_shop.shop_tgt[1] = ny + 5000;
     g_inline_shop.shop_tgt[2] = nz - (s32)(((s64)right_z * 3200) >> 12);
@@ -2216,9 +2331,291 @@ static void ishop_rebuild_sell_lists(void) {
     }
 }
 
+/* ---- Mode 4: Custom Shop helpers (Element Boost & Fortify Weapon) ---- */
+static void ishop_rebuild_custom_weapons(void) {
+    u8 *sm = (u8 *)FUN_02086e3c();
+    g_inline_shop.custom_weap_cnt = 0;
+    if (!sm || FUN_02087138(sm) == 0) return;
+
+    {
+        int cap = (int)*(s16 *)(sm + 24);
+        int eq_w = FUN_020b077c(sm);
+        int i;
+        if (cap > 40) cap = 40;
+        for (i = 0; i < cap; i++) {
+            u8 *it = (u8 *)FUN_020b00ac(sm + 16, i);
+            int elig;
+            s32 fee;
+            if (!it || FUN_0203a1fc(it) != 0) continue;
+            if (g_inline_shop.custom_op == 0) {
+                elig = FUN_overlay_12__02126ea8((void *)0, it);
+                fee  = elig ? FUN_overlay_12__02126cfc((void *)0, it) : 0;
+            } else {
+                elig = FUN_overlay_12__02127948((void *)0, it);
+                fee  = elig ? FUN_overlay_12__021277f4((void *)0, it) : 0;
+            }
+            if (elig && g_inline_shop.custom_weap_cnt < 40) {
+                int idx = g_inline_shop.custom_weap_cnt++;
+                g_inline_shop.custom_weap_slots[idx] = i;
+                g_inline_shop.custom_weap_fees[idx]  = fee;
+                g_inline_shop.custom_weap_eq[idx]    = (u8)((i == eq_w) ? 1u : 0u);
+            }
+        }
+    }
+    if (g_inline_shop.custom_weap_cnt <= 0) g_inline_shop.custom_weap_sel = 0;
+    else if (g_inline_shop.custom_weap_sel >= g_inline_shop.custom_weap_cnt) {
+        g_inline_shop.custom_weap_sel = g_inline_shop.custom_weap_cnt - 1;
+    }
+}
+
+static void ishop_rebuild_custom_mats(void) {
+    u8 *sm = (u8 *)FUN_02086e3c();
+    g_inline_shop.custom_mat_cnt = 0;
+    if (!sm || FUN_02087138(sm) == 0) return;
+
+    {
+        int cap = (int)*(s16 *)(sm + 24);
+        int i;
+        if (cap > 40) cap = 40;
+        for (i = 0; i < cap; i++) {
+            u8 *it = (u8 *)FUN_020b00ac(sm + 16, i);
+            int eff;
+            if (!it || FUN_0203a1fc(it) != 0) continue;
+            if (!FUN_02084900(it) || FUN_020849d4(it) <= 0) continue;
+            eff = FUN_overlay_12__02134ae8(it);
+            if (eff > 0 && g_inline_shop.custom_mat_cnt < 40) {
+                int idx = g_inline_shop.custom_mat_cnt++;
+                g_inline_shop.custom_mat_slots[idx]   = i;
+                g_inline_shop.custom_mat_effects[idx] = eff;
+            }
+        }
+    }
+    if (g_inline_shop.custom_mat_cnt <= 0) g_inline_shop.custom_mat_sel = 0;
+    else if (g_inline_shop.custom_mat_sel >= g_inline_shop.custom_mat_cnt) {
+        g_inline_shop.custom_mat_sel = g_inline_shop.custom_mat_cnt - 1;
+    }
+}
+
+/* ---- Mode 1: Item Storage helpers (Personal Trunk & Joint Trunk) ---- */
+static u8 *ishop_storage_src(u8 *sm, int op, int *out_cap) {
+    if (op == 0 || op == 2) {
+        if (out_cap) *out_cap = (int)*(s16 *)(sm + 24);
+        return sm + 16; /* Bag */
+    }
+    if (op == 1) {
+        if (out_cap) *out_cap = (int)*(s16 *)(sm + 36);
+        return sm + 28; /* Personal Trunk */
+    }
+    if (out_cap) *out_cap = (int)*(s16 *)(sm + 48);
+    return sm + 40;     /* Joint Trunk */
+}
+
+static u8 *ishop_storage_dst(u8 *sm, int op, int *out_cap) {
+    if (op == 0) {
+        if (out_cap) *out_cap = (int)*(s16 *)(sm + 36);
+        return sm + 28; /* Personal Trunk */
+    }
+    if (op == 2) {
+        if (out_cap) *out_cap = (int)*(s16 *)(sm + 48);
+        return sm + 40; /* Joint Trunk */
+    }
+    if (out_cap) *out_cap = (int)*(s16 *)(sm + 24);
+    return sm + 16;     /* Bag */
+}
+
+static void ishop_rebuild_storage_lists(void) {
+    u8 *sm = (u8 *)FUN_02086e3c();
+    int t, i, cap = 0;
+    for (t = 0; t < 4; t++) g_inline_shop.storage_counts[t] = 0;
+    if (!sm || FUN_02087138(sm) == 0) return;
+
+    {
+        int is_dep = (g_inline_shop.storage_op == 0 || g_inline_shop.storage_op == 2);
+        u8 *src = ishop_storage_src(sm, g_inline_shop.storage_op, &cap);
+        int eq_w = is_dep ? FUN_020b077c(sm) : -1;
+        int eq_a = is_dep ? FUN_020b07f4(sm) : -1;
+        int eq_m = is_dep ? FUN_020b086c(sm) : -1;
+        int eq_u[4];
+        int k;
+        for (k = 0; k < 4; k++) eq_u[k] = is_dep ? FUN_020b08e4((u32)(unsigned long)sm, (u32)k) : -1;
+        if (cap > 100) cap = 100;
+
+        for (i = 0; i < cap; i++) {
+            u8 *it = (u8 *)FUN_020b00ac(src, i);
+            if (!it || FUN_0203a1fc(it) != 0) continue;
+            t = (int)it[0];
+            if (t < 0 || t >= 4) t = 3;
+            {
+                int idx = g_inline_shop.storage_counts[t];
+                if (idx >= 100) continue;
+                int eq = (is_dep && (i == eq_w || i == eq_a || i == eq_m));
+                if (is_dep && !eq && t == 2) {
+                    for (k = 0; k < 4; k++) {
+                        if (i == eq_u[k]) { eq = 1; break; }
+                    }
+                }
+                g_inline_shop.storage_slots[t][idx]    = i;
+                g_inline_shop.storage_equipped[t][idx] = (u8)(eq ? 1u : 0u);
+                g_inline_shop.storage_counts[t]        = idx + 1;
+            }
+        }
+    }
+    for (t = 0; t < 4; t++) {
+        int c = g_inline_shop.storage_counts[t];
+        if (c <= 0) g_inline_shop.storage_sel[t] = 0;
+        else if (g_inline_shop.storage_sel[t] >= c) g_inline_shop.storage_sel[t] = c - 1;
+    }
+}
+
+/* ---- Mode 0: Guild Quest Counter helpers ---- */
+typedef struct {
+    const u8 *rows;
+    s32       count;
+} InlineQuestList;
+
+typedef struct {
+    InlineQuestList lists[3];
+} InlineQuestOwner;
+
+static void ishop_rebuild_quest_list(void) {
+    u8 *sm = (u8 *)FUN_02086e3c();
+    u8 *qm = (u8 *)FUN_02031a74();
+    const InlineQuestOwner *owner;
+    u8 *progress;
+    s32 story_lv;
+    u8 *save_rec;
+    int diff = g_inline_shop.quest_diff;
+
+    g_inline_shop.quest_cnt = 0;
+    if (!sm || FUN_02087138(sm) == 0 || !qm) return;
+
+    {
+        u8 *sv = (u8 *)FUN_020a0ce8();
+        u16 fl = sv ? *(u16 *)(sv + 4) : 0u;
+        int dcnt = 1;
+        if (fl & 1u) dcnt = 2;
+        if (fl & 2u) dcnt = 3;
+        g_inline_shop.quest_diff_cnt = dcnt;
+        if (diff >= dcnt) { diff = 0; g_inline_shop.quest_diff = 0; }
+        save_rec = sv ? (sv + 404) : (u8 *)0;
+    }
+
+    owner = (const InlineQuestOwner *)FUN_02031c98(qm);
+    if (!owner) return;
+
+    progress = (u8 *)FUN_020870c4(sm) + 3368;
+    story_lv = *(s32 *)(progress + 16);
+
+    if (g_inline_shop.quest_mode == 0) {
+        /* Story Missions (cat = 1, Story mode only) */
+        if (!FUN_02084bf8(DAT_0211a51c) && owner->lists[1].rows) {
+            int i, n = owner->lists[1].count;
+            for (i = 0; i < n && g_inline_shop.quest_cnt < 48; i++) {
+                const u8 *row = owner->lists[1].rows + i * 56;
+                s16 lo = *(const s16 *)(row + 40);
+                s16 hi = *(const s16 *)(row + 42);
+                if (story_lv >= lo && story_lv <= hi) {
+                    InlineQuestEntry *e = &g_inline_shop.quests[g_inline_shop.quest_cnt++];
+                    const u8 *dinfo = (const u8 *)FUN_020942dc((void *)row, diff);
+                    e->id = *(const s32 *)(row + 36);
+                    e->cat = 1;
+                    e->title_idx = (s8)row[50];
+                    e->desc_idx = (s8)row[51];
+                    e->stars = (u8)((dinfo && dinfo[9] >= 1 && dinfo[9] <= 7) ? dinfo[9] : 1u);
+                    e->cleared = 0u;
+                    e->row_ptr = row;
+                }
+            }
+        }
+        /* Side Quests (cat = 2) */
+        if (owner->lists[2].rows) {
+            int i, n = owner->lists[2].count;
+            for (i = 0; i < n && g_inline_shop.quest_cnt < 48; i++) {
+                const u8 *row = owner->lists[2].rows + i * 56;
+                s16 lo = *(const s16 *)(row + 40);
+                s16 hi = *(const s16 *)(row + 42);
+                int lv_ok = ((lo == -1 && hi == -1) || (story_lv >= lo && story_lv <= hi));
+                if (lv_ok && FUN_overlay_12__021204e4(progress, (int)(s8)row[44])) {
+                    InlineQuestEntry *e = &g_inline_shop.quests[g_inline_shop.quest_cnt++];
+                    const u8 *dinfo = (const u8 *)FUN_020942dc((void *)row, diff);
+                    e->id = *(const s32 *)(row + 36);
+                    e->cat = 2;
+                    e->title_idx = (s8)row[50];
+                    e->desc_idx = (s8)row[51];
+                    e->stars = (u8)((dinfo && dinfo[9] >= 1 && dinfo[9] <= 7) ? dinfo[9] : 1u);
+                    e->cleared = (u8)((save_rec && FUN_overlay_12__0212d3b8(save_rec, e->id, diff) != 0) ? 1u : 0u);
+                    e->row_ptr = row;
+                }
+            }
+        }
+    } else {
+        /* Free Field (cat = 0) */
+        if (owner->lists[0].rows) {
+            int i, n = owner->lists[0].count;
+            for (i = 0; i < n && g_inline_shop.quest_cnt < 48; i++) {
+                const u8 *row = owner->lists[0].rows + i * 56;
+                s32 qid = *(const s32 *)(row + 36);
+                if (FUN_overlay_12__02120600((void *)0, qid) ||
+                    FUN_overlay_12__021204e4(progress, (int)(s8)row[44])) {
+                    InlineQuestEntry *e = &g_inline_shop.quests[g_inline_shop.quest_cnt++];
+                    const u8 *dinfo = (const u8 *)FUN_020942dc((void *)row, diff);
+                    e->id = qid;
+                    e->cat = 0;
+                    e->title_idx = (s8)row[50];
+                    e->desc_idx = (s8)row[51];
+                    e->stars = (u8)((dinfo && dinfo[9] >= 1 && dinfo[9] <= 7) ? dinfo[9] : 1u);
+                    e->cleared = 0u;
+                    e->row_ptr = row;
+                }
+            }
+        }
+    }
+
+    if (g_inline_shop.quest_cnt <= 0) g_inline_shop.quest_sel = 0;
+    else if (g_inline_shop.quest_sel >= g_inline_shop.quest_cnt) {
+        g_inline_shop.quest_sel = g_inline_shop.quest_cnt - 1;
+    }
+}
+
+/* ---- Mode 6: Sewer Enemy Collector helpers (17 Enemy Parts -> Rare Weapons) ---- */
+static void ishop_rebuild_enemy_list(void) {
+    u8 *sm = (u8 *)FUN_02086e3c();
+    int i;
+    g_inline_shop.enemy_cnt = 0;
+    if (!sm || FUN_02087138(sm) == 0) return;
+
+    for (i = 0; i < 17; i++) {
+        u8 part_key[4];
+        int slot;
+        FUN_overlay_12__02135f68(part_key, (u32)i);
+        slot = FUN_020b04f4(sm + 16, part_key);
+        if (slot != -1) {
+            u8 *it = (u8 *)FUN_020b00ac(sm + 16, slot);
+            if (it && FUN_020849d4(it) > 0) {
+                const u8 *tbl = DAT_overlay_12__0213bec0 + i * 8;
+                InlineEnemyEntry *e = &g_inline_shop.enemies[g_inline_shop.enemy_cnt++];
+                e->recipe_idx = i;
+                e->bag_slot   = slot;
+                e->out_head[0] = tbl[0];
+                e->out_head[1] = tbl[1];
+                e->out_head[2] = tbl[2];
+                e->out_head[3] = tbl[3];
+                e->price      = *(const s32 *)(tbl + 4);
+            }
+        }
+    }
+    if (g_inline_shop.enemy_cnt <= 0) g_inline_shop.enemy_sel = 0;
+    else if (g_inline_shop.enemy_sel >= g_inline_shop.enemy_cnt) {
+        g_inline_shop.enemy_sel = g_inline_shop.enemy_cnt - 1;
+    }
+}
+
 void psz_inline_shop_force_reset(void) {
     if (g_inline_shop.phase != INLINE_SHOP_CLOSED || g_inline_shop.catalog_ready != 0) {
         FUN_overlay_12__02134810();
+    }
+    if (g_inline_shop.quest_loaded_by_us) {
+        FUN_02031ee4(FUN_02031a74());
     }
     shop_zero_bytes(&g_inline_shop, (u32)sizeof(g_inline_shop));
 }
@@ -2237,15 +2634,18 @@ static void ishop_start_catalog(u32 catalog_kind) {
 }
 
 static void psz_inline_shop_open(int mode, u32 *trigger_self, int is_pre_gs8) {
+    int needs_catalog = (mode == 2 || mode == 3 || mode == 5 || mode == 7 || mode == 8);
     u32 catalog_kind = 3u;
     if (mode == 2) catalog_kind = 0u;       /* Weapon & Armor Shop: tab 0 = Weapons (shop1.narc) */
     else if (mode == 3) catalog_kind = 3u;  /* Item Shop (shop4.narc) */
+    else if (mode == 5) catalog_kind = 4u;  /* Photon Collector in Sewer (shop5.narc) */
     else if (mode == 7) catalog_kind = 5u;  /* Rare Weapon Shop (shop6.narc) */
     else if (mode == 8) catalog_kind = 6u;  /* Rare Armor Shop (shop7.narc) */
-    else if (mode == 9) catalog_kind = 4u;  /* Photon Collector (shop5.narc) */
 
-    /* Ensure any stale catalog singleton is freed before loading the new shop */
     FUN_overlay_12__02134810();
+    if (g_inline_shop.quest_loaded_by_us) {
+        FUN_02031ee4(FUN_02031a74());
+    }
     shop_zero_bytes(&g_inline_shop, (u32)sizeof(g_inline_shop));
 
     g_inline_shop.phase = is_pre_gs8 ? INLINE_SHOP_PRE_GS8 : INLINE_SHOP_ENTERING;
@@ -2253,6 +2653,7 @@ static void psz_inline_shop_open(int mode, u32 *trigger_self, int is_pre_gs8) {
     g_inline_shop.trigger_self = trigger_self;
     g_inline_shop.blend_prev = 0;
     g_inline_shop.blend_curr = 0;
+    g_inline_shop.catalog_ready = (is_pre_gs8 || !needs_catalog) ? 3 : 0;
 
     /* Close any open HUD / NPC talk overlay cleanly */
     {
@@ -2262,13 +2663,24 @@ static void psz_inline_shop_open(int mode, u32 *trigger_self, int is_pre_gs8) {
 
     ishop_lock_camera();
     if (!is_pre_gs8) {
-        FUN_overlay_12__02134784(catalog_kind);
+        if (needs_catalog) {
+            FUN_overlay_12__02134784(catalog_kind);
+        } else if (mode == 0) {
+            u8 *qm = (u8 *)FUN_02031a74();
+            if (qm && *(void **)(qm + 12) == (void *)0) {
+                FUN_02031e88(qm);
+                g_inline_shop.quest_loaded_by_us = 1;
+            }
+        } else if (mode == 6) {
+            ishop_rebuild_enemy_list();
+        }
         FUN_020c193c(0u, 0u, 0, 0u, -1);
     }
 }
 
 static void ishop_begin_exit(void) {
     g_inline_shop.dlg_mode = 0;
+    g_inline_shop.dlg_action = IDLG_ACT_NONE;
     g_inline_shop.toast_ticks = 0;
     g_inline_shop.phase = INLINE_SHOP_EXITING;
     FUN_020c193c(0u, 1u, 0, 0u, -1);
@@ -2290,7 +2702,9 @@ static void ishop_fill_detail(PszShopUiState *out, u8 *ent, s32 price, int is_bu
     out->sel_price = price;
     out->sel_category = (s32)ent[0];
     out->sel_rarity = rar;
-    if (is_buy && price > 0) {
+    if (currency_type == 2) {
+        out->sel_can_act = 1;
+    } else if (is_buy && price > 0) {
         out->sel_can_act = (currency_type == 1) ? ((out->photon_drops >= price) ? 1 : 0)
                                                 : ((out->meseta >= price) ? 1 : 0);
     } else {
@@ -2385,7 +2799,7 @@ static void ishop_fill_detail(PszShopUiState *out, u8 *ent, s32 price, int is_bu
         {
             char hbuf[16];
             shop_append_int(hbuf, (int)sizeof(hbuf), 0, have);
-            shop_add_stat(out, "You Have", hbuf, 0);
+            shop_add_stat(out, "In Pack", hbuf, 0);
         }
         if (price > 0) {
             char pbuf[20];
@@ -2396,8 +2810,18 @@ static void ishop_fill_detail(PszShopUiState *out, u8 *ent, s32 price, int is_bu
     }
 }
 
+static void ishop_show_info(const char *msg) {
+    g_inline_shop.dlg_mode = 1;
+    g_inline_shop.dlg_action = IDLG_ACT_NONE;
+    shop_copy_clean(g_inline_shop.dlg_text, (int)sizeof(g_inline_shop.dlg_text), msg);
+    FUN_020c193c(0u, 1u, 0, 0u, -1);
+}
+
 void psz_inline_shop_tick(void) {
-    /* Unlock trigger cooldown even after shop finishes closing */
+    static const char *const kAttrNames[4] = { "Native", "Beast", "Machine", "Dark" };
+    static const char *const kDiffNames[3] = { "Normal", "Hard", "Super Hard" };
+
+    /* Unlock trigger cooldown even after facility finishes closing */
     if (g_inline_shop.phase == INLINE_SHOP_CLOSED) {
         if (g_inline_shop.exit_cooldown > 0) {
             g_inline_shop.exit_cooldown--;
@@ -2425,29 +2849,30 @@ void psz_inline_shop_tick(void) {
 
     g_inline_shop.blend_prev = g_inline_shop.blend_curr;
 
-    /* Phase 6: Smooth camera glide + invisible player BEFORE entering GS == 8
-     * (Guild Quest Counter 0, Storage 1, Custom Shop 4, Title Collector 5, Password 6) */
+    /* Phase 6: Smooth camera glide + invisible player BEFORE entering GS == 8 (Title Collector mode 9) */
     if (g_inline_shop.phase == INLINE_SHOP_PRE_GS8) {
         g_inline_shop.blend_curr += 380;
         if (g_inline_shop.blend_curr >= 4096) {
             g_inline_shop.blend_curr = 4096;
             g_inline_shop.pre_gs8_hold++;
             if (g_inline_shop.pre_gs8_hold == 3) {
-                /* Camera is now cleanly in front of NPC with player invisible -> hand off to GS == 8! */
                 FUN_02033418(DAT_02108c68, 3, g_inline_shop.mode);
             }
         }
         return;
     }
 
-    /* Phase 1: Smooth camera glide in front of Shopkeeper NPC */
+    /* Phase 1: Smooth camera glide in front of NPC */
     if (g_inline_shop.phase == INLINE_SHOP_ENTERING) {
         g_inline_shop.blend_curr += 360; /* ~11-12 30Hz ticks (~0.38s) */
         if (g_inline_shop.blend_curr >= 4096) {
             g_inline_shop.blend_curr = 4096;
             if (g_inline_shop.catalog_ready != 0) {
-                if (g_inline_shop.mode == 9) {
+                if (g_inline_shop.mode == 5) {
                     g_inline_shop.phase = INLINE_SHOP_BUY;
+                } else if (g_inline_shop.mode == 6) {
+                    ishop_rebuild_enemy_list();
+                    g_inline_shop.phase = INLINE_ENEMY_LIST;
                 } else {
                     g_inline_shop.phase = INLINE_SHOP_ROOT;
                 }
@@ -2461,9 +2886,12 @@ void psz_inline_shop_tick(void) {
         g_inline_shop.blend_curr -= 410; /* ~10 30Hz ticks (~0.33s) */
         if (g_inline_shop.blend_curr <= 0) {
             u32 *trig = g_inline_shop.trigger_self;
+            int unload_q = g_inline_shop.quest_loaded_by_us;
             g_inline_shop.blend_prev = 0;
             g_inline_shop.blend_curr = 0;
             FUN_overlay_12__02134810();
+            if (unload_q) FUN_02031ee4(FUN_02031a74());
+            g_inline_shop.quest_loaded_by_us = 0;
             g_inline_shop.phase = INLINE_SHOP_CLOSED;
             g_inline_shop.catalog_ready = 0;
             g_inline_shop.cam_locked = 0;
@@ -2478,6 +2906,7 @@ void psz_inline_shop_tick(void) {
         if (g_inline_shop.dlg_mode == 1) {
             if (FUN_020bbf6c(1u) || FUN_020bbf6c(2u)) {
                 g_inline_shop.dlg_mode = 0;
+                g_inline_shop.dlg_action = IDLG_ACT_NONE;
                 FUN_020c193c(0u, 1u, 0, 0u, -1);
             }
             return;
@@ -2490,43 +2919,33 @@ void psz_inline_shop_tick(void) {
         }
         if (FUN_020bbf6c(2u)) {
             g_inline_shop.dlg_mode = 0;
+            g_inline_shop.dlg_action = IDLG_ACT_NONE;
             FUN_020c193c(0u, 1u, 0, 0u, -1);
             return;
         }
         if (FUN_020bbf6c(1u)) {
             int yes = (g_inline_shop.dlg_cursor == 0);
+            int act = g_inline_shop.dlg_action;
             g_inline_shop.dlg_mode = 0;
+            g_inline_shop.dlg_action = IDLG_ACT_NONE;
             if (!yes) {
                 FUN_020c193c(0u, 1u, 0, 0u, -1);
                 return;
             }
-            /* Execute real Buy / Exchange / Sell transaction! */
             u8 *sm = (u8 *)FUN_02086e3c();
             if (!sm || FUN_02087138(sm) == 0) return;
+            u8 *pdata = (u8 *)FUN_020870c4(sm);
 
-            if (g_inline_shop.phase == INLINE_SHOP_BUY) {
+            if (act == IDLG_ACT_BUY) {
                 int cnt = (g_inline_shop.catalog_ready == 1) ? FUN_overlay_12__021344e4() : 0;
                 if (g_inline_shop.buy_sel >= 0 && g_inline_shop.buy_sel < cnt) {
                     u8 *row = (u8 *)FUN_overlay_12__021344bc(g_inline_shop.buy_sel);
                     s32 price = *(s32 *)(row + 16);
-                    u8 *pdata = (u8 *)FUN_020870c4(sm);
-                    if (g_inline_shop.mode == 9) {
-                        /* Photon Drop Exchange */
+                    if (g_inline_shop.mode == 5) {
+                        /* Sewer Photon Collector (mode 5): Photon Drop Exchange */
                         s32 pds = FUN_overlay_12__0213220c();
-                        if (pds < price) {
-                            g_inline_shop.dlg_mode = 1;
-                            shop_copy_clean(g_inline_shop.dlg_text, (int)sizeof(g_inline_shop.dlg_text),
-                                            "Not enough Photon Drops.");
-                            FUN_020c193c(0u, 1u, 0, 0u, -1);
-                            return;
-                        }
-                        if (FUN_020b028c(sm + 16, row, 0) == -1) {
-                            g_inline_shop.dlg_mode = 1;
-                            shop_copy_clean(g_inline_shop.dlg_text, (int)sizeof(g_inline_shop.dlg_text),
-                                            "Your pack is full.");
-                            FUN_020c193c(0u, 1u, 0, 0u, -1);
-                            return;
-                        }
+                        if (pds < price) { ishop_show_info("Not enough Photon Drops."); return; }
+                        if (FUN_020b028c(sm + 16, row, 0) == -1) { ishop_show_info("Your pack is full."); return; }
                         {
                             u8 pd_key[16];
                             int pd_idx;
@@ -2540,22 +2959,9 @@ void psz_inline_shop_tick(void) {
                         shop_copy_clean(g_inline_shop.toast_text, (int)sizeof(g_inline_shop.toast_text),
                                         "Trade complete! Anything else?");
                     } else {
-                        /* Standard Meseta purchase */
                         s32 meseta = pdata ? *(s32 *)(pdata + 52) : 0;
-                        if (meseta < price) {
-                            g_inline_shop.dlg_mode = 1;
-                            shop_copy_clean(g_inline_shop.dlg_text, (int)sizeof(g_inline_shop.dlg_text),
-                                            "Not enough Meseta.");
-                            FUN_020c193c(0u, 1u, 0, 0u, -1);
-                            return;
-                        }
-                        if (FUN_020b028c(sm + 16, row, 0) == -1) {
-                            g_inline_shop.dlg_mode = 1;
-                            shop_copy_clean(g_inline_shop.dlg_text, (int)sizeof(g_inline_shop.dlg_text),
-                                            "Your pack is full.");
-                            FUN_020c193c(0u, 1u, 0, 0u, -1);
-                            return;
-                        }
+                        if (meseta < price) { ishop_show_info("Not enough Meseta."); return; }
+                        if (FUN_020b028c(sm + 16, row, 0) == -1) { ishop_show_info("Your pack is full."); return; }
                         if (pdata) *(s32 *)(pdata + 52) = meseta - price;
                         FUN_020c193c(5u, 3u, 0, 0u, -1);
                         g_inline_shop.toast_ticks = 90;
@@ -2563,13 +2969,12 @@ void psz_inline_shop_tick(void) {
                                         "Thank you for your purchase!");
                     }
                 }
-            } else if (g_inline_shop.phase == INLINE_SHOP_SELL) {
+            } else if (act == IDLG_ACT_SELL) {
                 int t = g_inline_shop.sell_tab;
                 int sel = g_inline_shop.sell_sel[t];
                 if (sel >= 0 && sel < g_inline_shop.sell_counts[t]) {
                     int slot = g_inline_shop.sell_slots[t][sel];
                     s32 price = g_inline_shop.sell_prices[t][sel];
-                    u8 *pdata = (u8 *)FUN_020870c4(sm);
                     if (!g_inline_shop.sell_equipped[t][sel] && price > 0) {
                         u8 *it = (u8 *)FUN_020b00ac(sm + 16, slot);
                         int rem = (it && FUN_02084900(it)) ? 1 : -1;
@@ -2587,25 +2992,187 @@ void psz_inline_shop_tick(void) {
                         }
                     }
                 }
+            } else if (act == IDLG_ACT_CUSTOM_ELEMENT) {
+                int msel = g_inline_shop.custom_mat_sel;
+                if (msel >= 0 && msel < g_inline_shop.custom_mat_cnt) {
+                    u8 *weap = (u8 *)FUN_020b00ac(sm + 16, g_inline_shop.custom_chosen_slot);
+                    int mslot = g_inline_shop.custom_mat_slots[msel];
+                    int eff   = g_inline_shop.custom_mat_effects[msel];
+                    s32 fee   = g_inline_shop.custom_chosen_fee;
+                    s32 meseta = pdata ? *(s32 *)(pdata + 52) : 0;
+                    if (!weap || meseta < fee) { ishop_show_info("Not enough Meseta."); return; }
+                    if (!FUN_overlay_12__02126ec4((void *)0, weap, eff)) {
+                        ishop_show_info("Cannot boost this weapon with that Element.");
+                        return;
+                    }
+                    FUN_020b0450(sm + 16, (u32)mslot, 1);
+                    if (pdata) *(s32 *)(pdata + 52) = meseta - fee;
+                    FUN_020c193c(0u, 23u, 0, 0u, -1);
+                    g_inline_shop.toast_ticks = 120;
+                    shop_copy_clean(g_inline_shop.toast_text, (int)sizeof(g_inline_shop.toast_text),
+                                    "Element Boost complete!");
+                    ishop_rebuild_custom_weapons();
+                    g_inline_shop.phase = INLINE_CUSTOM_WEAPON;
+                }
+            } else if (act == IDLG_ACT_CUSTOM_FORTIFY) {
+                int asel = g_inline_shop.custom_attr_sel;
+                if (asel >= 0 && asel < 4) {
+                    u8 *weap = (u8 *)FUN_020b00ac(sm + 16, g_inline_shop.custom_chosen_slot);
+                    s32 fee  = g_inline_shop.custom_chosen_fee;
+                    s32 meseta = pdata ? *(s32 *)(pdata + 52) : 0;
+                    if (!weap || meseta < fee) { ishop_show_info("Not enough Meseta."); return; }
+                    {
+                        u32 stat = (u32)(asel + 1);
+                        int before = FUN_02089928(weap, stat);
+                        if (before >= 65) { ishop_show_info("This attribute is already at max (65%)."); return; }
+                        if (!FUN_0204dbf0(weap, stat, -1)) {
+                            ishop_show_info("This weapon cannot be fortified further.");
+                            return;
+                        }
+                        {
+                            int after = FUN_02089928(weap, stat);
+                            int p = 0;
+                            if (pdata) *(s32 *)(pdata + 52) = meseta - fee;
+                            FUN_020c193c(0u, 23u, 0, 0u, -1);
+                            g_inline_shop.toast_ticks = 120;
+                            p = shop_append_str(g_inline_shop.toast_text, (int)sizeof(g_inline_shop.toast_text), p, "Fortified ");
+                            p = shop_append_str(g_inline_shop.toast_text, (int)sizeof(g_inline_shop.toast_text), p, kAttrNames[asel]);
+                            p = shop_append_str(g_inline_shop.toast_text, (int)sizeof(g_inline_shop.toast_text), p, " to ");
+                            p = shop_append_int(g_inline_shop.toast_text, (int)sizeof(g_inline_shop.toast_text), p, after);
+                            p = shop_append_str(g_inline_shop.toast_text, (int)sizeof(g_inline_shop.toast_text), p, "% (+");
+                            p = shop_append_int(g_inline_shop.toast_text, (int)sizeof(g_inline_shop.toast_text), p, after - before);
+                            shop_append_str(g_inline_shop.toast_text, (int)sizeof(g_inline_shop.toast_text), p, "%)!");
+                            ishop_rebuild_custom_weapons();
+                            g_inline_shop.phase = INLINE_CUSTOM_WEAPON;
+                        }
+                    }
+                }
+            } else if (act == IDLG_ACT_STORAGE_MOVE) {
+                int t = g_inline_shop.storage_tab;
+                int sel = g_inline_shop.storage_sel[t];
+                if (sel >= 0 && sel < g_inline_shop.storage_counts[t]) {
+                    int slot = g_inline_shop.storage_slots[t][sel];
+                    int is_dep = (g_inline_shop.storage_op == 0 || g_inline_shop.storage_op == 2);
+                    u8 *src = ishop_storage_src(sm, g_inline_shop.storage_op, (int *)0);
+                    u8 *dst = ishop_storage_dst(sm, g_inline_shop.storage_op, (int *)0);
+                    u8 *it  = (u8 *)FUN_020b00ac(src, slot);
+                    if (it && FUN_0203a1fc(it) == 0 && !g_inline_shop.storage_equipped[t][sel]) {
+                        u8 copy[16];
+                        int is_stack = FUN_02084900(it);
+                        int rem = is_stack ? 1 : -1;
+                        FUN_02039534(copy, it);
+                        if (is_stack) FUN_02084a1c(copy, 1);
+                        if (FUN_020b028c(dst, copy, 0) == -1) {
+                            ishop_show_info(is_dep ? "Destination trunk is full (or stack max)."
+                                                   : "Your pack is full (or stack max).");
+                            return;
+                        }
+                        FUN_020b0450(src, (u32)slot, rem);
+                        FUN_020c193c(0u, 0u, 0, 0u, -1);
+                        g_inline_shop.toast_ticks = 90;
+                        shop_copy_clean(g_inline_shop.toast_text, (int)sizeof(g_inline_shop.toast_text),
+                                        is_dep ? "Deposited into trunk!" : "Withdrawn to your pack!");
+                        ishop_rebuild_storage_lists();
+                    }
+                }
+            } else if (act == IDLG_ACT_QUEST_ACCEPT) {
+                int sel = g_inline_shop.quest_sel;
+                if (sel >= 0 && sel < g_inline_shop.quest_cnt) {
+                    const InlineQuestEntry *q = &g_inline_shop.quests[sel];
+                    FUN_02033448(DAT_02108c68, (u32)q->id, (u32)q->cat, (u32)g_inline_shop.quest_diff, 0u);
+                    FUN_020c193c(6u, (q->cat == 0) ? 8u : 6u, 0, 0u, -1);
+                    ishop_begin_exit();
+                    return;
+                }
+            } else if (act == IDLG_ACT_QUEST_CANCEL) {
+                if (*(s32 *)(DAT_0211a3c4 + 8) >= 0) {
+                    FUN_02033400(DAT_02108c68, 7);
+                    FUN_020c193c(0u, 1u, 0, 0u, -1);
+                    g_inline_shop.toast_ticks = 120;
+                    shop_copy_clean(g_inline_shop.toast_text, (int)sizeof(g_inline_shop.toast_text),
+                                    "Active quest canceled.");
+                    if (g_inline_shop.root_cursor >= ishop_root_count(0)) {
+                        g_inline_shop.root_cursor = 0;
+                    }
+                }
+            } else if (act == IDLG_ACT_ENEMY_FORGE) {
+                int sel = g_inline_shop.enemy_sel;
+                if (sel >= 0 && sel < g_inline_shop.enemy_cnt) {
+                    InlineEnemyEntry *ent = &g_inline_shop.enemies[sel];
+                    s32 meseta = pdata ? *(s32 *)(pdata + 52) : 0;
+                    u8 *part_it = (u8 *)FUN_020b00ac(sm + 16, ent->bag_slot);
+                    int pqty = part_it ? FUN_020849d4(part_it) : 0;
+                    int used = FUN_020b0494(sm + 16);
+                    int cap  = (int)*(s16 *)(sm + 24);
+                    if (meseta < ent->price) { ishop_show_info("Not enough Meseta."); return; }
+                    if (pqty > 1 && used >= cap) { ishop_show_info("Your pack is full."); return; }
+                    if (FUN_020b0450(sm + 16, (u32)ent->bag_slot, 1)) {
+                        u8 out_item[16];
+                        if (pdata) *(s32 *)(pdata + 52) = meseta - ent->price;
+                        FUN_020c193c(5u, 3u, 0, 0u, -1);
+                        FUN_0203955c(out_item);
+                        FUN_02045990(out_item, ent->out_head);
+                        FUN_overlay_12__021341d4(8u, 1u);
+                        FUN_0209bf08(out_item, 0);
+                        FUN_overlay_12__021341f0();
+                        FUN_020b028c(sm + 16, out_item, 0);
+                        g_inline_shop.toast_ticks = 120;
+                        shop_copy_clean(g_inline_shop.toast_text, (int)sizeof(g_inline_shop.toast_text),
+                                        "Forged rare weapon! Check your pack.");
+                        ishop_rebuild_enemy_list();
+                    }
+                }
             }
         }
         return;
     }
 
-    /* Phase 2: Root Menu (Buy / Sell) */
+    /* Phase 2: Root Menu (Shops, Custom Shop, Storage, Guild Quest Counter) */
     if (g_inline_shop.phase == INLINE_SHOP_ROOT) {
-        if (FUN_020bbf94(64u) || FUN_020bbf94(128u)) {
-            g_inline_shop.root_cursor ^= 1;
+        int rcnt = ishop_root_count(g_inline_shop.mode);
+        if (g_inline_shop.root_cursor >= rcnt) g_inline_shop.root_cursor = 0;
+        if (FUN_020bbf94(64u)) {
+            g_inline_shop.root_cursor = (g_inline_shop.root_cursor + rcnt - 1) % rcnt;
+            FUN_020c193c(0u, 2u, 0, 0u, -1);
+            return;
+        }
+        if (FUN_020bbf94(128u)) {
+            g_inline_shop.root_cursor = (g_inline_shop.root_cursor + 1) % rcnt;
             FUN_020c193c(0u, 2u, 0, 0u, -1);
             return;
         }
         if (FUN_020bbf6c(1u)) {
             FUN_020c193c(0u, 0u, 0, 0u, -1);
-            if (g_inline_shop.root_cursor == 0) {
-                g_inline_shop.phase = INLINE_SHOP_BUY;
+            if (g_inline_shop.mode == 4) {
+                g_inline_shop.custom_op = g_inline_shop.root_cursor;
+                g_inline_shop.custom_weap_sel = 0;
+                ishop_rebuild_custom_weapons();
+                g_inline_shop.phase = INLINE_CUSTOM_WEAPON;
+            } else if (g_inline_shop.mode == 1) {
+                g_inline_shop.storage_op = g_inline_shop.root_cursor;
+                g_inline_shop.storage_tab = 0;
+                ishop_rebuild_storage_lists();
+                g_inline_shop.phase = INLINE_STORAGE_LIST;
+            } else if (g_inline_shop.mode == 0) {
+                if (g_inline_shop.root_cursor == 2) {
+                    g_inline_shop.dlg_mode = 2;
+                    g_inline_shop.dlg_cursor = 0;
+                    g_inline_shop.dlg_action = IDLG_ACT_QUEST_CANCEL;
+                    shop_copy_clean(g_inline_shop.dlg_text, (int)sizeof(g_inline_shop.dlg_text),
+                                    "Cancel your active quest?");
+                } else {
+                    g_inline_shop.quest_mode = g_inline_shop.root_cursor;
+                    g_inline_shop.quest_sel = 0;
+                    ishop_rebuild_quest_list();
+                    g_inline_shop.phase = INLINE_QUEST_LIST;
+                }
             } else {
-                ishop_rebuild_sell_lists();
-                g_inline_shop.phase = INLINE_SHOP_SELL;
+                if (g_inline_shop.root_cursor == 0) {
+                    g_inline_shop.phase = INLINE_SHOP_BUY;
+                } else {
+                    ishop_rebuild_sell_lists();
+                    g_inline_shop.phase = INLINE_SHOP_SELL;
+                }
             }
             return;
         }
@@ -2616,7 +3183,7 @@ void psz_inline_shop_tick(void) {
         return;
     }
 
-    /* Phase 3: Buy / Photon Collector Catalog List */
+    /* Phase 3: Buy / Sewer Photon Collector Catalog List */
     if (g_inline_shop.phase == INLINE_SHOP_BUY) {
         int cnt = (g_inline_shop.catalog_ready == 1) ? FUN_overlay_12__021344e4() : 0;
         if (g_inline_shop.mode == 2) {
@@ -2649,7 +3216,8 @@ void psz_inline_shop_tick(void) {
                 s32 price = *(s32 *)(row + 16);
                 u8 *sm = (u8 *)FUN_02086e3c();
                 u8 *pdata = sm ? (u8 *)FUN_020870c4(sm) : (u8 *)0;
-                s32 funds = (g_inline_shop.mode == 9) ? FUN_overlay_12__0213220c() : (pdata ? *(s32 *)(pdata + 52) : 0);
+                int is_pd = (g_inline_shop.mode == 5);
+                s32 funds = is_pd ? FUN_overlay_12__0213220c() : (pdata ? *(s32 *)(pdata + 52) : 0);
                 int bag_full = 0;
                 if (sm && FUN_02087138(sm) != 0) {
                     int used = FUN_020b0494(sm + 16);
@@ -2657,15 +3225,9 @@ void psz_inline_shop_tick(void) {
                     if (used >= cap && !(FUN_02084900(row) && FUN_020b04f4(sm + 16, row) != -1)) bag_full = 1;
                 }
                 if (funds < price) {
-                    g_inline_shop.dlg_mode = 1;
-                    shop_copy_clean(g_inline_shop.dlg_text, (int)sizeof(g_inline_shop.dlg_text),
-                                    (g_inline_shop.mode == 9) ? "Not enough Photon Drops." : "Not enough Meseta.");
-                    FUN_020c193c(0u, 1u, 0, 0u, -1);
+                    ishop_show_info(is_pd ? "Not enough Photon Drops." : "Not enough Meseta.");
                 } else if (bag_full) {
-                    g_inline_shop.dlg_mode = 1;
-                    shop_copy_clean(g_inline_shop.dlg_text, (int)sizeof(g_inline_shop.dlg_text),
-                                    "Your pack is full.");
-                    FUN_020c193c(0u, 1u, 0, 0u, -1);
+                    ishop_show_info("Your pack is full.");
                 } else {
                     char nbuf[32];
                     int p = 0;
@@ -2673,21 +3235,22 @@ void psz_inline_shop_tick(void) {
                     FUN_0209ca8c(nbuf, row);
                     g_inline_shop.dlg_mode = 2;
                     g_inline_shop.dlg_cursor = 0;
+                    g_inline_shop.dlg_action = IDLG_ACT_BUY;
                     p = shop_append_str(g_inline_shop.dlg_text, (int)sizeof(g_inline_shop.dlg_text), p,
-                                        (g_inline_shop.mode == 9) ? "Exchange for " : "Buy ");
+                                        is_pd ? "Exchange for " : "Buy ");
                     p = shop_append_str(g_inline_shop.dlg_text, (int)sizeof(g_inline_shop.dlg_text), p,
                                         nbuf[0] ? nbuf : "this item");
                     p = shop_append_str(g_inline_shop.dlg_text, (int)sizeof(g_inline_shop.dlg_text), p, " (");
                     p = shop_append_int(g_inline_shop.dlg_text, (int)sizeof(g_inline_shop.dlg_text), p, price);
                     shop_append_str(g_inline_shop.dlg_text, (int)sizeof(g_inline_shop.dlg_text), p,
-                                    (g_inline_shop.mode == 9) ? " PD)?" : " M)?");
+                                    is_pd ? " PD)?" : " M)?");
                     FUN_020c193c(0u, 0u, 0, 0u, -1);
                 }
                 return;
             }
         }
         if (FUN_020bbf6c(2u)) {
-            if (g_inline_shop.mode == 9) {
+            if (g_inline_shop.mode == 5) {
                 ishop_begin_exit();
             } else {
                 g_inline_shop.phase = INLINE_SHOP_ROOT;
@@ -2726,15 +3289,9 @@ void psz_inline_shop_tick(void) {
             if (FUN_020bbf6c(1u)) {
                 int sel = g_inline_shop.sell_sel[t];
                 if (g_inline_shop.sell_equipped[t][sel]) {
-                    g_inline_shop.dlg_mode = 1;
-                    shop_copy_clean(g_inline_shop.dlg_text, (int)sizeof(g_inline_shop.dlg_text),
-                                    "Cannot sell an equipped item.");
-                    FUN_020c193c(0u, 1u, 0, 0u, -1);
+                    ishop_show_info("Cannot sell an equipped item.");
                 } else if (g_inline_shop.sell_prices[t][sel] <= 0) {
-                    g_inline_shop.dlg_mode = 1;
-                    shop_copy_clean(g_inline_shop.dlg_text, (int)sizeof(g_inline_shop.dlg_text),
-                                    "This item cannot be sold.");
-                    FUN_020c193c(0u, 1u, 0, 0u, -1);
+                    ishop_show_info("This item cannot be sold.");
                 } else {
                     u8 *sm = (u8 *)FUN_02086e3c();
                     u8 *it = sm ? (u8 *)FUN_020b00ac(sm + 16, g_inline_shop.sell_slots[t][sel]) : (u8 *)0;
@@ -2744,6 +3301,7 @@ void psz_inline_shop_tick(void) {
                     if (it) FUN_0209ca8c(nbuf, it);
                     g_inline_shop.dlg_mode = 2;
                     g_inline_shop.dlg_cursor = 0;
+                    g_inline_shop.dlg_action = IDLG_ACT_SELL;
                     p = shop_append_str(g_inline_shop.dlg_text, (int)sizeof(g_inline_shop.dlg_text), p, "Sell ");
                     p = shop_append_str(g_inline_shop.dlg_text, (int)sizeof(g_inline_shop.dlg_text), p,
                                         nbuf[0] ? nbuf : "this item");
@@ -2761,11 +3319,337 @@ void psz_inline_shop_tick(void) {
             FUN_020c193c(0u, 1u, 0, 0u, -1);
             return;
         }
+        return;
+    }
+
+    /* Phase 7: Custom Shop (mode 4) — Step 1: Select Eligible Weapon */
+    if (g_inline_shop.phase == INLINE_CUSTOM_WEAPON) {
+        int cnt = g_inline_shop.custom_weap_cnt;
+        if (cnt > 0) {
+            if (FUN_020bbf94(64u)) {
+                g_inline_shop.custom_weap_sel = (g_inline_shop.custom_weap_sel > 0) ? (g_inline_shop.custom_weap_sel - 1) : (cnt - 1);
+                FUN_020c193c(0u, 2u, 0, 0u, -1);
+                return;
+            }
+            if (FUN_020bbf94(128u)) {
+                g_inline_shop.custom_weap_sel = (g_inline_shop.custom_weap_sel + 1 < cnt) ? (g_inline_shop.custom_weap_sel + 1) : 0;
+                FUN_020c193c(0u, 2u, 0, 0u, -1);
+                return;
+            }
+            if (FUN_020bbf6c(1u)) {
+                int sel = g_inline_shop.custom_weap_sel;
+                s32 fee = g_inline_shop.custom_weap_fees[sel];
+                u8 *sm = (u8 *)FUN_02086e3c();
+                u8 *pdata = sm ? (u8 *)FUN_020870c4(sm) : (u8 *)0;
+                s32 meseta = pdata ? *(s32 *)(pdata + 52) : 0;
+                if (meseta < fee) {
+                    ishop_show_info("Not enough Meseta.");
+                    return;
+                }
+                g_inline_shop.custom_chosen_slot = g_inline_shop.custom_weap_slots[sel];
+                g_inline_shop.custom_chosen_fee  = fee;
+                if (g_inline_shop.custom_op == 0) {
+                    ishop_rebuild_custom_mats();
+                    if (g_inline_shop.custom_mat_cnt <= 0) {
+                        ishop_show_info("No Element materials in your pack.");
+                        return;
+                    }
+                    g_inline_shop.custom_mat_sel = 0;
+                } else {
+                    g_inline_shop.custom_attr_sel = 0;
+                }
+                g_inline_shop.phase = INLINE_CUSTOM_SUB;
+                FUN_020c193c(0u, 0u, 0, 0u, -1);
+                return;
+            }
+        }
+        if (FUN_020bbf6c(2u)) {
+            g_inline_shop.phase = INLINE_SHOP_ROOT;
+            FUN_020c193c(0u, 1u, 0, 0u, -1);
+            return;
+        }
+        return;
+    }
+
+    /* Phase 8: Custom Shop (mode 4) — Step 2: Select Element Material OR Fortify Attribute */
+    if (g_inline_shop.phase == INLINE_CUSTOM_SUB) {
+        int cnt = (g_inline_shop.custom_op == 0) ? g_inline_shop.custom_mat_cnt : 4;
+        if (cnt > 0) {
+            if (FUN_020bbf94(64u)) {
+                if (g_inline_shop.custom_op == 0) {
+                    g_inline_shop.custom_mat_sel = (g_inline_shop.custom_mat_sel > 0) ? (g_inline_shop.custom_mat_sel - 1) : (cnt - 1);
+                } else {
+                    g_inline_shop.custom_attr_sel = (g_inline_shop.custom_attr_sel + 3) & 3;
+                }
+                FUN_020c193c(0u, 2u, 0, 0u, -1);
+                return;
+            }
+            if (FUN_020bbf94(128u)) {
+                if (g_inline_shop.custom_op == 0) {
+                    g_inline_shop.custom_mat_sel = (g_inline_shop.custom_mat_sel + 1 < cnt) ? (g_inline_shop.custom_mat_sel + 1) : 0;
+                } else {
+                    g_inline_shop.custom_attr_sel = (g_inline_shop.custom_attr_sel + 1) & 3;
+                }
+                FUN_020c193c(0u, 2u, 0, 0u, -1);
+                return;
+            }
+            if (FUN_020bbf6c(1u)) {
+                u8 *sm = (u8 *)FUN_02086e3c();
+                u8 *weap = sm ? (u8 *)FUN_020b00ac(sm + 16, g_inline_shop.custom_chosen_slot) : (u8 *)0;
+                char wbuf[32];
+                int p = 0;
+                wbuf[0] = '\0';
+                if (weap) FUN_0209ca8c(wbuf, weap);
+                if (g_inline_shop.custom_op == 0) {
+                    u8 *mat = sm ? (u8 *)FUN_020b00ac(sm + 16, g_inline_shop.custom_mat_slots[g_inline_shop.custom_mat_sel]) : (u8 *)0;
+                    char mbuf[32];
+                    mbuf[0] = '\0';
+                    if (mat) FUN_0209ca8c(mbuf, mat);
+                    g_inline_shop.dlg_mode = 2;
+                    g_inline_shop.dlg_cursor = 0;
+                    g_inline_shop.dlg_action = IDLG_ACT_CUSTOM_ELEMENT;
+                    p = shop_append_str(g_inline_shop.dlg_text, (int)sizeof(g_inline_shop.dlg_text), p, "Boost ");
+                    p = shop_append_str(g_inline_shop.dlg_text, (int)sizeof(g_inline_shop.dlg_text), p, wbuf[0] ? wbuf : "weapon");
+                    p = shop_append_str(g_inline_shop.dlg_text, (int)sizeof(g_inline_shop.dlg_text), p, " with ");
+                    p = shop_append_str(g_inline_shop.dlg_text, (int)sizeof(g_inline_shop.dlg_text), p, mbuf[0] ? mbuf : "Element");
+                    p = shop_append_str(g_inline_shop.dlg_text, (int)sizeof(g_inline_shop.dlg_text), p, " (");
+                    p = shop_append_int(g_inline_shop.dlg_text, (int)sizeof(g_inline_shop.dlg_text), p, g_inline_shop.custom_chosen_fee);
+                    shop_append_str(g_inline_shop.dlg_text, (int)sizeof(g_inline_shop.dlg_text), p, " M)?");
+                    FUN_020c193c(0u, 0u, 0, 0u, -1);
+                } else {
+                    int cur_pct = weap ? FUN_02089928(weap, (u32)(g_inline_shop.custom_attr_sel + 1)) : 0;
+                    if (cur_pct >= 65) {
+                        ishop_show_info("This attribute is already at max (65%).");
+                        return;
+                    }
+                    g_inline_shop.dlg_mode = 2;
+                    g_inline_shop.dlg_cursor = 0;
+                    g_inline_shop.dlg_action = IDLG_ACT_CUSTOM_FORTIFY;
+                    p = shop_append_str(g_inline_shop.dlg_text, (int)sizeof(g_inline_shop.dlg_text), p, "Fortify ");
+                    p = shop_append_str(g_inline_shop.dlg_text, (int)sizeof(g_inline_shop.dlg_text), p, kAttrNames[g_inline_shop.custom_attr_sel]);
+                    p = shop_append_str(g_inline_shop.dlg_text, (int)sizeof(g_inline_shop.dlg_text), p, " on ");
+                    p = shop_append_str(g_inline_shop.dlg_text, (int)sizeof(g_inline_shop.dlg_text), p, wbuf[0] ? wbuf : "weapon");
+                    p = shop_append_str(g_inline_shop.dlg_text, (int)sizeof(g_inline_shop.dlg_text), p, " (");
+                    p = shop_append_int(g_inline_shop.dlg_text, (int)sizeof(g_inline_shop.dlg_text), p, g_inline_shop.custom_chosen_fee);
+                    shop_append_str(g_inline_shop.dlg_text, (int)sizeof(g_inline_shop.dlg_text), p, " M)?");
+                    FUN_020c193c(0u, 0u, 0, 0u, -1);
+                }
+                return;
+            }
+        }
+        if (FUN_020bbf6c(2u)) {
+            g_inline_shop.phase = INLINE_CUSTOM_WEAPON;
+            FUN_020c193c(0u, 1u, 0, 0u, -1);
+            return;
+        }
+        return;
+    }
+
+    /* Phase 9: Item Storage (mode 1 — 4-tab Deposit/Withdraw Personal & Joint Trunk) */
+    if (g_inline_shop.phase == INLINE_STORAGE_LIST) {
+        int t = g_inline_shop.storage_tab;
+        int cnt = g_inline_shop.storage_counts[t];
+        if (FUN_020bbf6c(512u) || FUN_020bbf6c(32u)) {
+            g_inline_shop.storage_tab = (g_inline_shop.storage_tab + 3) & 3;
+            FUN_020c193c(0u, 2u, 0, 0u, -1);
+            return;
+        }
+        if (FUN_020bbf6c(256u) || FUN_020bbf6c(16u)) {
+            g_inline_shop.storage_tab = (g_inline_shop.storage_tab + 1) & 3;
+            FUN_020c193c(0u, 2u, 0, 0u, -1);
+            return;
+        }
+        if (cnt > 0) {
+            if (FUN_020bbf94(64u)) {
+                g_inline_shop.storage_sel[t] = (g_inline_shop.storage_sel[t] > 0) ? (g_inline_shop.storage_sel[t] - 1) : (cnt - 1);
+                FUN_020c193c(0u, 2u, 0, 0u, -1);
+                return;
+            }
+            if (FUN_020bbf94(128u)) {
+                g_inline_shop.storage_sel[t] = (g_inline_shop.storage_sel[t] + 1 < cnt) ? (g_inline_shop.storage_sel[t] + 1) : 0;
+                FUN_020c193c(0u, 2u, 0, 0u, -1);
+                return;
+            }
+            if (FUN_020bbf6c(1u)) {
+                int sel = g_inline_shop.storage_sel[t];
+                int is_dep = (g_inline_shop.storage_op == 0 || g_inline_shop.storage_op == 2);
+                int is_joint = (g_inline_shop.storage_op == 2 || g_inline_shop.storage_op == 3);
+                u8 *sm = (u8 *)FUN_02086e3c();
+                if (!sm || FUN_02087138(sm) == 0) return;
+                if (g_inline_shop.storage_equipped[t][sel]) {
+                    ishop_show_info("Cannot deposit an equipped item.");
+                    return;
+                }
+                {
+                    int dst_cap = 0;
+                    u8 *src = ishop_storage_src(sm, g_inline_shop.storage_op, (int *)0);
+                    u8 *dst = ishop_storage_dst(sm, g_inline_shop.storage_op, &dst_cap);
+                    u8 *it  = (u8 *)FUN_020b00ac(src, g_inline_shop.storage_slots[t][sel]);
+                    int dst_used = FUN_020b0494(dst);
+                    if (it && dst_used >= dst_cap && !(FUN_02084900(it) && FUN_020b04f4(dst, it) != -1)) {
+                        ishop_show_info(is_dep ? (is_joint ? "Joint Trunk is full." : "Personal Trunk is full.")
+                                               : "Your pack is full.");
+                        return;
+                    }
+                    {
+                        char nbuf[32];
+                        int p = 0;
+                        nbuf[0] = '\0';
+                        if (it) FUN_0209ca8c(nbuf, it);
+                        g_inline_shop.dlg_mode = 2;
+                        g_inline_shop.dlg_cursor = 0;
+                        g_inline_shop.dlg_action = IDLG_ACT_STORAGE_MOVE;
+                        p = shop_append_str(g_inline_shop.dlg_text, (int)sizeof(g_inline_shop.dlg_text), p,
+                                            is_dep ? "Deposit " : "Withdraw ");
+                        p = shop_append_str(g_inline_shop.dlg_text, (int)sizeof(g_inline_shop.dlg_text), p,
+                                            nbuf[0] ? nbuf : "this item");
+                        shop_append_str(g_inline_shop.dlg_text, (int)sizeof(g_inline_shop.dlg_text), p,
+                                        is_dep ? (is_joint ? " to Joint Trunk?" : " to Personal Trunk?")
+                                               : (is_joint ? " from Joint Trunk?" : " from Personal Trunk?"));
+                        FUN_020c193c(0u, 0u, 0, 0u, -1);
+                    }
+                }
+                return;
+            }
+        }
+        if (FUN_020bbf6c(2u)) {
+            g_inline_shop.phase = INLINE_SHOP_ROOT;
+            FUN_020c193c(0u, 1u, 0, 0u, -1);
+            return;
+        }
+        return;
+    }
+
+    /* Phase 10: Guild Quest Counter (mode 0 — Difficulty-tabbed Quests & Free Field) */
+    if (g_inline_shop.phase == INLINE_QUEST_LIST) {
+        int dcnt = g_inline_shop.quest_diff_cnt;
+        int cnt  = g_inline_shop.quest_cnt;
+        if (dcnt > 1) {
+            if (FUN_020bbf6c(512u) || FUN_020bbf6c(32u)) {
+                g_inline_shop.quest_diff = (g_inline_shop.quest_diff + dcnt - 1) % dcnt;
+                g_inline_shop.quest_sel = 0;
+                ishop_rebuild_quest_list();
+                FUN_020c193c(0u, 2u, 0, 0u, -1);
+                return;
+            }
+            if (FUN_020bbf6c(256u) || FUN_020bbf6c(16u)) {
+                g_inline_shop.quest_diff = (g_inline_shop.quest_diff + 1) % dcnt;
+                g_inline_shop.quest_sel = 0;
+                ishop_rebuild_quest_list();
+                FUN_020c193c(0u, 2u, 0, 0u, -1);
+                return;
+            }
+        }
+        if (cnt > 0) {
+            if (FUN_020bbf94(64u)) {
+                g_inline_shop.quest_sel = (g_inline_shop.quest_sel > 0) ? (g_inline_shop.quest_sel - 1) : (cnt - 1);
+                FUN_020c193c(0u, 2u, 0, 0u, -1);
+                return;
+            }
+            if (FUN_020bbf94(128u)) {
+                g_inline_shop.quest_sel = (g_inline_shop.quest_sel + 1 < cnt) ? (g_inline_shop.quest_sel + 1) : 0;
+                FUN_020c193c(0u, 2u, 0, 0u, -1);
+                return;
+            }
+            if (FUN_020bbf6c(1u)) {
+                if (*(s32 *)(DAT_0211a3c4 + 8) >= 0) {
+                    ishop_show_info("You already have an active quest. Select 'Cancel Active Quest' first.");
+                    return;
+                }
+                {
+                    const InlineQuestEntry *q = &g_inline_shop.quests[g_inline_shop.quest_sel];
+                    const char *tstr = (const char *)(unsigned long)FUN_02032208(FUN_02031a74(), q->id, q->cat, 0, (int)q->title_idx);
+                    int p = 0;
+                    g_inline_shop.dlg_mode = 2;
+                    g_inline_shop.dlg_cursor = 0;
+                    g_inline_shop.dlg_action = IDLG_ACT_QUEST_ACCEPT;
+                    p = shop_append_str(g_inline_shop.dlg_text, (int)sizeof(g_inline_shop.dlg_text), p, "Accept ");
+                    p = shop_append_str(g_inline_shop.dlg_text, (int)sizeof(g_inline_shop.dlg_text), p,
+                                        (tstr && tstr[0]) ? tstr : "this quest");
+                    p = shop_append_str(g_inline_shop.dlg_text, (int)sizeof(g_inline_shop.dlg_text), p, " (");
+                    p = shop_append_str(g_inline_shop.dlg_text, (int)sizeof(g_inline_shop.dlg_text), p,
+                                        kDiffNames[g_inline_shop.quest_diff % 3]);
+                    shop_append_str(g_inline_shop.dlg_text, (int)sizeof(g_inline_shop.dlg_text), p, ")?");
+                    FUN_020c193c(0u, 0u, 0, 0u, -1);
+                }
+                return;
+            }
+        }
+        if (FUN_020bbf6c(2u)) {
+            g_inline_shop.phase = INLINE_SHOP_ROOT;
+            FUN_020c193c(0u, 1u, 0, 0u, -1);
+            return;
+        }
+        return;
+    }
+
+    /* Phase 11: Sewer Enemy Collector (mode 6 — 17 Enemy Parts -> Rare Weapons) */
+    if (g_inline_shop.phase == INLINE_ENEMY_LIST) {
+        int cnt = g_inline_shop.enemy_cnt;
+        if (cnt > 0) {
+            if (FUN_020bbf94(64u)) {
+                g_inline_shop.enemy_sel = (g_inline_shop.enemy_sel > 0) ? (g_inline_shop.enemy_sel - 1) : (cnt - 1);
+                FUN_020c193c(0u, 2u, 0, 0u, -1);
+                return;
+            }
+            if (FUN_020bbf94(128u)) {
+                g_inline_shop.enemy_sel = (g_inline_shop.enemy_sel + 1 < cnt) ? (g_inline_shop.enemy_sel + 1) : 0;
+                FUN_020c193c(0u, 2u, 0, 0u, -1);
+                return;
+            }
+            if (FUN_020bbf6c(1u)) {
+                InlineEnemyEntry *ent = &g_inline_shop.enemies[g_inline_shop.enemy_sel];
+                u8 *sm = (u8 *)FUN_02086e3c();
+                u8 *pdata = sm ? (u8 *)FUN_020870c4(sm) : (u8 *)0;
+                s32 meseta = pdata ? *(s32 *)(pdata + 52) : 0;
+                u8 *part_it = sm ? (u8 *)FUN_020b00ac(sm + 16, ent->bag_slot) : (u8 *)0;
+                int pqty = part_it ? FUN_020849d4(part_it) : 0;
+                int used = sm ? FUN_020b0494(sm + 16) : 0;
+                int cap  = sm ? (int)*(s16 *)(sm + 24) : 40;
+                if (meseta < ent->price) {
+                    ishop_show_info("Not enough Meseta.");
+                    return;
+                }
+                if (pqty > 1 && used >= cap) {
+                    ishop_show_info("Your pack is full.");
+                    return;
+                }
+                {
+                    u8 prev[16];
+                    char wbuf[32], pbuf[32];
+                    int p = 0;
+                    wbuf[0] = '\0'; pbuf[0] = '\0';
+                    FUN_0203955c(prev);
+                    FUN_02045990(prev, ent->out_head);
+                    FUN_0209ca8c(wbuf, prev);
+                    if (part_it) FUN_0209ca8c(pbuf, part_it);
+                    g_inline_shop.dlg_mode = 2;
+                    g_inline_shop.dlg_cursor = 0;
+                    g_inline_shop.dlg_action = IDLG_ACT_ENEMY_FORGE;
+                    p = shop_append_str(g_inline_shop.dlg_text, (int)sizeof(g_inline_shop.dlg_text), p, "Forge ");
+                    p = shop_append_str(g_inline_shop.dlg_text, (int)sizeof(g_inline_shop.dlg_text), p, wbuf[0] ? wbuf : "weapon");
+                    p = shop_append_str(g_inline_shop.dlg_text, (int)sizeof(g_inline_shop.dlg_text), p, " using ");
+                    p = shop_append_str(g_inline_shop.dlg_text, (int)sizeof(g_inline_shop.dlg_text), p, pbuf[0] ? pbuf : "Enemy Part");
+                    p = shop_append_str(g_inline_shop.dlg_text, (int)sizeof(g_inline_shop.dlg_text), p, " (");
+                    p = shop_append_int(g_inline_shop.dlg_text, (int)sizeof(g_inline_shop.dlg_text), p, ent->price);
+                    shop_append_str(g_inline_shop.dlg_text, (int)sizeof(g_inline_shop.dlg_text), p, " M)?");
+                    FUN_020c193c(0u, 0u, 0, 0u, -1);
+                }
+                return;
+            }
+        }
+        if (FUN_020bbf6c(2u)) {
+            ishop_begin_exit();
+            return;
+        }
     }
 }
 
 void psz_inline_shop_query_ui(PszShopUiState *out) {
-    static const char *const kTabNames[4] = { "Weapons", "Armor", "Units", "Items" };
+    static const char *const kTabNames[4]  = { "Weapons", "Armor", "Units", "Items" };
+    static const char *const kAttrNames[4] = { "Native", "Beast", "Machine", "Dark" };
+    static const char *const kDiffTabs[3]  = { "Normal", "Hard", "S.Hard" };
+    static const char *const kDiffFull[3]  = { "Normal", "Hard", "Super Hard" };
     u8 *sm = (u8 *)FUN_02086e3c();
     void *stat_ctx = DAT_02108d04 ? (void *)((u8 *)DAT_02108d04 + 0x20) : (void *)0;
     int fm = g_inline_shop.mode;
@@ -2775,12 +3659,19 @@ void psz_inline_shop_query_ui(PszShopUiState *out) {
 
     out->active = 1;
     out->fac_mode = fm;
-    out->currency_type = (fm == 9) ? 1 : 0;
-    if (fm == 2) shop_copy_clean(out->title, (int)sizeof(out->title), "WEAPON & ARMOR SHOP");
+    if (fm == 5) out->currency_type = 1;
+    else if (fm == 0 || fm == 1) out->currency_type = 2;
+    else out->currency_type = 0;
+
+    if (fm == 0) shop_copy_clean(out->title, (int)sizeof(out->title), "HUNTERS GUILD");
+    else if (fm == 1) shop_copy_clean(out->title, (int)sizeof(out->title), "ITEM STORAGE");
+    else if (fm == 2) shop_copy_clean(out->title, (int)sizeof(out->title), "WEAPON & ARMOR SHOP");
     else if (fm == 3) shop_copy_clean(out->title, (int)sizeof(out->title), "ITEM SHOP");
+    else if (fm == 4) shop_copy_clean(out->title, (int)sizeof(out->title), "CUSTOM SHOP");
+    else if (fm == 5) shop_copy_clean(out->title, (int)sizeof(out->title), "PHOTON COLLECTOR");
+    else if (fm == 6) shop_copy_clean(out->title, (int)sizeof(out->title), "ENEMY COLLECTOR");
     else if (fm == 7) shop_copy_clean(out->title, (int)sizeof(out->title), "RARE WEAPON SHOP");
     else if (fm == 8) shop_copy_clean(out->title, (int)sizeof(out->title), "RARE ARMOR SHOP");
-    else if (fm == 9) shop_copy_clean(out->title, (int)sizeof(out->title), "PHOTON COLLECTOR");
     else shop_copy_clean(out->title, (int)sizeof(out->title), "SHOP");
 
     if (sm && FUN_02087138(sm) != 0) {
@@ -2807,18 +3698,38 @@ void psz_inline_shop_query_ui(PszShopUiState *out) {
         shop_copy_clean(out->dialog_text, (int)sizeof(out->dialog_text), g_inline_shop.toast_text);
     }
 
+    /* ---- Root Menu ---- */
     if (g_inline_shop.phase == INLINE_SHOP_ROOT) {
         out->view_mode = 1;
-        out->root_count = 2;
         out->root_cursor = g_inline_shop.root_cursor;
-        shop_copy_clean(out->root_labels[0], (int)sizeof(out->root_labels[0]), "Buy");
-        shop_copy_clean(out->root_labels[1], (int)sizeof(out->root_labels[1]), "Sell");
+        if (fm == 0) {
+            int has_q = (*(s32 *)(DAT_0211a3c4 + 8) >= 0) ? 1 : 0;
+            out->root_count = has_q ? 3 : 2;
+            shop_copy_clean(out->root_labels[0], (int)sizeof(out->root_labels[0]), "Accept Quest");
+            shop_copy_clean(out->root_labels[1], (int)sizeof(out->root_labels[1]), "Free Field");
+            if (has_q) shop_copy_clean(out->root_labels[2], (int)sizeof(out->root_labels[2]), "Cancel Active Quest");
+        } else if (fm == 1) {
+            out->root_count = 4;
+            shop_copy_clean(out->root_labels[0], (int)sizeof(out->root_labels[0]), "Deposit -> Personal");
+            shop_copy_clean(out->root_labels[1], (int)sizeof(out->root_labels[1]), "Withdraw <- Personal");
+            shop_copy_clean(out->root_labels[2], (int)sizeof(out->root_labels[2]), "Deposit -> Joint");
+            shop_copy_clean(out->root_labels[3], (int)sizeof(out->root_labels[3]), "Withdraw <- Joint");
+        } else if (fm == 4) {
+            out->root_count = 2;
+            shop_copy_clean(out->root_labels[0], (int)sizeof(out->root_labels[0]), "Element Boost");
+            shop_copy_clean(out->root_labels[1], (int)sizeof(out->root_labels[1]), "Fortify Weapon");
+        } else {
+            out->root_count = 2;
+            shop_copy_clean(out->root_labels[0], (int)sizeof(out->root_labels[0]), "Buy");
+            shop_copy_clean(out->root_labels[1], (int)sizeof(out->root_labels[1]), "Sell");
+        }
         if (!out->dialog_text[0]) {
             shop_copy_clean(out->dialog_text, (int)sizeof(out->dialog_text), ishop_greeting(fm));
         }
         return;
     }
 
+    /* ---- Buy / Photon Collector ---- */
     if (g_inline_shop.phase == INLINE_SHOP_BUY) {
         int cnt = (g_inline_shop.catalog_ready == 1) ? FUN_overlay_12__021344e4() : 0;
         int sel = g_inline_shop.buy_sel;
@@ -2839,10 +3750,10 @@ void psz_inline_shop_query_ui(PszShopUiState *out) {
             out->tab_count = 1;
             out->active_tab = 0;
             shop_copy_clean(out->tab_labels[0], (int)sizeof(out->tab_labels[0]),
-                            fm == 3 ? "Items" : (fm == 7 ? "Weapons" : (fm == 8 ? "Armor" : (fm == 9 ? "Exchange" : "Items"))));
+                            fm == 3 ? "Items" : (fm == 7 ? "Weapons" : (fm == 8 ? "Armor" : (fm == 5 ? "Exchange" : "Items"))));
         }
         shop_copy_clean(out->action_label, (int)sizeof(out->action_label),
-                        fm == 9 ? "Exchange" : "Buy");
+                        fm == 5 ? "Exchange" : "Buy");
         out->item_count = cnt;
         out->sel = sel;
         if (cnt > PSZ_SHOP_MAX_ITEMS) {
@@ -2866,7 +3777,7 @@ void psz_inline_shop_query_ui(PszShopUiState *out) {
             r->category = row[0];
             r->rarity = (u8)shop_item_rarity(row);
             r->equipped = 0u;
-            r->affordable = (fm == 9) ? ((out->photon_drops >= price) ? 1u : 0u)
+            r->affordable = (fm == 5) ? ((out->photon_drops >= price) ? 1u : 0u)
                                       : ((out->meseta >= price) ? 1u : 0u);
         }
         if (cnt > 0) {
@@ -2876,6 +3787,7 @@ void psz_inline_shop_query_ui(PszShopUiState *out) {
         return;
     }
 
+    /* ---- Sell Inventory ---- */
     if (g_inline_shop.phase == INLINE_SHOP_SELL) {
         int t = g_inline_shop.sell_tab;
         int cnt = g_inline_shop.sell_counts[t];
@@ -2924,6 +3836,352 @@ void psz_inline_shop_query_ui(PszShopUiState *out) {
                 ishop_fill_detail(out, it, g_inline_shop.sell_prices[t][sel], 0, 0, sm, stat_ctx);
                 if (g_inline_shop.sell_equipped[t][sel]) out->sel_can_act = 0;
             }
+        }
+        return;
+    }
+
+    /* ---- Custom Shop (mode 4) — Step 1: Eligible Weapons ---- */
+    if (g_inline_shop.phase == INLINE_CUSTOM_WEAPON) {
+        int cnt = g_inline_shop.custom_weap_cnt;
+        int sel = g_inline_shop.custom_weap_sel;
+        int n = (cnt > PSZ_SHOP_MAX_ITEMS) ? PSZ_SHOP_MAX_ITEMS : cnt;
+        int i;
+        out->view_mode = 2;
+        out->currency_type = 0;
+        out->list_has_focus = (g_inline_shop.dlg_mode == 0) ? 1 : 0;
+        out->tab_count = 1;
+        out->active_tab = 0;
+        shop_copy_clean(out->tab_labels[0], (int)sizeof(out->tab_labels[0]),
+                        g_inline_shop.custom_op == 0 ? "Element Boost" : "Fortify Weapon");
+        shop_copy_clean(out->action_label, (int)sizeof(out->action_label), "Select");
+        out->item_count = cnt;
+        out->sel = sel;
+        out->row_base = 0;
+        out->row_count = n;
+        for (i = 0; i < n; i++) {
+            u8 *it = sm ? (u8 *)FUN_020b00ac(sm + 16, g_inline_shop.custom_weap_slots[i]) : (u8 *)0;
+            PszShopItemRow *r = &out->items[i];
+            char nbuf[32];
+            nbuf[0] = '\0';
+            if (it && FUN_0209ca8c(nbuf, it) == 1) shop_copy_clean(r->name, (int)sizeof(r->name), nbuf);
+            else shop_copy_clean(r->name, (int)sizeof(r->name), "---");
+            r->price = g_inline_shop.custom_weap_fees[i];
+            r->qty = 0;
+            r->category = 0u;
+            r->rarity = (u8)shop_item_rarity(it);
+            r->equipped = g_inline_shop.custom_weap_eq[i];
+            r->affordable = (out->meseta >= r->price) ? 1u : 0u;
+        }
+        if (cnt > 0 && sm) {
+            u8 *it = (u8 *)FUN_020b00ac(sm + 16, g_inline_shop.custom_weap_slots[sel]);
+            s32 fee = g_inline_shop.custom_weap_fees[sel];
+            if (it) {
+                ishop_fill_detail(out, it, fee, 1, 0, sm, stat_ctx);
+                if (g_inline_shop.custom_op == 1) {
+                    /* Replace detail stats with current weapon attributes + fee for Fortify clarity */
+                    int k;
+                    out->stat_count = 0;
+                    for (k = 0; k < 4; k++) {
+                        char pbuf[16];
+                        int v = FUN_02089928(it, (u32)(k + 1));
+                        int p = shop_append_int(pbuf, (int)sizeof(pbuf), 0, v);
+                        shop_append_str(pbuf, (int)sizeof(pbuf), p, "%");
+                        shop_add_stat(out, kAttrNames[k], pbuf, v > 0 ? 1 : 0);
+                    }
+                    {
+                        char fbuf[20];
+                        int p = shop_append_int(fbuf, (int)sizeof(fbuf), 0, fee);
+                        shop_append_str(fbuf, (int)sizeof(fbuf), p, " M");
+                        shop_add_stat(out, "Fee", fbuf, 0);
+                    }
+                }
+            }
+        } else if (!out->dialog_text[0]) {
+            shop_copy_clean(out->dialog_text, (int)sizeof(out->dialog_text),
+                            g_inline_shop.custom_op == 0
+                            ? "No weapons eligible for Element Boost in your pack."
+                            : "No max-ground weapons eligible for Fortify in your pack.");
+        }
+        return;
+    }
+
+    /* ---- Custom Shop (mode 4) — Step 2: Material or Attribute Picker ---- */
+    if (g_inline_shop.phase == INLINE_CUSTOM_SUB) {
+        u8 *weap = sm ? (u8 *)FUN_020b00ac(sm + 16, g_inline_shop.custom_chosen_slot) : (u8 *)0;
+        char wname[32];
+        wname[0] = '\0';
+        if (weap) FUN_0209ca8c(wname, weap);
+
+        out->view_mode = 2;
+        out->currency_type = 0;
+        out->list_has_focus = (g_inline_shop.dlg_mode == 0) ? 1 : 0;
+        out->tab_count = 1;
+        out->active_tab = 0;
+
+        if (g_inline_shop.custom_op == 0) {
+            int cnt = g_inline_shop.custom_mat_cnt;
+            int sel = g_inline_shop.custom_mat_sel;
+            int n = (cnt > PSZ_SHOP_MAX_ITEMS) ? PSZ_SHOP_MAX_ITEMS : cnt;
+            int i;
+            shop_copy_clean(out->tab_labels[0], (int)sizeof(out->tab_labels[0]), "Choose Element");
+            shop_copy_clean(out->action_label, (int)sizeof(out->action_label), "Boost");
+            out->item_count = cnt;
+            out->sel = sel;
+            out->row_base = 0;
+            out->row_count = n;
+            for (i = 0; i < n; i++) {
+                u8 *mat = sm ? (u8 *)FUN_020b00ac(sm + 16, g_inline_shop.custom_mat_slots[i]) : (u8 *)0;
+                PszShopItemRow *r = &out->items[i];
+                char mbuf[32];
+                mbuf[0] = '\0';
+                if (mat && FUN_0209ca8c(mbuf, mat) == 1) shop_copy_clean(r->name, (int)sizeof(r->name), mbuf);
+                else shop_copy_clean(r->name, (int)sizeof(r->name), "Element");
+                r->price = g_inline_shop.custom_chosen_fee;
+                r->qty = mat ? FUN_020849d4(mat) : 1;
+                r->category = 3u;
+                r->rarity = (u8)shop_item_rarity(mat);
+                r->equipped = 0u;
+                r->affordable = (out->meseta >= g_inline_shop.custom_chosen_fee) ? 1u : 0u;
+            }
+            if (cnt > 0 && sm) {
+                u8 *mat = (u8 *)FUN_020b00ac(sm + 16, g_inline_shop.custom_mat_slots[sel]);
+                if (mat) {
+                    ishop_fill_detail(out, mat, g_inline_shop.custom_chosen_fee, 1, 0, sm, stat_ctx);
+                    shop_add_stat(out, "Weapon", wname[0] ? wname : "---", 0);
+                }
+            }
+        } else {
+            int sel = g_inline_shop.custom_attr_sel;
+            int k;
+            shop_copy_clean(out->tab_labels[0], (int)sizeof(out->tab_labels[0]), "Choose Attribute");
+            shop_copy_clean(out->action_label, (int)sizeof(out->action_label), "Fortify");
+            out->item_count = 4;
+            out->sel = sel;
+            out->row_base = 0;
+            out->row_count = 4;
+            for (k = 0; k < 4; k++) {
+                PszShopItemRow *r = &out->items[k];
+                int cur = weap ? FUN_02089928(weap, (u32)(k + 1)) : 0;
+                int p = 0;
+                p = shop_append_str(r->name, (int)sizeof(r->name), p, kAttrNames[k]);
+                p = shop_append_str(r->name, (int)sizeof(r->name), p, " (");
+                p = shop_append_int(r->name, (int)sizeof(r->name), p, cur);
+                shop_append_str(r->name, (int)sizeof(r->name), p, "%)");
+                r->price = g_inline_shop.custom_chosen_fee;
+                r->qty = 0;
+                r->category = 0u;
+                r->rarity = (u8)(cur >= 30 ? 4u : 1u);
+                r->equipped = 0u;
+                r->affordable = (cur < 65 && out->meseta >= g_inline_shop.custom_chosen_fee) ? 1u : 0u;
+            }
+            shop_copy_clean(out->sel_name, (int)sizeof(out->sel_name), wname[0] ? wname : "Weapon");
+            shop_copy_clean(out->sel_subtitle, (int)sizeof(out->sel_subtitle), "Fortify Attribute");
+            shop_copy_clean(out->sel_desc, (int)sizeof(out->sel_desc),
+                            "Raises the selected enemy-type bonus by +5%, +10%, or +15% (max 65%).");
+            out->sel_price = g_inline_shop.custom_chosen_fee;
+            out->sel_rarity = weap ? shop_item_rarity(weap) : 1;
+            {
+                int cur = weap ? FUN_02089928(weap, (u32)(sel + 1)) : 0;
+                out->sel_can_act = (cur < 65 && out->meseta >= g_inline_shop.custom_chosen_fee) ? 1 : 0;
+            }
+            for (k = 0; k < 4; k++) {
+                char pbuf[16];
+                int v = weap ? FUN_02089928(weap, (u32)(k + 1)) : 0;
+                int p = shop_append_int(pbuf, (int)sizeof(pbuf), 0, v);
+                shop_append_str(pbuf, (int)sizeof(pbuf), p, "%");
+                shop_add_stat(out, kAttrNames[k], pbuf, (k == sel) ? 1 : 0);
+            }
+            {
+                char fbuf[20];
+                int p = shop_append_int(fbuf, (int)sizeof(fbuf), 0, g_inline_shop.custom_chosen_fee);
+                shop_append_str(fbuf, (int)sizeof(fbuf), p, " M");
+                shop_add_stat(out, "Fee", fbuf, 0);
+            }
+        }
+        return;
+    }
+
+    /* ---- Item Storage (mode 1) ---- */
+    if (g_inline_shop.phase == INLINE_STORAGE_LIST) {
+        int t = g_inline_shop.storage_tab;
+        int cnt = g_inline_shop.storage_counts[t];
+        int sel = g_inline_shop.storage_sel[t];
+        int is_dep = (g_inline_shop.storage_op == 0 || g_inline_shop.storage_op == 2);
+        int is_joint = (g_inline_shop.storage_op == 2 || g_inline_shop.storage_op == 3);
+        int base = 0, n = cnt, i;
+        u8 *src = sm ? ishop_storage_src(sm, g_inline_shop.storage_op, (int *)0) : (u8 *)0;
+        if (sel < 0) sel = 0;
+        if (cnt > 0 && sel >= cnt) sel = cnt - 1;
+
+        out->view_mode = 2;
+        out->currency_type = 2;
+        out->list_has_focus = (g_inline_shop.dlg_mode == 0) ? 1 : 0;
+        shop_copy_clean(out->title, (int)sizeof(out->title),
+                        is_joint ? (is_dep ? "DEPOSIT -> JOINT" : "WITHDRAW <- JOINT")
+                                 : (is_dep ? "DEPOSIT -> PERSONAL" : "WITHDRAW <- PERSONAL"));
+        out->tab_count = 4;
+        out->active_tab = t;
+        for (i = 0; i < 4; i++) {
+            shop_copy_clean(out->tab_labels[i], (int)sizeof(out->tab_labels[i]), kTabNames[i]);
+        }
+        shop_copy_clean(out->action_label, (int)sizeof(out->action_label), is_dep ? "Deposit" : "Withdraw");
+        out->item_count = cnt;
+        out->sel = sel;
+        if (cnt > PSZ_SHOP_MAX_ITEMS) {
+            base = sel - (PSZ_SHOP_MAX_ITEMS / 2);
+            if (base < 0) base = 0;
+            if (base + PSZ_SHOP_MAX_ITEMS > cnt) base = cnt - PSZ_SHOP_MAX_ITEMS;
+            n = PSZ_SHOP_MAX_ITEMS;
+        }
+        out->row_base = base;
+        out->row_count = n;
+        for (i = 0; i < n; i++) {
+            int idx = base + i;
+            u8 *it = src ? (u8 *)FUN_020b00ac(src, g_inline_shop.storage_slots[t][idx]) : (u8 *)0;
+            PszShopItemRow *r = &out->items[i];
+            char nbuf[32];
+            nbuf[0] = '\0';
+            if (it && FUN_0209ca8c(nbuf, it) == 1) shop_copy_clean(r->name, (int)sizeof(r->name), nbuf);
+            else shop_copy_clean(r->name, (int)sizeof(r->name), "---");
+            r->price = 0;
+            r->qty = (it && FUN_02084900(it)) ? FUN_020849d4(it) : 0;
+            r->category = it ? it[0] : 3u;
+            r->rarity = (u8)shop_item_rarity(it);
+            r->equipped = g_inline_shop.storage_equipped[t][idx];
+            r->affordable = (r->equipped == 0u) ? 1u : 0u;
+        }
+        if (cnt > 0 && src && sm) {
+            u8 *it = (u8 *)FUN_020b00ac(src, g_inline_shop.storage_slots[t][sel]);
+            if (it) {
+                ishop_fill_detail(out, it, 0, 0, 2, sm, stat_ctx);
+                if (g_inline_shop.storage_equipped[t][sel]) out->sel_can_act = 0;
+                {
+                    u8 *tbox = is_joint ? (sm + 40) : (sm + 28);
+                    int tused = FUN_020b0494(tbox);
+                    int tcap  = (int)*(s16 *)(tbox + 8);
+                    char tbuf[20];
+                    int p = shop_append_int(tbuf, (int)sizeof(tbuf), 0, tused);
+                    p = shop_append_str(tbuf, (int)sizeof(tbuf), p, "/");
+                    shop_append_int(tbuf, (int)sizeof(tbuf), p, tcap);
+                    shop_add_stat(out, is_joint ? "Joint" : "Personal", tbuf, 0);
+                }
+            }
+        }
+        return;
+    }
+
+    /* ---- Guild Quest Counter (mode 0) ---- */
+    if (g_inline_shop.phase == INLINE_QUEST_LIST) {
+        int dcnt = g_inline_shop.quest_diff_cnt;
+        int cnt  = g_inline_shop.quest_cnt;
+        int sel  = g_inline_shop.quest_sel;
+        int n = (cnt > PSZ_SHOP_MAX_ITEMS) ? PSZ_SHOP_MAX_ITEMS : cnt;
+        int i;
+        u8 *qm = (u8 *)FUN_02031a74();
+        int has_active = (*(s32 *)(DAT_0211a3c4 + 8) >= 0) ? 1 : 0;
+
+        out->view_mode = 2;
+        out->currency_type = 2;
+        out->list_has_focus = (g_inline_shop.dlg_mode == 0) ? 1 : 0;
+        shop_copy_clean(out->title, (int)sizeof(out->title),
+                        g_inline_shop.quest_mode == 0 ? "ACCEPT QUEST" : "FREE FIELD");
+        out->tab_count = (dcnt >= 1 && dcnt <= 3) ? dcnt : 1;
+        out->active_tab = g_inline_shop.quest_diff;
+        for (i = 0; i < out->tab_count; i++) {
+            shop_copy_clean(out->tab_labels[i], (int)sizeof(out->tab_labels[i]), kDiffTabs[i]);
+        }
+        shop_copy_clean(out->action_label, (int)sizeof(out->action_label), "Accept");
+        out->item_count = cnt;
+        out->sel = sel;
+        out->row_base = 0;
+        out->row_count = n;
+        for (i = 0; i < n; i++) {
+            const InlineQuestEntry *q = &g_inline_shop.quests[i];
+            PszShopItemRow *r = &out->items[i];
+            const char *tstr = qm ? (const char *)(unsigned long)FUN_02032208(qm, q->id, q->cat, 0, (int)q->title_idx) : (const char *)0;
+            shop_copy_clean(r->name, (int)sizeof(r->name), (tstr && tstr[0]) ? tstr : "Quest");
+            r->price = 0;
+            r->qty = 0;
+            r->category = (u8)q->cat;
+            r->rarity = q->stars;
+            r->equipped = q->cleared; /* Displays badge for cleared quests */
+            r->affordable = has_active ? 0u : 1u;
+        }
+        if (cnt > 0) {
+            const InlineQuestEntry *q = &g_inline_shop.quests[sel];
+            const char *tstr = qm ? (const char *)(unsigned long)FUN_02032208(qm, q->id, q->cat, 0, (int)q->title_idx) : (const char *)0;
+            const char *dstr = qm ? (const char *)(unsigned long)FUN_02032208(qm, q->id, q->cat, 1, (int)q->desc_idx) : (const char *)0;
+            const char *ctype = (q->cat == 1) ? "Story Mission" : ((q->cat == 2) ? "Side Quest" : "Free Field");
+            int p = 0;
+            shop_copy_clean(out->sel_name, (int)sizeof(out->sel_name), (tstr && tstr[0]) ? tstr : "Quest");
+            p = shop_append_str(out->sel_subtitle, (int)sizeof(out->sel_subtitle), p, ctype);
+            p = shop_append_str(out->sel_subtitle, (int)sizeof(out->sel_subtitle), p, "  R");
+            shop_append_int(out->sel_subtitle, (int)sizeof(out->sel_subtitle), p, (s32)q->stars);
+            shop_copy_clean(out->sel_desc, (int)sizeof(out->sel_desc), (dstr && dstr[0]) ? dstr : "Head to the Teleporter after accepting.");
+            out->sel_rarity = (s32)q->stars;
+            out->sel_can_act = has_active ? 0 : 1;
+            shop_add_stat(out, "Difficulty", kDiffFull[g_inline_shop.quest_diff % 3], 0);
+            shop_add_stat(out, "Category", ctype, 0);
+            shop_add_stat(out, "Status",
+                          has_active ? "Quest Active" : (q->cleared ? "Cleared" : "Available"),
+                          q->cleared ? 1 : (has_active ? -1 : 0));
+        } else if (!out->dialog_text[0]) {
+            shop_copy_clean(out->dialog_text, (int)sizeof(out->dialog_text),
+                            "No quests currently available in this category.");
+        }
+        return;
+    }
+
+    /* ---- Sewer Enemy Collector (mode 6) ---- */
+    if (g_inline_shop.phase == INLINE_ENEMY_LIST) {
+        int cnt = g_inline_shop.enemy_cnt;
+        int sel = g_inline_shop.enemy_sel;
+        int i;
+        out->view_mode = 2;
+        out->currency_type = 0;
+        out->list_has_focus = (g_inline_shop.dlg_mode == 0) ? 1 : 0;
+        out->tab_count = 1;
+        out->active_tab = 0;
+        shop_copy_clean(out->tab_labels[0], (int)sizeof(out->tab_labels[0]), "Enemy Parts");
+        shop_copy_clean(out->action_label, (int)sizeof(out->action_label), "Forge");
+        out->item_count = cnt;
+        out->sel = sel;
+        out->row_base = 0;
+        out->row_count = cnt;
+        for (i = 0; i < cnt; i++) {
+            InlineEnemyEntry *ent = &g_inline_shop.enemies[i];
+            PszShopItemRow *r = &out->items[i];
+            u8 prev[16];
+            char wbuf[32];
+            wbuf[0] = '\0';
+            FUN_0203955c(prev);
+            FUN_02045990(prev, ent->out_head);
+            if (FUN_0209ca8c(wbuf, prev) == 1) shop_copy_clean(r->name, (int)sizeof(r->name), wbuf);
+            else shop_copy_clean(r->name, (int)sizeof(r->name), "Enemy Weapon");
+            r->price = ent->price;
+            r->qty = 0;
+            r->category = prev[0];
+            r->rarity = (u8)shop_item_rarity(prev);
+            r->equipped = 0u;
+            r->affordable = (out->meseta >= ent->price) ? 1u : 0u;
+        }
+        if (cnt > 0 && sm) {
+            InlineEnemyEntry *ent = &g_inline_shop.enemies[sel];
+            u8 prev[16];
+            u8 *part_it = (u8 *)FUN_020b00ac(sm + 16, ent->bag_slot);
+            FUN_0203955c(prev);
+            FUN_02045990(prev, ent->out_head);
+            ishop_fill_detail(out, prev, ent->price, 1, 0, sm, stat_ctx);
+            if (part_it) {
+                char pbuf[32];
+                pbuf[0] = '\0';
+                if (FUN_0209ca8c(pbuf, part_it) == 1) {
+                    shop_add_stat(out, "Part Used", pbuf, 0);
+                }
+            }
+        } else if (!out->dialog_text[0]) {
+            shop_copy_clean(out->dialog_text, (int)sizeof(out->dialog_text),
+                            "No Enemy Parts in your pack. Defeat monsters to collect parts!");
         }
     }
 }
@@ -3023,25 +4281,24 @@ void psz_inline_shop_render_3d(u8 *s, int is_midpoint) {
 }
 
 /* Override 0x02076d20: City Facility Counter/NPC interactable callback.
- * - Weapon & Armor Shop (2), Item Shop (3), Rare Shops (7, 8), and Photon Collector (9)
- *   run 100% seamlessly IN-GAME inside Dairon City (GS == 1) with live 3D camera glide,
- *   invisible player, and live 60 FPS animated 3D NPC!
- * - Guild Counter (0), Storage (1), Custom Shop (4), Title Collector (5), and Password (6)
- *   smoothly glide the camera in front of the NPC + hide the player first before handing off
- *   to GS == 8 so even those counters frame the NPC cleanly with zero flash! */
+ * - Modes 0..8 (Guild Quest Counter, Item Storage, Weapon/Armor Shop, Item Shop,
+ *   Custom Shop, Sewer Photon Collector, Sewer Enemy Collector, Rare Weapon/Armor Shops)
+ *   ALL run 100% seamlessly IN-GAME inside Dairon City / Sewer (GS == 1) with live 3D
+ *   camera glide, invisible player, and live 60 FPS animated 3D NPC!
+ * - Mode 9 (Title Collector / Records) smoothly glides the camera first, then enters GS == 8. */
 void FUN_02076d20(u32 *self) {
     if (!self || self[18] != 0u) return;
     {
         s8 *child = (s8 *)(unsigned long)self[17];
         int mode = child ? (int)child[4] : -1;
-        if (mode == 2 || mode == 3 || mode == 7 || mode == 8 || mode == 9) {
+        if (mode >= 0 && mode <= 8) {
             if (!psz_inline_shop_cam_active()) {
                 self[18] = 1u;
                 psz_inline_shop_open(mode, self, 0);
             }
             return;
         }
-        if (mode >= 0 && mode <= 9) {
+        if (mode == 9) {
             if (!psz_inline_shop_cam_active()) {
                 self[18] = 1u;
                 psz_inline_shop_open(mode, self, 1);

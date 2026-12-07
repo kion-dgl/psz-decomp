@@ -1632,9 +1632,15 @@ extern void *DAT_02108cf4;
 extern u8    UNK_020fa130[];
 extern void *DAT_02108c74[];
 extern u8    DAT_020f8e08[];
+extern u8    DAT_0211a3c4[];
 extern void *FUN_020352a4(void *, u32);
 extern int   FUN_02033594(void *, u32);
 extern void  FUN_02076d20(u32 *);
+extern void *FUN_0203955c(void *);
+extern void *FUN_02045990(void *, const void *);
+extern int   FUN_020b028c(void *, void *, int);
+extern int   FUN_020b0494(void *);
+extern void  FUN_02084a1c(void *, int);
 extern u32   psz_port_query_shop_ui(void);
 extern int   psz_inline_shop_cam_active(void);
 
@@ -1642,6 +1648,22 @@ static int g_is_phase = 0;
 static int g_is_timer = 0;
 static u8 *g_is_fac_m2 = (u8 *)0;
 static u8 *g_is_fac_m3 = (u8 *)0;
+static u8 *g_is_fac_m4 = (u8 *)0;
+static u32 g_is_fake_trig[20];
+static s8  g_is_fake_child[16];
+
+static void ishop_verify_open_mode(int mode, u8 *real_fac) {
+    if (real_fac) {
+        FUN_02076d20((u32 *)real_fac);
+    } else {
+        int i;
+        for (i = 0; i < 20; i++) g_is_fake_trig[i] = 0u;
+        for (i = 0; i < 16; i++) g_is_fake_child[i] = 0;
+        g_is_fake_child[4] = (s8)mode;
+        g_is_fake_trig[17] = (u32)(unsigned long)g_is_fake_child;
+        FUN_02076d20(g_is_fake_trig);
+    }
+}
 
 static u32 tick_verify_inlineshop(void) {
     int gs = get_cur_gs();
@@ -1650,6 +1672,9 @@ static u32 tick_verify_inlineshop(void) {
 
     if (g_is_phase == 0) {
         int i;
+        u32 cc = *(volatile u32 *)0x04000350u;
+        u16 pal0 = *(volatile u16 *)0x05000000u;
+        vlogf_iii("[ISHOP-TEST] Dairon CLEAR_COLOR=0x%x pal0=0x%x gs=%d", (int)cc, (int)pal0, gs);
         if (DAT_02108cf4) {
             for (i = 0; i < 645; i++) {
                 u8 *o = (u8 *)FUN_020352a4(DAT_02108cf4, (u32)i);
@@ -1659,10 +1684,28 @@ static u32 tick_verify_inlineshop(void) {
                 int mode = child ? (int)child[4] : -1;
                 if (mode == 2) g_is_fac_m2 = fac;
                 if (mode == 3) g_is_fac_m3 = fac;
+                if (mode == 4) g_is_fac_m4 = fac;
+            }
+        }
+        /* Ensure player has Meseta + a max-ground weapon for Fortify Weapon test */
+        {
+            u8 *sm = (u8 *)FUN_02086e3c();
+            if (sm && FUN_02087138(sm) != 0) {
+                u8 *pdata = (u8 *)FUN_020870c4(sm);
+                int k;
+                if (pdata && *(s32 *)(pdata + 52) < 50000) *(s32 *)(pdata + 52) = 50000;
+                for (k = 0; k < 40; k++) {
+                    u8 *it = (u8 *)FUN_020b00ac(sm + 16, k);
+                    if (it && it[0] == 0u && it[1] != 17u) {
+                        /* Set grind to 60 (max grind) & clear fortified bit 0x1000 */
+                        *(u32 *)(it + 4) = (*(u32 *)(it + 4) & 0x01ffffffu) | (60u << 25);
+                        *(u32 *)(it + 8) &= ~0x1000u;
+                        break;
+                    }
+                }
             }
         }
         if (g_is_fac_m2 && pl) {
-            /* Place player in front of Weapon & Armor Shop NPC (-23679, 0, 82670) */
             *(s32 *)(pl + 0x9c) = -17500;
             *(s32 *)(pl + 0xa0) = 0;
             *(s32 *)(pl + 0xa4) = 82670;
@@ -1672,47 +1715,40 @@ static u32 tick_verify_inlineshop(void) {
         return 0u;
     }
 
-    /* Phase 1: Verify mode == 2 (Weapon & Armor Shop: Root -> Buy -> Weapons / Armor / Units tabs -> Exit) */
+    /* Phase 1: mode == 2 (Weapon & Armor Shop: Weapons / Armor / Units tabs -> Exit) */
     if (g_is_phase == 1) {
-        if (g_is_timer == 8 && g_is_fac_m2) FUN_02076d20((u32 *)g_is_fac_m2);
-        if (g_is_timer == 35) return BTN_A; /* Root -> Buy (Weapons tab 0) */
+        if (g_is_timer == 8) ishop_verify_open_mode(2, g_is_fac_m2);
+        if (g_is_timer == 35) return BTN_A;
         if (g_is_timer == 55) {
             s32 *sh = (s32 *)(unsigned long)psz_port_query_shop_ui();
             vlogf_iii("[ISHOP-TEST] M2 WEAPONS gs=%d view=%d items=%d", gs, sh ? sh[2] : -1, sh ? sh[12] : -1);
             if (!sh || gs != 1 || sh[2] != 2 || sh[12] < 1) return VERIFY_DONE_FAIL;
-            return BTN_RIGHT; /* Switch to Armor tab 1 */
+            return BTN_RIGHT;
         }
         if (g_is_timer == 75) {
             s32 *sh = (s32 *)(unsigned long)psz_port_query_shop_ui();
             vlogf_iii("[ISHOP-TEST] M2 ARMOR   gs=%d tab=%d items=%d", gs, sh ? sh[11] : -1, sh ? sh[12] : -1);
             if (!sh || gs != 1 || sh[11] != 1 || sh[12] < 1) return VERIFY_DONE_FAIL;
-            return BTN_RIGHT; /* Switch to Units tab 2 */
+            return BTN_RIGHT;
         }
         if (g_is_timer == 95) {
             s32 *sh = (s32 *)(unsigned long)psz_port_query_shop_ui();
             vlogf_iii("[ISHOP-TEST] M2 UNITS   gs=%d tab=%d items=%d", gs, sh ? sh[11] : -1, sh ? sh[12] : -1);
             if (!sh || gs != 1 || sh[11] != 2 || sh[12] < 1) return VERIFY_DONE_FAIL;
-            return BTN_B; /* Buy -> Root */
+            return BTN_B;
         }
-        if (g_is_timer == 105) return BTN_B; /* Root -> Exiting glide */
+        if (g_is_timer == 105) return BTN_B;
         if (g_is_timer == 135) {
             if (psz_inline_shop_cam_active()) return VERIFY_DONE_FAIL;
-            vlog("[ISHOP-TEST] M2 exited cleanly back to live gameplay!");
-            if (g_is_fac_m3 && pl) {
-                *(s32 *)(pl + 0x9c) = -42000;
-                *(s32 *)(pl + 0xa0) = 0;
-                *(s32 *)(pl + 0xa4) = 123515;
-            }
-            g_is_phase = 2;
-            g_is_timer = 0;
+            g_is_phase = 2; g_is_timer = 0;
         }
         return 0u;
     }
 
-    /* Phase 2: Verify mode == 3 (Item Shop: Root -> Buy -> Exit) */
+    /* Phase 2: mode == 3 (Item Shop) */
     if (g_is_phase == 2) {
-        if (g_is_timer == 8 && g_is_fac_m3) FUN_02076d20((u32 *)g_is_fac_m3);
-        if (g_is_timer == 35) return BTN_A; /* Root -> Buy */
+        if (g_is_timer == 8) ishop_verify_open_mode(3, g_is_fac_m3);
+        if (g_is_timer == 35) return BTN_A;
         if (g_is_timer == 55) {
             s32 *sh = (s32 *)(unsigned long)psz_port_query_shop_ui();
             vlogf_iii("[ISHOP-TEST] M3 ITEMS   gs=%d view=%d items=%d", gs, sh ? sh[2] : -1, sh ? sh[12] : -1);
@@ -1722,7 +1758,152 @@ static u32 tick_verify_inlineshop(void) {
         if (g_is_timer == 65) return BTN_B;
         if (g_is_timer == 95) {
             if (psz_inline_shop_cam_active()) return VERIFY_DONE_FAIL;
-            vlog("[VERIFY PASS] INLINE 3D SHOPS (Mode 2 Weapons/Armor/Units + Mode 3 Item Shop) ALL PASSED!");
+            g_is_phase = 3; g_is_timer = 0;
+        }
+        return 0u;
+    }
+
+    /* Phase 3: mode == 4 (Custom Shop: Fortify Weapon -> Pick weapon -> Pick Native -> Confirm -> Exit) */
+    if (g_is_phase == 3) {
+        if (g_is_timer == 8) ishop_verify_open_mode(4, g_is_fac_m4);
+        if (g_is_timer == 30) return BTN_DOWN; /* Root: Element Boost -> Fortify Weapon */
+        if (g_is_timer == 38) return BTN_A;    /* Enter Fortify Weapon list */
+        if (g_is_timer == 48) {
+            s32 *sh = (s32 *)(unsigned long)psz_port_query_shop_ui();
+            vlogf_iii("[ISHOP-TEST] M4 CUSTOM  gs=%d view=%d weaps=%d", gs, sh ? sh[2] : -1, sh ? sh[12] : -1);
+            if (!sh || gs != 1 || sh[2] != 2 || sh[12] < 1) return VERIFY_DONE_FAIL;
+            return BTN_A; /* Select weapon 0 -> Attribute picker */
+        }
+        if (g_is_timer == 58) {
+            s32 *sh = (s32 *)(unsigned long)psz_port_query_shop_ui();
+            vlogf_iii("[ISHOP-TEST] M4 ATTRS   gs=%d view=%d attrs=%d", gs, sh ? sh[2] : -1, sh ? sh[12] : -1);
+            if (!sh || gs != 1 || sh[2] != 2 || sh[12] != 4) return VERIFY_DONE_FAIL;
+            return BTN_A; /* Open Fortify confirm */
+        }
+        if (g_is_timer == 66) return BTN_A; /* Confirm Yes -> Fortify! */
+        if (g_is_timer == 76) return BTN_B; /* Back to Root */
+        if (g_is_timer == 84) return BTN_B; /* Exit Custom Shop */
+        if (g_is_timer == 115) {
+            if (psz_inline_shop_cam_active()) return VERIFY_DONE_FAIL;
+            g_is_phase = 4; g_is_timer = 0;
+        }
+        return 0u;
+    }
+
+    /* Phase 4: mode == 1 (Item Storage: Deposit -> Personal Trunk -> Withdraw back -> Exit) */
+    if (g_is_phase == 4) {
+        if (g_is_timer == 8) ishop_verify_open_mode(1, (u8 *)0);
+        if (g_is_timer == 30) return BTN_A;     /* Root[0] Deposit -> Personal */
+        if (g_is_timer == 38) return BTN_LEFT;  /* Tab 0 (Weapons) -> Tab 3 (Items) */
+        if (g_is_timer == 46) {
+            s32 *sh = (s32 *)(unsigned long)psz_port_query_shop_ui();
+            vlogf_iii("[ISHOP-TEST] M1 DEP     gs=%d tab=%d items=%d", gs, sh ? sh[11] : -1, sh ? sh[12] : -1);
+            if (!sh || gs != 1 || sh[2] != 2 || sh[12] < 1) return VERIFY_DONE_FAIL;
+            return BTN_A; /* Open Deposit confirm */
+        }
+        if (g_is_timer == 54) return BTN_A;     /* Confirm Yes -> Deposit! */
+        if (g_is_timer == 64) {
+            u8 *sm = (u8 *)FUN_02086e3c();
+            int pused = sm ? FUN_020b0494(sm + 28) : 0;
+            vlogf_ii("[ISHOP-TEST] M1 TRUNK   gs=%d personal_used=%d", gs, pused);
+            if (pused < 1) return VERIFY_DONE_FAIL;
+            return BTN_B; /* Back to Root */
+        }
+        if (g_is_timer == 72) return BTN_DOWN;  /* Root[1] Withdraw <- Personal */
+        if (g_is_timer == 80) return BTN_A;     /* Enter Withdraw (Tab 0 Weapons — never stack-max!) */
+        if (g_is_timer == 88) {
+            s32 *sh = (s32 *)(unsigned long)psz_port_query_shop_ui();
+            vlogf_iii("[ISHOP-TEST] M1 WDR     gs=%d tab=%d items=%d", gs, sh ? sh[11] : -1, sh ? sh[12] : -1);
+            if (!sh || gs != 1 || sh[2] != 2 || sh[12] < 1) return VERIFY_DONE_FAIL;
+            return BTN_A; /* Open Withdraw confirm */
+        }
+        if (g_is_timer == 96) return BTN_A;     /* Confirm Yes -> Withdraw! */
+        if (g_is_timer == 106) return BTN_B;    /* Back to Root */
+        if (g_is_timer == 114) return BTN_B;    /* Exit Storage */
+        if (g_is_timer == 146) {
+            if (psz_inline_shop_cam_active()) return VERIFY_DONE_FAIL;
+            g_is_phase = 5; g_is_timer = 0;
+        }
+        return 0u;
+    }
+
+    /* Phase 5: mode == 0 (Guild Quest Counter: list quests -> Accept -> Re-open -> Cancel -> Exit) */
+    if (g_is_phase == 5) {
+        if (g_is_timer == 8) ishop_verify_open_mode(0, (u8 *)0);
+        if (g_is_timer == 30) return BTN_A;     /* Root[0] Accept Quest */
+        if (g_is_timer == 42) {
+            s32 *sh = (s32 *)(unsigned long)psz_port_query_shop_ui();
+            vlogf_iii("[ISHOP-TEST] M0 QUESTS  gs=%d view=%d quests=%d", gs, sh ? sh[2] : -1, sh ? sh[12] : -1);
+            if (!sh || gs != 1 || sh[2] != 2 || sh[12] < 1) return VERIFY_DONE_FAIL;
+            return BTN_A; /* Open Accept confirm */
+        }
+        if (g_is_timer == 50) return BTN_A;     /* Confirm Yes -> Accept & exit! */
+        if (g_is_timer == 85) {
+            s32 qid = *(s32 *)(DAT_0211a3c4 + 8);
+            vlogf_ii("[ISHOP-TEST] M0 ACTIVE  gs=%d active_qid=%d", gs, (int)qid);
+            if (gs != 1 || qid < 0 || psz_inline_shop_cam_active()) return VERIFY_DONE_FAIL;
+            /* Re-open to cancel active quest cleanly */
+            ishop_verify_open_mode(0, (u8 *)0);
+        }
+        if (g_is_timer == 110) return BTN_UP;   /* Wrap to Root[2] Cancel Active Quest */
+        if (g_is_timer == 118) return BTN_A;    /* Open Cancel confirm */
+        if (g_is_timer == 126) return BTN_A;    /* Confirm Yes -> Cancel! */
+        if (g_is_timer == 138) return BTN_B;    /* Exit Guild Counter */
+        if (g_is_timer == 168) {
+            s32 qid = *(s32 *)(DAT_0211a3c4 + 8);
+            vlogf_ii("[ISHOP-TEST] M0 CANCEL  gs=%d active_qid=%d", gs, (int)qid);
+            if (qid >= 0 || psz_inline_shop_cam_active()) return VERIFY_DONE_FAIL;
+            g_is_phase = 6; g_is_timer = 0;
+        }
+        return 0u;
+    }
+
+    /* Phase 6: mode == 5 (Sewer Photon Collector: shop5.narc, PD currency) */
+    if (g_is_phase == 6) {
+        if (g_is_timer == 8) ishop_verify_open_mode(5, (u8 *)0);
+        if (g_is_timer == 42) {
+            s32 *sh = (s32 *)(unsigned long)psz_port_query_shop_ui();
+            vlogf_iii("[ISHOP-TEST] M5 PHOTON  gs=%d cur=%d items=%d", gs, sh ? sh[3] : -1, sh ? sh[12] : -1);
+            if (!sh || gs != 1 || sh[2] != 2 || sh[3] != 1 || sh[12] < 1) return VERIFY_DONE_FAIL;
+            return BTN_B; /* Exit Photon Collector */
+        }
+        if (g_is_timer == 72) {
+            if (psz_inline_shop_cam_active()) return VERIFY_DONE_FAIL;
+            g_is_phase = 7; g_is_timer = 0;
+        }
+        return 0u;
+    }
+
+    /* Phase 7: mode == 6 (Sewer Enemy Collector: inject Enemy Part -> Forge -> Exit) */
+    if (g_is_phase == 7) {
+        if (g_is_timer == 4) {
+            u8 *sm = (u8 *)FUN_02086e3c();
+            if (sm && FUN_02087138(sm) != 0) {
+                u8 part[16];
+                u8 head[4] = { 3u, 3u, 19u, 0u };
+                FUN_0203955c(part);
+                FUN_02045990(part, head);
+                FUN_02084a1c(part, 1);
+                FUN_020b028c(sm + 16, part, 0);
+            }
+        }
+        if (g_is_timer == 8) ishop_verify_open_mode(6, (u8 *)0);
+        if (g_is_timer == 40) {
+            s32 *sh = (s32 *)(unsigned long)psz_port_query_shop_ui();
+            vlogf_iii("[ISHOP-TEST] M6 ENEMY   gs=%d view=%d parts=%d", gs, sh ? sh[2] : -1, sh ? sh[12] : -1);
+            if (!sh || gs != 1 || sh[2] != 2 || sh[12] < 1) return VERIFY_DONE_FAIL;
+            return BTN_A; /* Open Forge confirm */
+        }
+        if (g_is_timer == 48) return BTN_A; /* Confirm Yes -> Forge! */
+        if (g_is_timer == 58) {
+            s32 *sh = (s32 *)(unsigned long)psz_port_query_shop_ui();
+            vlogf_iii("[ISHOP-TEST] M6 FORGED  gs=%d view=%d rem_parts=%d", gs, sh ? sh[2] : -1, sh ? sh[12] : -1);
+            if (!sh || gs != 1 || sh[12] != 0) return VERIFY_DONE_FAIL;
+            return BTN_B; /* Exit Enemy Collector */
+        }
+        if (g_is_timer == 88) {
+            if (psz_inline_shop_cam_active()) return VERIFY_DONE_FAIL;
+            vlog("[VERIFY PASS] ALL 7 LIVE-3D INLINE CITY FACILITIES (M0 Quest, M1 Storage, M2 Weapon/Armor, M3 Item, M4 Custom, M5 Photon, M6 Enemy) PASSED!");
             return VERIFY_DONE_PASS;
         }
         return 0u;
