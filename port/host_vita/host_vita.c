@@ -41,6 +41,7 @@ void psz_vita_log(const char *msg);
 #define PSZ_VWS_LOG(msg) psz_vita_log(msg)
 #include "vita_ws.h"
 #include "psz_field_map.h"
+#include "psz_shop_state.h"
 
 #define VITA_W      960
 #define VITA_H      544
@@ -112,6 +113,7 @@ static int32_t  g_gamestate = -1;
 static int      g_pso_info_page = 0;
 static PszFrontendUiState g_fe;
 static PszFieldMapState   g_fmap;
+static PszShopUiState     g_shop_ui;
 
 static uint64_t  g_last_present_us = 0;
 static uint32_t  g_render_us_avg   = 0;
@@ -862,6 +864,16 @@ static void render_vita_scene_gxm(const uint8_t *mem, int scene_mode, uint32_t s
         uint32_t *shop_m = g_gxm.shop_m_px[slot];
         uint32_t *shop_f = g_gxm.shop_f_px[slot];
         render_ds_screen_layers(mem, 1, g_tmp_front,     0x08u, 0, 1, 4u);
+        if (g_shop_ui.active && g_shop_ui.view_mode > 0) {
+            /* Native psz-godot ShopColumns mode: full-bleed right-aligned Shopkeeper + Stall via GXM! */
+            memcpy(g_gxm.e0_beh_px[slot], g_tmp_front, DS_W * DS_H * sizeof(uint32_t));
+            gxm_begin_frame(0.10f, 0.14f, 0.22f, 1.0f);
+            int bg_w = (VITA_H * 256) / 176; /* 791px */
+            int bg_x0 = VITA_W - bg_w;       /* 169px */
+            gxm_blit_256(&g_gxm.e0_beh_tex[slot], 0, 0, 0, 48, 176, 0, 0, bg_x0 + 2, VITA_H);
+            gxm_blit_256(&g_gxm.e0_beh_tex[slot], 0, 0, 0, 256, 176, bg_x0, 0, bg_w, VITA_H);
+            return;
+        }
         render_ds_screen_layers(mem, 1, shop_f,          0x07u, 1, 0, 4u);
         render_ds_screen_layers(mem, 0, g_tmp_behind,    0x07u, 1, 0, 4u);
         render_ds_screen_ex    (mem, 0, tmp_shop_e0full,              4u);
@@ -929,12 +941,15 @@ static void render_vita_scene_gxm(const uint8_t *mem, int scene_mode, uint32_t s
                 if (fp && psz_is_ds_magenta_key(argb_to_rgba(fp))) shop_f[i] = 0u;
             }
         }
-        /* Copy Shopkeeper Portrait into e0_beh_px (256x192) and draw icy-blue scanline studio backdrop! */
+        /* Copy Shopkeeper Portrait into e0_beh_px (256x192) and blit right-aligned full-bleed backdrop! */
         memcpy(g_gxm.e0_beh_px[slot], g_tmp_front, DS_W * DS_H * sizeof(uint32_t));
-        ensure_studio_bg_tex(slot, 0);
-        gxm_begin_frame(0.66f, 0.80f, 0.91f, 1.0f);
-        gxm_push_2d_quad(&g_gxm.bg_tex[slot], 0, 0, 0, (float)VITA_W, (float)VITA_H,
-                         0.0f, 0.0f, 340.0f / 344.0f, 1.0f, 0xffffffffu);
+        gxm_begin_frame(0.10f, 0.14f, 0.22f, 1.0f);
+        {
+            int bg_w = (VITA_H * 256) / 176;
+            int bg_x0 = VITA_W - bg_w;
+            gxm_blit_256(&g_gxm.e0_beh_tex[slot], 0, 0, 0, 48, 176, 0, 0, bg_x0 + 2, VITA_H);
+            gxm_blit_256(&g_gxm.e0_beh_tex[slot], 0, 0, 0, 256, 176, bg_x0, 0, bg_w, VITA_H);
+        }
         return;
     }
 
@@ -1507,18 +1522,240 @@ static void render_vita_overlays(uint32_t *fb, const PszFrontendUiState *fe, uin
     }
 
     if (fe->gs == 8) {
-        /* Adapted psz-godot ShopScreen at native 960x544:
-         *   Left Panel (x=16..576): Slanted #2a3448 Title Ribbon + Meseta/Bag pills + Interactive eng0 Menu + White Hint Bar
-         *   Right Column (x=586..944): Top white DetailPanel (y=14..260) + Bottom 4:3 animated Shopkeeper Portrait (y=268..530) */
+        /* Native psz-godot ShopColumns Glass UI at 960x544 (matching tools/shop-3d/item):
+         *   Far-left LIST panel (x=18..318) + middle DETAIL panel (x=330..586) + unobstructed Shopkeeper right! */
+        if (g_shop_ui.active && g_shop_ui.view_mode > 0) {
+            const PszShopUiState *sh = &g_shop_ui;
+            int lx = 18, ly = 24, lw = 302;
+            int lh = (sh->view_mode == 1) ? 286 : 496;
+            int hdr_h = 32, hint_h = 28, pad = 8;
+            int is_pd = (sh->currency_type == 1);
+            char bag_b[24] = "", wal_v[32];
+            if (sh->bag_cap > 0) snprintf(bag_b, sizeof(bag_b), "BAG %d/%d", sh->bag_used, sh->bag_cap);
+            if (is_pd) snprintf(wal_v, sizeof(wal_v), "%d PD", sh->photon_drops);
+            else       snprintf(wal_v, sizeof(wal_v), "%d M", sh->meseta);
+
+            /* Left translucent icy-blue scanline glass panel */
+            fb_fill_rect(fb, lx, ly, lw, lh, 168, 204, 232, 214);
+            for (int sy = ly + 2; sy < ly + lh; sy += 4) fb_fill_rect(fb, lx, sy, lw, 2, 120, 160, 200, 26);
+            fb_draw_rect(fb, lx, ly, lw, lh, 122, 160, 192, 235);
+            /* Slanted dark header */
+            fb_fill_rect(fb, lx, ly, lw, hdr_h, 42, 52, 72, 255);
+            fb_fill_rect(fb, lx + (lw * 74) / 100, ly, lw - (lw * 74) / 100, hdr_h, 30, 40, 56, 255);
+            fb_fill_rect(fb, lx, ly + hdr_h - 2, lw, 2, 20, 28, 42, 255);
+            fb_draw_text(fb, lx + 10, ly + 9, 2, 255, 255, 255, 255, sh->title[0] ? sh->title : "SHOP");
+            if (bag_b[0]) {
+                int bw = fb_text_width(bag_b, 1) + 12;
+                int bx = lx + lw - bw - 8;
+                fb_fill_rect(fb, bx, ly + 7, bw, 18, 22, 38, 62, 228);
+                fb_draw_rect(fb, bx, ly + 7, bw, 18, 118, 156, 190, 215);
+                fb_draw_text(fb, bx + 6, ly + 12, 1, 218, 236, 252, 255, bag_b);
+            }
+
+            int cy = ly + hdr_h + 8;
+            int footer_y = ly + lh - hint_h - 24;
+            if (sh->view_mode == 1) {
+                for (int i = 0; i < sh->root_count && i < PSZ_SHOP_MAX_ROOT; i++) {
+                    int sel = (i == sh->root_cursor);
+                    int py = cy + i * 34;
+                    if (sel) {
+                        fb_fill_rect(fb, lx + pad, py, lw - pad * 2, 28, 244, 178, 44, 248);
+                        fb_draw_rect(fb, lx + pad, py, lw - pad * 2, 28, 208, 128, 16, 255);
+                    } else {
+                        fb_fill_rect(fb, lx + pad, py, lw - pad * 2, 28, 255, 255, 255, 222);
+                        fb_draw_rect(fb, lx + pad, py, lw - pad * 2, 28, 138, 168, 200, 225);
+                    }
+                    fb_draw_text(fb, lx + pad + 10, py + 10, 1, 26, 26, 42, 255, sh->root_labels[i]);
+                    if (sel) fb_draw_text(fb, lx + lw - pad - 14, py + 10, 1, 61, 36, 0, 255, ">");
+                }
+            } else {
+                if (sh->tab_count > 1) {
+                    int tw = (lw - pad * 2 - (sh->tab_count - 1) * 4) / sh->tab_count;
+                    for (int t = 0; t < sh->tab_count && t < PSZ_SHOP_MAX_TABS; t++) {
+                        int tx = lx + pad + t * (tw + 4);
+                        int act = (t == sh->active_tab);
+                        fb_fill_rect(fb, tx, cy, tw, 20, act ? 244 : 255, act ? 180 : 255, act ? 44 : 255, act ? 246 : 196);
+                        fb_draw_rect(fb, tx, cy, tw, 20, act ? 208 : 138, act ? 128 : 168, act ? 16 : 200, 235);
+                        int tlw = fb_text_width(sh->tab_labels[t], 1);
+                        fb_draw_text(fb, tx + (tw - tlw) / 2, cy + 6, 1, 26, 26, 42, 255, sh->tab_labels[t]);
+                    }
+                    cy += 26;
+                }
+                int row_h = 24, gap = 4;
+                int vis = (footer_y - cy - 6) / (row_h + gap);
+                if (vis < 3) vis = 3;
+                int rel_sel = sh->sel - sh->row_base;
+                int win_start = 0;
+                if (sh->row_count > vis) {
+                    win_start = rel_sel - vis / 2;
+                    if (win_start < 0) win_start = 0;
+                    if (win_start + vis > sh->row_count) win_start = sh->row_count - vis;
+                }
+                for (int r = 0; r < vis && (win_start + r) < sh->row_count; r++) {
+                    const PszShopItemRow *it = &sh->items[win_start + r];
+                    int abs_i = sh->row_base + win_start + r;
+                    int sel = (abs_i == sh->sel);
+                    int py = cy + r * (row_h + gap);
+                    if (sel) {
+                        fb_fill_rect(fb, lx + pad, py, lw - pad * 2, row_h, 244, 178, 44, 248);
+                        fb_draw_rect(fb, lx + pad, py, lw - pad * 2, row_h, 208, 128, 16, 255);
+                    } else {
+                        fb_fill_rect(fb, lx + pad, py, lw - pad * 2, row_h, 255, 255, 255, it->affordable ? 222 : 148);
+                        fb_draw_rect(fb, lx + pad, py, lw - pad * 2, row_h, 138, 168, 200, 225);
+                    }
+                    char left[40], right[20] = "";
+                    if (it->equipped) snprintf(left, sizeof(left), "[E] %s", it->name);
+                    else              snprintf(left, sizeof(left), "%s", it->name);
+                    if (it->price > 0)      snprintf(right, sizeof(right), is_pd ? "%d PD" : "%d M", it->price);
+                    else if (it->qty > 0)   snprintf(right, sizeof(right), "x%d", it->qty);
+                    int rw = right[0] ? fb_text_width(right, 1) : 0;
+                    int max_ch = (lw - pad * 2 - rw - 20) / 6;
+                    if (max_ch < 4) max_ch = 4;
+                    if ((int)strlen(left) > max_ch) left[max_ch] = '\0';
+                    uint8_t ta = it->affordable ? 255 : 145;
+                    fb_draw_text(fb, lx + pad + 8, py + 8, 1, 26, 26, 42, ta, left);
+                    if (right[0]) {
+                        if (sel)        fb_draw_text(fb, lx + lw - pad - rw - 8, py + 8, 1, 61, 36, 0, ta, right);
+                        else if (is_pd) fb_draw_text(fb, lx + lw - pad - rw - 8, py + 8, 1, 119, 51, 187, ta, right);
+                        else            fb_draw_text(fb, lx + lw - pad - rw - 8, py + 8, 1, 136, 102, 0, ta, right);
+                    }
+                }
+            }
+
+            /* Wallet + Hint footer */
+            fb_fill_rect(fb, lx + pad, footer_y - 2, lw - pad * 2, 1, 108, 146, 180, 220);
+            fb_draw_text(fb, lx + pad + 2, footer_y + 5, 1, 42, 52, 72, 255, is_pd ? "Photon Drops:" : "Your Meseta:");
+            int wvw = fb_text_width(wal_v, 1);
+            fb_draw_text(fb, lx + lw - pad - wvw - 2, footer_y + 5, 1, is_pd ? 119 : 122, is_pd ? 51 : 88, is_pd ? 187 : 0, 255, wal_v);
+            int hy = ly + lh - hint_h;
+            fb_fill_rect(fb, lx + 1, hy, lw - 2, hint_h - 1, 255, 255, 255, 198);
+            const char *vh = g_swap_xo ? "O: SELECT   X: BACK" : "X: SELECT   O: BACK";
+            fb_draw_text(fb, lx + (lw - fb_text_width(vh, 1)) / 2, hy + 10, 1, 26, 36, 56, 255, vh);
+
+            /* Middle DETAIL panel (view_mode == 2) */
+            if (sh->view_mode == 2 && sh->item_count > 0 && sh->sel_name[0]) {
+                int dx = lx + lw + 12, dw = 256, dh = 372;
+                fb_fill_rect(fb, dx, ly, dw, dh, 168, 204, 232, 214);
+                for (int sy = ly + 2; sy < ly + dh; sy += 4) fb_fill_rect(fb, dx, sy, dw, 2, 120, 160, 200, 26);
+                fb_draw_rect(fb, dx, ly, dw, dh, 122, 160, 192, 235);
+                fb_fill_rect(fb, dx, ly, dw, hdr_h, 42, 52, 72, 255);
+                fb_fill_rect(fb, dx + (dw * 74) / 100, ly, dw - (dw * 74) / 100, hdr_h, 30, 40, 56, 255);
+                fb_draw_text(fb, dx + 10, ly + 9, 2, 255, 255, 255, 255, "DETAIL");
+
+                int cx = dx + 8, cy0 = ly + hdr_h + 8, cw = dw - 16, ch = dh - hdr_h - 48;
+                fb_fill_rect(fb, cx, cy0, cw, ch, 255, 255, 255, 236);
+                fb_draw_rect(fb, cx, cy0, cw, ch, 150, 178, 204, 235);
+                int iy = cy0 + 8;
+                fb_draw_text(fb, cx + 8, iy, 1, 26, 26, 42, 255, sh->sel_name); iy += 12;
+                fb_draw_text(fb, cx + 8, iy, 1, 70, 90, 112, 255, sh->sel_subtitle); iy += 12;
+                fb_fill_rect(fb, cx + 8, iy, cw - 16, 1, 140, 168, 196, 200); iy += 6;
+                for (int s = 0; s < sh->stat_count && s < PSZ_SHOP_MAX_STATS; s++) {
+                    const PszShopStatRow *sr = &sh->stats[s];
+                    fb_draw_text(fb, cx + 8, iy, 1, 68, 88, 108, 255, sr->label);
+                    int vw = fb_text_width(sr->value, 1);
+                    if (sr->delta > 0)      fb_draw_text(fb, cx + cw - 8 - vw, iy, 1, 22, 122, 56, 255, sr->value);
+                    else if (sr->delta < 0) fb_draw_text(fb, cx + cw - 8 - vw, iy, 1, 196, 36, 36, 255, sr->value);
+                    else                    fb_draw_text(fb, cx + cw - 8 - vw, iy, 1, 26, 26, 42, 255, sr->value);
+                    iy += 12;
+                }
+                fb_fill_rect(fb, cx + 8, iy + 2, cw - 16, 1, 140, 168, 196, 200); iy += 8;
+                /* Word-wrap description inside DetailCard */
+                {
+                    const char *p = sh->sel_desc[0] ? sh->sel_desc : "No description.";
+                    int max_ch = (cw - 16) / 6;
+                    for (int ln = 0; ln < 5 && *p; ln++) {
+                        while (*p == ' ') p++;
+                        int len = 0, lsp = -1;
+                        while (p[len] && p[len] != '\n' && len < max_ch) { if (p[len] == ' ') lsp = len; len++; }
+                        if (p[len] && p[len] != '\n' && lsp > 0) len = lsp;
+                        char lbuf[64];
+                        int cp = (len < 63) ? len : 63;
+                        memcpy(lbuf, p, (size_t)cp); lbuf[cp] = '\0';
+                        fb_draw_text(fb, cx + 8, iy + ln * 11, 1, 38, 52, 68, 255, lbuf);
+                        p += len; if (*p == '\n') p++;
+                    }
+                }
+                char btxt[40];
+                if (sh->sel_price > 0) snprintf(btxt, sizeof(btxt), "%s - %d %s",
+                                                sh->action_label[0] ? sh->action_label : "Buy",
+                                                sh->sel_price, is_pd ? "PD" : "M");
+                else snprintf(btxt, sizeof(btxt), "%s", sh->action_label[0] ? sh->action_label : "Select");
+                int by = ly + dh - 32;
+                fb_fill_rect(fb, dx + 8, by, dw - 16, 24, sh->sel_can_act ? 244 : 185, sh->sel_can_act ? 178 : 195, sh->sel_can_act ? 44 : 205, 244);
+                fb_draw_rect(fb, dx + 8, by, dw - 16, 24, 208, 128, 16, 255);
+                fb_draw_text(fb, dx + (dw - fb_text_width(btxt, 1)) / 2, by + 8, 1, 26, 26, 42, 255, btxt);
+            }
+
+            /* Clerk SpeechBubble in Root Menu */
+            if (sh->view_mode == 1 && !sh->dialog_active && sh->dialog_text[0]) {
+                int bx = 590, bw = 348, bh = 78, by = VITA_H - bh - 22;
+                fb_fill_rect(fb, bx, by, bw, bh, 248, 252, 255, 240);
+                fb_draw_rect(fb, bx, by, bw, bh, 42, 52, 72, 255);
+                fb_draw_text(fb, bx + 10, by + 8, 1, 42, 52, 72, 255, sh->title);
+                const char *p = sh->dialog_text;
+                int max_ch = (bw - 20) / 6;
+                for (int ln = 0; ln < 4 && *p; ln++) {
+                    while (*p == ' ') p++;
+                    int len = 0, lsp = -1;
+                    while (p[len] && p[len] != '\n' && len < max_ch) { if (p[len] == ' ') lsp = len; len++; }
+                    if (p[len] && p[len] != '\n' && lsp > 0) len = lsp;
+                    char lbuf[80]; int cp = (len < 79) ? len : 79;
+                    memcpy(lbuf, p, (size_t)cp); lbuf[cp] = '\0';
+                    fb_draw_text(fb, bx + 10, by + 22 + ln * 11, 1, 26, 26, 42, 255, lbuf);
+                    p += len; if (*p == '\n') p++;
+                }
+            }
+
+            /* Confirm / Info Modal */
+            if (sh->dialog_active > 0) {
+                int mw = 320, mh = 150, mx = lx + (570 - mw) / 2, my = ly + (lh - mh) / 2;
+                fb_fill_rect(fb, lx, ly, 570, 496, 14, 24, 42, 100);
+                fb_fill_rect(fb, mx, my, mw, mh, 178, 212, 238, 246);
+                fb_draw_rect(fb, mx, my, mw, mh, 42, 52, 72, 255);
+                fb_fill_rect(fb, mx, my, mw, 26, 42, 52, 72, 255);
+                fb_draw_text(fb, mx + 10, my + 9, 1, 255, 255, 255, 255, sh->title[0] ? sh->title : "CONFIRM");
+                fb_fill_rect(fb, mx + 10, my + 34, mw - 20, mh - 78, 255, 255, 255, 236);
+                const char *p = sh->dialog_text[0] ? sh->dialog_text : "Confirm?";
+                int max_ch = (mw - 36) / 6;
+                for (int ln = 0; ln < 4 && *p; ln++) {
+                    while (*p == ' ') p++;
+                    int len = 0, lsp = -1;
+                    while (p[len] && p[len] != '\n' && len < max_ch) { if (p[len] == ' ') lsp = len; len++; }
+                    if (p[len] && p[len] != '\n' && lsp > 0) len = lsp;
+                    char lbuf[80]; int cp = (len < 79) ? len : 79;
+                    memcpy(lbuf, p, (size_t)cp); lbuf[cp] = '\0';
+                    fb_draw_text(fb, mx + 18, my + 44 + ln * 11, 1, 26, 26, 42, 255, lbuf);
+                    p += len; if (*p == '\n') p++;
+                }
+                int by = my + mh - 34;
+                if (sh->dialog_active == 2) {
+                    int bw = (mw - 30) / 2;
+                    for (int k = 0; k < 2; k++) {
+                        int bx = mx + 10 + k * (bw + 10);
+                        int sel = (sh->dialog_cursor == k);
+                        fb_fill_rect(fb, bx, by, bw, 24, sel ? 244 : 255, sel ? 178 : 255, sel ? 44 : 255, 244);
+                        fb_draw_rect(fb, bx, by, bw, 24, sel ? 208 : 138, sel ? 128 : 168, sel ? 16 : 200, 255);
+                        const char *lbl = (k == 0) ? "Yes" : "No";
+                        fb_draw_text(fb, bx + (bw - fb_text_width(lbl, 1)) / 2, by + 8, 1, 26, 26, 42, 255, lbl);
+                    }
+                } else {
+                    fb_fill_rect(fb, mx + 10, by, mw - 20, 24, 244, 178, 44, 246);
+                    fb_draw_rect(fb, mx + 10, by, mw - 20, 24, 208, 128, 16, 255);
+                    fb_draw_text(fb, mx + (mw - fb_text_width("OK", 1)) / 2, by + 8, 1, 26, 26, 42, 255, "OK");
+                }
+            }
+            return;
+        }
+
+        /* Fallback (view_mode == 0: Guild Counter, Password Machine, Title Collector):
+         * Translucent left glass panel + crisp DS menu with unobstructed Shopkeeper on right! */
         const char *ftitle = psz_facility_title(fe->page_id);
-        /* Left Panel Title Ribbon (x=16..576, y=14..50) */
         fb_fill_rect(fb, 16, 14, 560, 36, 42, 52, 72, 255);
         fb_fill_rect(fb, 464, 14, 112, 36, 30, 40, 56, 255);
         fb_fill_rect(fb, 16, 14, 560, 2, 94, 128, 166, 210);
         fb_fill_rect(fb, 16, 48, 560, 2, 20, 28, 42, 255);
         fb_draw_text(fb, 28, 25, 2, 255, 255, 255, 255, ftitle);
 
-        /* Right-pinned Meseta & Bag pills inside Title Ribbon */
         int prx = 568;
         if (fe->play_meseta >= 0) {
             char mbuf[32];
@@ -1540,8 +1777,7 @@ static void render_vita_overlays(uint32_t *fb, const PszFrontendUiState *fe, uin
             fb_draw_text(fb, prx + 6, 29, 1, 214, 234, 252, 250, bbuf);
         }
 
-        /* Left Panel Body (x=16..576, y=50..490) + crisp interactive eng0 menu */
-        fb_fill_rect(fb, 16, 50, 560, 440, 184, 214, 238, 235);
+        fb_fill_rect(fb, 16, 50, 560, 440, 168, 204, 232, 214);
         fb_fill_rect(fb, 16, 50, 560, 2, 42, 52, 72, 255);
         fb_fill_rect(fb, 16, 488, 560, 2, 122, 160, 192, 255);
         fb_draw_rect(fb, 16, 50, 560, 440, 138, 168, 200, 220);
@@ -1551,7 +1787,6 @@ static void render_vita_overlays(uint32_t *fb, const PszFrontendUiState *fe, uin
             gxm_blit_256(&g_gxm.shop_m_tex[slot], 1, 0, 0, DS_W, DS_H, mx, my, mw, mh);
         }
 
-        /* Left Panel Rounded Hint Pill (x=16..576, y=496..530) */
         fb_fill_rect(fb, 16, 496, 560, 34, 240, 247, 253, 224);
         fb_draw_rect(fb, 16, 496, 560, 34, 138, 168, 200, 235);
         const char *vhint = g_swap_xo
@@ -1560,72 +1795,31 @@ static void render_vita_overlays(uint32_t *fb, const PszFrontendUiState *fe, uin
         int htw = fb_text_width(vhint, 1);
         fb_draw_text(fb, 16 + (560 - htw) / 2, 510, 1, 26, 36, 56, 255, vhint);
 
-        /* Right-Top white DetailPanel (x=586..944, y=14..260) */
-        fb_fill_rect(fb, 586, 14, 358, 246, 242, 247, 252, 238);
-        fb_draw_rect(fb, 586, 14, 358, 246, 138, 168, 200, 225);
-        fb_fill_rect(fb, 586, 14, 358, 3, 42, 52, 72, 255);
-        {
+        if (fe->page_id == 0) {
             const uint32_t *sf = g_gxm.shop_f_px[slot];
-            int ix0 = 594, iy0 = 24, iw = 342, ih = 228;
-            if (fe->page_id == 0) {
-                int minx = DS_W, maxx = -1, miny = 167, maxy = -1, cnt = 0;
-                for (int y = 4; y <= 166; y++) {
-                    const uint32_t *srow = sf + y * DS_W;
-                    for (int x = 4; x <= 251; x++) {
-                        if ((srow[x] >> 24) == 0u) continue;
-                        if (x < minx) minx = x;
-                        if (x > maxx) maxx = x;
-                        if (y < miny) miny = y;
-                        if (y > maxy) maxy = y;
-                        cnt++;
-                    }
-                }
-                if (cnt >= 120 && (maxx - minx) >= 24 && (maxy - miny) >= 20) {
-                    int sx0 = (minx > 2) ? (minx - 2) : 0;
-                    int sy0 = (miny > 2) ? (miny - 2) : 0;
-                    int sx1 = (maxx + 2 < DS_W) ? (maxx + 2) : (DS_W - 1);
-                    int sy1 = (maxy + 2 <= 166) ? (maxy + 2) : 166;
-                    int sw = sx1 - sx0 + 1, sh = sy1 - sy0 + 1;
-                    int aw = iw, ah = (aw * sh) / sw;
-                    if (ah > ih) { ah = ih; aw = (ah * sw) / sh; }
-                    gxm_blit_256(&g_gxm.shop_f_tex[slot], 1, sx0, sy0, sw, sh,
-                                 ix0 + (iw - aw) / 2, iy0 + (ih - ah) / 2, aw, ah);
-                }
-            } else {
-                int stats_px = 0, desc_px = 0;
-                for (int y = 24; y < 190; y += 2) {
-                    const uint32_t *srow = sf + y * DS_W;
-                    for (int x = 164; x < 255; x += 2) if ((srow[x] >> 24) != 0u) stats_px++;
-                }
-                for (int y = 104; y < 171; y += 2) {
-                    const uint32_t *srow = sf + y * DS_W;
-                    for (int x = 4; x < 162; x += 2) if ((srow[x] >> 24) != 0u) desc_px++;
-                }
-                if (stats_px >= 40) {
-                    int split_w = (iw * 61) / 100;
-                    int right_w = iw - split_w - 4;
-                    if (desc_px >= 20) {
-                        int aw = split_w, ah = (aw * 67) / 158;
-                        if (ah > ih) { ah = ih; aw = (ah * 158) / 67; }
-                        gxm_blit_256(&g_gxm.shop_f_tex[slot], 1, 4, 104, 158, 67,
-                                     ix0 + (split_w - aw) / 2, iy0 + (ih - ah) / 2, aw, ah);
-                    }
-                    int aw = right_w, ah = (aw * 167) / 92;
-                    if (ah > ih) { ah = ih; aw = (ah * 92) / 167; }
-                    gxm_blit_256(&g_gxm.shop_f_tex[slot], 1, 164, 24, 92, 167,
-                                 ix0 + split_w + 4 + (right_w - aw) / 2, iy0 + (ih - ah) / 2, aw, ah);
-                } else if (desc_px >= 20) {
-                    int aw = iw, ah = (aw * 67) / 158;
-                    if (ah > ih) { ah = ih; aw = (ah * 158) / 67; }
-                    gxm_blit_256(&g_gxm.shop_f_tex[slot], 1, 4, 104, 158, 67,
-                                 ix0 + (iw - aw) / 2, iy0 + (ih - ah) / 2, aw, ah);
+            int minx = DS_W, maxx = -1, miny = 167, maxy = -1, cnt = 0;
+            for (int y = 4; y <= 166; y++) {
+                const uint32_t *srow = sf + y * DS_W;
+                for (int x = 4; x <= 251; x++) {
+                    if ((srow[x] >> 24) == 0u) continue;
+                    if (x < minx) minx = x; if (x > maxx) maxx = x;
+                    if (y < miny) miny = y; if (y > maxy) maxy = y;
+                    cnt++;
                 }
             }
+            if (cnt >= 120 && (maxx - minx) >= 24 && (maxy - miny) >= 20) {
+                fb_fill_rect(fb, 590, 18, 354, 238, 242, 247, 252, 230);
+                fb_draw_rect(fb, 590, 18, 354, 238, 138, 168, 200, 225);
+                fb_fill_rect(fb, 590, 18, 354, 3, 42, 52, 72, 255);
+                int sx0 = (minx > 2) ? (minx - 2) : 0, sy0 = (miny > 2) ? (miny - 2) : 0;
+                int sx1 = (maxx + 2 < DS_W) ? (maxx + 2) : (DS_W - 1), sy1 = (maxy + 2 <= 166) ? (maxy + 2) : 166;
+                int sw = sx1 - sx0 + 1, sh = sy1 - sy0 + 1;
+                int iw = 338, ih = 220, aw = iw, ah = (aw * sh) / sw;
+                if (ah > ih) { ah = ih; aw = (ah * sw) / sh; }
+                gxm_blit_256(&g_gxm.shop_f_tex[slot], 1, sx0, sy0, sw, sh,
+                             598 + (iw - aw) / 2, 28 + (ih - ah) / 2, aw, ah);
+            }
         }
-
-        /* Right-Bottom 4:3 animated Shopkeeper Portrait (x=586..944, y=268..530) */
-        fb_fill_rect(fb, 586, 268, 358, 262, 42, 52, 72, 255);
-        gxm_blit_256(&g_gxm.e0_beh_tex[slot], 0, 0, 0, 256, 176, 588, 270, 354, 258);
         return;
     }
 
@@ -2470,6 +2664,17 @@ static void present_vita_frame_ex(struct w2c_env *env, int is_midpoint) {
             memcpy(&g_fmap, m->data + fm_ptr, sizeof(PszFieldMapState));
         } else {
             memset(&g_fmap, 0, sizeof(g_fmap));
+        }
+        if (g_fe.gs == 8) {
+            u32 sh_ptr = w2c_psz__game_psz_port_query_shop_ui(env->game);
+            if (sh_ptr && (uint64_t)sh_ptr + sizeof(PszShopUiState) <= m->size) {
+                memcpy(&g_shop_ui, m->data + sh_ptr, sizeof(PszShopUiState));
+            } else {
+                memset(&g_shop_ui, 0, sizeof(g_shop_ui));
+            }
+        } else {
+            g_shop_ui.active = 0;
+            g_shop_ui.view_mode = 0;
         }
     }
 

@@ -5,6 +5,7 @@
  * vtable callbacks & tiny helpers.
  */
 #include "port_host_api.h"
+#include "../host_mac/psz_shop_state.h"
 
 /* ---- External ARM9 helpers ---- */
 extern void *FUN_020ba894(u32);
@@ -1389,5 +1390,511 @@ int FUN_overlay_12__02127114(u8 *self) {
         return (DAT_overlay_12__0213f2dc == (u8 *)0) ? 1 : 0;
     default:
         return 0;
+    }
+}
+
+/* ============================================================================
+ * Live Native Shop / Facility UI State Export (psz-godot ShopColumns layout)
+ * ============================================================================ */
+extern int   FUN_0209ca8c(char *, u8 *);
+extern void *FUN_0209e0b0(u8 *);
+extern void *FUN_02084568(void *);
+extern void *FUN_020845a8(u8 *);
+extern void *FUN_020845fc(u8 *);
+extern void *FUN_02084638(u8 *);
+extern void *FUN_020b00ac(void *, int);
+extern void *FUN_020b07b0(void *);
+extern void *FUN_020b0828(void *);
+extern int   FUN_020b5b64(void *, void *, int);
+extern int   FUN_020b5e54(void *, void *, int);
+extern int   FUN_020b5c64(void *, void *, int);
+extern int   FUN_020b5d54(void *, void *, int);
+extern int   FUN_020b5f5c(void *, void *, int);
+extern void  FUN_02039534(void *, const void *);
+extern int   FUN_02087138(void *);
+
+extern int   FUN_overlay_12__0213220c(void);
+extern void *FUN_overlay_12__02132020(int, void *);
+extern void *FUN_overlay_12__02135118(const void *, int);
+extern u8   *DAT_overlay_12__0213f2f4;
+extern u8   *DAT_overlay_12__0213f31c;
+extern void *DAT_overlay_12__0213f330[];
+extern const int DAT_overlay_12__0213be38[];
+extern const int DAT_overlay_12__0213c16c[];
+extern const int DAT_overlay_12__0213c174[];
+extern const u8  DAT_overlay_12__0213bf68[];
+
+static void shop_zero_bytes(void *p, u32 n) {
+    u8 *b = (u8 *)p;
+    u32 i;
+    for (i = 0; i < n; i++) b[i] = 0u;
+}
+
+static void shop_copy_clean(char *dst, int cap, const char *src) {
+    int out = 0;
+    if (!dst || cap <= 0) return;
+    if (!src) { dst[0] = '\0'; return; }
+    while (*src && out < cap - 1) {
+        u8 c = (u8)*src++;
+        if (c == 0x0au || c == 0x0du) {
+            if (out > 0 && dst[out - 1] != ' ') dst[out++] = ' ';
+        } else if (c >= 0x20u && c < 0x7fu) {
+            dst[out++] = (char)c;
+        }
+    }
+    while (out > 0 && dst[out - 1] == ' ') out--;
+    dst[out] = '\0';
+}
+
+static void shop_copy_multiline(char *dst, int cap, const char *src) {
+    int out = 0;
+    if (!dst || cap <= 0) return;
+    if (!src) { dst[0] = '\0'; return; }
+    while (*src && out < cap - 1) {
+        u8 c = (u8)*src++;
+        if (c == 0x0au) {
+            dst[out++] = '\n';
+        } else if (c >= 0x20u && c < 0x7fu) {
+            dst[out++] = (char)c;
+        }
+    }
+    dst[out] = '\0';
+}
+
+static int shop_append_str(char *dst, int cap, int pos, const char *s) {
+    if (!s) return pos;
+    while (*s && pos < cap - 1) dst[pos++] = *s++;
+    dst[pos] = '\0';
+    return pos;
+}
+
+static int shop_append_int(char *dst, int cap, int pos, s32 v) {
+    char tmp[16];
+    int n = 0;
+    u32 uv;
+    if (v < 0) {
+        if (pos < cap - 1) dst[pos++] = '-';
+        uv = (u32)(-(v + 1)) + 1u;
+    } else {
+        uv = (u32)v;
+    }
+    if (uv == 0u) {
+        tmp[n++] = '0';
+    } else {
+        while (uv > 0u && n < 15) {
+            tmp[n++] = (char)('0' + (uv % 10u));
+            uv /= 10u;
+        }
+    }
+    while (n > 0 && pos < cap - 1) dst[pos++] = tmp[--n];
+    dst[pos] = '\0';
+    return pos;
+}
+
+static void shop_add_stat(PszShopUiState *out, const char *lbl, const char *val, s32 delta) {
+    if (out->stat_count >= PSZ_SHOP_MAX_STATS) return;
+    PszShopStatRow *r = &out->stats[out->stat_count++];
+    shop_copy_clean(r->label, (int)sizeof(r->label), lbl);
+    shop_copy_clean(r->value, (int)sizeof(r->value), val);
+    r->delta = delta;
+}
+
+static void shop_add_stat_cmp(PszShopUiState *out, const char *lbl, s32 val, s32 delta) {
+    char buf[20];
+    int p = 0;
+    p = shop_append_int(buf, (int)sizeof(buf), p, val);
+    if (delta != 0) {
+        p = shop_append_str(buf, (int)sizeof(buf), p, delta > 0 ? " (+" : " (");
+        p = shop_append_int(buf, (int)sizeof(buf), p, delta);
+        p = shop_append_str(buf, (int)sizeof(buf), p, ")");
+    }
+    shop_add_stat(out, lbl, buf, delta);
+}
+
+static int shop_item_rarity(u8 *item) {
+    if (!item) return 1;
+    u8 cat = item[0];
+    if (cat == 0u) {
+        u8 *d = (u8 *)FUN_02084568(item);
+        if (d) return (int)(*(u16 *)d & 0x1fu) + 1;
+    } else if (cat == 1u) {
+        u8 *d = (u8 *)FUN_020845a8(item);
+        if (d) return (int)(*(u16 *)d & 0x1fu) + 1;
+    } else if (cat == 2u) {
+        u8 *d = (u8 *)FUN_020845fc(item);
+        if (d) return (int)(d[0] & 0x1fu) + 1;
+    } else if (cat == 3u) {
+        u8 *d = (u8 *)FUN_02084638(item);
+        if (d) return (int)(*(u16 *)d & 0x1fu) + 1;
+    }
+    return 1;
+}
+
+static const char *shop_weapon_subtype(u8 sub) {
+    static const char *const kWeap[] = {
+        "Saber", "Sword", "Dagger", "Claw", "Shield",
+        "Double Saber", "Spear", "Handgun", "Mech Gun", "Rifle",
+        "Gunblade", "Bazooka", "Laser Cannon", "Rod", "Wand",
+        "Slicer", "Special", "Mag"
+    };
+    return (sub < 18u) ? kWeap[sub] : "Weapon";
+}
+
+static const char *shop_item_cat_name(u8 *item) {
+    if (!item) return "Item";
+    if (item[0] == 0u) return shop_weapon_subtype(item[1]);
+    if (item[0] == 1u) return "Armor";
+    if (item[0] == 2u) return "Unit";
+    if (item[0] == 3u) {
+        if (item[1] == 0u) return "Consumable";
+        if (item[1] == 1u) return "Tech Disk";
+        if (item[1] == 2u) return "Material";
+        if (item[1] == 4u) return "Enemy Part";
+        return "Item";
+    }
+    return "Item";
+}
+
+static u8 *shop_find_active_dialog(void) {
+    u8 *lst = DAT_overlay_12__0213f2dc;
+    u8 *buy = (u8 *)FUN_overlay_12__02135454();
+    u8 *sell = (u8 *)FUN_overlay_12__02135cac();
+    u8 *dlg = (u8 *)0;
+    if (buy && lst) {
+        s32 h = *(s32 *)(buy + 16);
+        if (h != -1) dlg = (u8 *)FUN_overlay_12__02132020(h, lst);
+    }
+    if (!dlg && sell && lst) {
+        s32 h = *(s32 *)(sell + 16);
+        if (h != -1) dlg = (u8 *)FUN_overlay_12__02132020(h, lst);
+    }
+    if (!dlg && DAT_overlay_12__0213f324 && lst) {
+        s32 h = *(s32 *)(DAT_overlay_12__0213f324 + 12);
+        if (h != -1) dlg = (u8 *)FUN_overlay_12__02132020(h, lst);
+    }
+    if (!dlg && DAT_overlay_12__0213ec98) {
+        s32 h = *(s32 *)(DAT_overlay_12__0213ec98 + 0xca8);
+        if (h != -1) dlg = (u8 *)FUN_overlay_12__02132020(h, DAT_overlay_12__0213ec98);
+    }
+    if (dlg) {
+        if ((*(s32 *)(dlg + 4) & 1) != 0 || *(s32 *)(dlg + 0x60) > 0) return (u8 *)0;
+    }
+    return dlg;
+}
+
+void psz_ov12_query_shop_ui(PszShopUiState *out) {
+    static const char *const kFacTitles[10] = {
+        "GUILD COUNTER", "STORAGE", "ITEM TRUNK", "WEAPON SHOP", "CUSTOM SHOP",
+        "TITLE COLLECTOR", "PASSWORD MACHINE", "ARMOR SHOP", "ITEM SHOP", "PHOTON COLLECTOR"
+    };
+    static const char *const kTabNames[4] = { "Weapons", "Armor", "Units", "Items" };
+    u32 fm = DAT_0211a3c0;
+    u8 *sm = (u8 *)FUN_02086e3c();
+    u8 *lst = DAT_overlay_12__0213f2dc;
+    u8 *dlg;
+
+    shop_zero_bytes(out, (u32)sizeof(*out));
+    out->active = 1;
+    out->fac_mode = (s32)fm;
+    out->view_mode = 0;
+    out->currency_type = (fm == 9u) ? 1 : ((fm == 1u || fm == 2u) ? 2 : 0);
+    shop_copy_clean(out->title, (int)sizeof(out->title), (fm < 10u) ? kFacTitles[fm] : "CITY FACILITY");
+
+    if (sm && FUN_02087138(sm) != 0) {
+        u8 *pdata = (u8 *)FUN_020870c4(sm);
+        if (pdata) out->meseta = *(s32 *)(pdata + 52);
+        out->bag_used = FUN_020b0494(sm + 16);
+        out->bag_cap  = (s32)*(s16 *)(sm + 24);
+    }
+    out->photon_drops = FUN_overlay_12__0213220c();
+
+    /* Active Clerk / Confirm / Info Dialog modal */
+    dlg = shop_find_active_dialog();
+    if (dlg) {
+        s32 style = *(s32 *)(dlg + 0x50);
+        s32 has_yn = 0;
+        if (style >= 0 && style < 16) {
+            has_yn = *(const s32 *)(DAT_overlay_12__0213bf68 + style * 24 + 0x14);
+        }
+        out->dialog_active = has_yn ? 2 : 1;
+        out->dialog_cursor = *(s32 *)(dlg + 0x40);
+        shop_copy_multiline(out->dialog_text, (int)sizeof(out->dialog_text), (const char *)(dlg + 108));
+    }
+
+    /* Case A: Live Item List Singleton (DAT_overlay_12__0213f2dc) */
+    if (lst && *(s32 *)(lst + 92) != 0 && (*(s32 *)(lst + 4) & 1) == 0) {
+        s32 mode = *(s32 *)(lst + 88);
+        s32 has_tabs = *(s32 *)(lst + 80);
+        s32 page_idx = *(s32 *)(lst + 96);
+        s32 sel = *(s32 *)(lst + 108);
+        s32 top = *(s32 *)(lst + 112);
+        s32 has_focus = *(s32 *)(lst + 36);
+        u8 *page;
+        s32 count;
+        int i;
+
+        if (page_idx < 0 || page_idx >= 4) page_idx = 0;
+        page = lst + 196 + page_idx * 4012;
+        count = *(s32 *)(page + 4000);
+        if (count < 0) count = 0;
+        if (count > 100) count = 100;
+        if (sel < 0) sel = 0;
+        if (count > 0 && sel >= count) sel = count - 1;
+
+        out->view_mode = 2;
+        out->list_has_focus = has_focus ? 1 : 0;
+        out->active_tab = has_tabs ? page_idx : 0;
+        out->tab_count = has_tabs ? 4 : 1;
+        if (has_tabs) {
+            for (i = 0; i < 4; i++) {
+                shop_copy_clean(out->tab_labels[i], (int)sizeof(out->tab_labels[i]), kTabNames[i]);
+            }
+        } else {
+            const char *single_tab = "Items";
+            if (fm == 3u) single_tab = "Weapons";
+            else if (fm == 7u) single_tab = "Armor";
+            else if (fm == 8u) single_tab = "Items";
+            else if (fm == 9u) single_tab = "Exchange";
+            else if (fm == 4u) single_tab = "Custom";
+            shop_copy_clean(out->tab_labels[0], (int)sizeof(out->tab_labels[0]), single_tab);
+        }
+
+        if (mode == 1) {
+            out->currency_type = 0;
+            shop_copy_clean(out->action_label, (int)sizeof(out->action_label), "Buy");
+        } else if (mode == 2) {
+            out->currency_type = 1;
+            shop_copy_clean(out->action_label, (int)sizeof(out->action_label), "Exchange");
+        } else if (fm == 1u || fm == 2u) {
+            out->currency_type = 2;
+            shop_copy_clean(out->action_label, (int)sizeof(out->action_label),
+                            FUN_overlay_12__02135454() ? "Withdraw" : "Deposit");
+        } else if (FUN_overlay_12__02135cac() != (void *)0) {
+            out->currency_type = 0;
+            shop_copy_clean(out->action_label, (int)sizeof(out->action_label), "Sell");
+        } else if (fm == 4u) {
+            out->currency_type = 0;
+            shop_copy_clean(out->action_label, (int)sizeof(out->action_label), "Customize");
+        } else {
+            shop_copy_clean(out->action_label, (int)sizeof(out->action_label), "Select");
+        }
+
+        out->item_count = count;
+        out->sel = sel;
+        out->top = top;
+
+        {
+            s32 base = 0;
+            s32 n = count;
+            if (count > PSZ_SHOP_MAX_ITEMS) {
+                base = sel - (PSZ_SHOP_MAX_ITEMS / 2);
+                if (base < 0) base = 0;
+                if (base + PSZ_SHOP_MAX_ITEMS > count) base = count - PSZ_SHOP_MAX_ITEMS;
+                n = PSZ_SHOP_MAX_ITEMS;
+            }
+            out->row_base = base;
+            out->row_count = n;
+            for (i = 0; i < n; i++) {
+                u8 *ent = page + (base + i) * 40;
+                PszShopItemRow *r = &out->items[i];
+                char nbuf[32];
+                s32 price = *(s32 *)(ent + 0x24);
+                nbuf[0] = '\0';
+                if (FUN_0209ca8c(nbuf, ent) == 1) {
+                    shop_copy_clean(r->name, (int)sizeof(r->name), nbuf);
+                } else {
+                    shop_copy_clean(r->name, (int)sizeof(r->name), "---");
+                }
+                r->price = price;
+                r->qty = FUN_02084900(ent) ? FUN_020849d4(ent) : 0;
+                r->category = ent[0];
+                r->rarity = (u8)shop_item_rarity(ent);
+                r->equipped = (*(s32 *)(ent + 0x14) != 0) ? 1u : 0u;
+                if (mode == 1 && price > 0) r->affordable = (out->meseta >= price) ? 1u : 0u;
+                else if (mode == 2 && price > 0) r->affordable = (out->photon_drops >= price) ? 1u : 0u;
+                else r->affordable = 1u;
+            }
+        }
+
+        /* Populate Selected Item Detail Card */
+        if (count > 0) {
+            u8 *ent = page + sel * 40;
+            char nbuf[32];
+            const char *desc;
+            int rar = shop_item_rarity(ent);
+            s32 price = *(s32 *)(ent + 0x24);
+            s32 have = 0;
+
+            nbuf[0] = '\0';
+            if (FUN_0209ca8c(nbuf, ent) == 1) {
+                shop_copy_clean(out->sel_name, (int)sizeof(out->sel_name), nbuf);
+            }
+            desc = (const char *)FUN_0209e0b0(ent);
+            shop_copy_clean(out->sel_desc, (int)sizeof(out->sel_desc), desc ? desc : "");
+
+            out->sel_price = price;
+            out->sel_category = (s32)ent[0];
+            out->sel_rarity = rar;
+            if (mode == 1 && price > 0) out->sel_can_act = (out->meseta >= price) ? 1 : 0;
+            else if (mode == 2 && price > 0) out->sel_can_act = (out->photon_drops >= price) ? 1 : 0;
+            else out->sel_can_act = 1;
+
+            /* Subtitle: "<Type> · <N>★" */
+            {
+                int p = 0;
+                p = shop_append_str(out->sel_subtitle, (int)sizeof(out->sel_subtitle), p, shop_item_cat_name(ent));
+                p = shop_append_str(out->sel_subtitle, (int)sizeof(out->sel_subtitle), p, "  R");
+                p = shop_append_int(out->sel_subtitle, (int)sizeof(out->sel_subtitle), p, rar);
+            }
+
+            /* Count how many of this item the player already carries */
+            if (sm && FUN_02087138(sm) != 0) {
+                int inv_n = (int)*(s16 *)(sm + 24);
+                int k;
+                for (k = 0; k < inv_n; k++) {
+                    u8 *it = (u8 *)FUN_020b00ac(sm + 16, k);
+                    if (it && it[0] == ent[0] && it[1] == ent[1] && it[2] == ent[2] && it[3] == ent[3]) {
+                        have += FUN_02084900(it) ? FUN_020849d4(it) : 1;
+                    }
+                }
+            }
+            out->sel_have_qty = have;
+
+            /* Populate real item stats & equip comparison deltas */
+            {
+                u8 *panel = DAT_overlay_12__0213f2f4;
+                void *stat_ctx = panel ? *(void **)(panel + 84 * 4) : (void *)0;
+                u8 eq_weap[16], eq_arm[16];
+                if (stat_ctx && sm && FUN_02087138(sm) != 0) {
+                    FUN_02039534(eq_weap, FUN_020b07b0(sm));
+                    FUN_02039534(eq_arm,  FUN_020b0828(sm));
+                }
+                if (ent[0] == 0u) {
+                    u8 *wd = (u8 *)FUN_02084568(ent);
+                    if (stat_ctx) {
+                        s32 b_atp = FUN_020b5b64(stat_ctx, eq_weap, -1);
+                        s32 n_atp = FUN_020b5b64(stat_ctx, ent, -1);
+                        s32 b_ata = FUN_020b5d54(stat_ctx, eq_weap, -1);
+                        s32 n_ata = FUN_020b5d54(stat_ctx, ent, -1);
+                        s32 b_mst = FUN_020b5c64(stat_ctx, eq_weap, -1);
+                        s32 n_mst = FUN_020b5c64(stat_ctx, ent, -1);
+                        shop_add_stat_cmp(out, "ATP", n_atp, n_atp - b_atp);
+                        shop_add_stat_cmp(out, "ATA", n_ata, n_ata - b_ata);
+                        if (n_mst != b_mst || n_mst > 0) shop_add_stat_cmp(out, "MST", n_mst, n_mst - b_mst);
+                    }
+                    if (wd && wd[7] > 0u) {
+                        char lvbuf[16];
+                        int p = shop_append_str(lvbuf, (int)sizeof(lvbuf), 0, "Lv ");
+                        shop_append_int(lvbuf, (int)sizeof(lvbuf), p, (s32)wd[7]);
+                        shop_add_stat(out, "Required", lvbuf, 0);
+                    }
+                } else if (ent[0] == 1u) {
+                    u8 *ad = (u8 *)FUN_020845a8(ent);
+                    if (stat_ctx) {
+                        s32 b_dfp = FUN_020b5e54(stat_ctx, eq_arm, -1);
+                        s32 n_dfp = FUN_020b5e54(stat_ctx, ent, -1);
+                        s32 b_evp = FUN_020b5f5c(stat_ctx, eq_arm, -1);
+                        s32 n_evp = FUN_020b5f5c(stat_ctx, ent, -1);
+                        shop_add_stat_cmp(out, "DFP", n_dfp, n_dfp - b_dfp);
+                        shop_add_stat_cmp(out, "EVP", n_evp, n_evp - b_evp);
+                    }
+                    {
+                        s32 slots = (s32)((*(u32 *)(ent + 4) >> 4) & 7u);
+                        if (slots <= 4) {
+                            char sbuf[16];
+                            shop_append_int(sbuf, (int)sizeof(sbuf), 0, slots);
+                            shop_add_stat(out, "Slots", sbuf, 0);
+                        }
+                    }
+                    if (ad && ad[13] > 0u) {
+                        char lvbuf[16];
+                        int p = shop_append_str(lvbuf, (int)sizeof(lvbuf), 0, "Lv ");
+                        shop_append_int(lvbuf, (int)sizeof(lvbuf), p, (s32)ad[13]);
+                        shop_add_stat(out, "Required", lvbuf, 0);
+                    }
+                } else if (ent[0] == 2u) {
+                    if (stat_ctx) {
+                        s32 b_atp = FUN_020b5b64(stat_ctx, eq_weap, -1);
+                        s32 n_atp = FUN_020b5b64(stat_ctx, ent, 0);
+                        s32 b_dfp = FUN_020b5e54(stat_ctx, eq_arm, -1);
+                        s32 n_dfp = FUN_020b5e54(stat_ctx, ent, 0);
+                        s32 b_evp = FUN_020b5f5c(stat_ctx, eq_arm, -1);
+                        s32 n_evp = FUN_020b5f5c(stat_ctx, ent, 0);
+                        s32 b_mst = FUN_020b5c64(stat_ctx, eq_weap, -1);
+                        s32 n_mst = FUN_020b5c64(stat_ctx, ent, 0);
+                        if (n_atp != b_atp) shop_add_stat_cmp(out, "ATP", n_atp, n_atp - b_atp);
+                        if (n_dfp != b_dfp) shop_add_stat_cmp(out, "DFP", n_dfp, n_dfp - b_dfp);
+                        if (n_evp != b_evp) shop_add_stat_cmp(out, "EVP", n_evp, n_evp - b_evp);
+                        if (n_mst != b_mst) shop_add_stat_cmp(out, "MST", n_mst, n_mst - b_mst);
+                    }
+                }
+                /* Always show Owned count & Price for clean psz-godot DetailCard parity */
+                {
+                    char hbuf[16];
+                    shop_append_int(hbuf, (int)sizeof(hbuf), 0, have);
+                    shop_add_stat(out, "You Have", hbuf, 0);
+                }
+                if (price > 0) {
+                    char pbuf[20];
+                    int p = shop_append_int(pbuf, (int)sizeof(pbuf), 0, price);
+                    shop_append_str(pbuf, (int)sizeof(pbuf), p, (out->currency_type == 1) ? " PD" : " M");
+                    shop_add_stat(out, "Price", pbuf, 0);
+                }
+            }
+        }
+        return;
+    }
+
+    /* Case B: Shop Root Menu (Weapon / Armor / Item Shop -> Buy / Sell) */
+    if ((fm == 3u || fm == 7u || fm == 8u) && DAT_overlay_12__0213ec90) {
+        s32 *sub = *(s32 **)((u8 *)DAT_overlay_12__0213ec90 + 4);
+        if (sub && sub[3] == 1) {
+            int i;
+            out->view_mode = 1;
+            out->root_count = 2;
+            out->root_cursor = (sub[5] >= 0 && sub[5] < 2) ? sub[5] : 0;
+            for (i = 0; i < 2; i++) {
+                const char *lbl = DAT_overlay_12__0213f31c
+                    ? (const char *)FUN_overlay_12__02135118(DAT_overlay_12__0213f31c, DAT_overlay_12__0213be38[i])
+                    : (const char *)0;
+                shop_copy_clean(out->root_labels[i], (int)sizeof(out->root_labels[i]),
+                                (lbl && lbl[0]) ? lbl : (i == 0 ? "Buy" : "Sell"));
+            }
+            if (!out->dialog_text[0]) {
+                const char *greet = DAT_overlay_12__0213f31c
+                    ? (const char *)FUN_overlay_12__02135118(DAT_overlay_12__0213f31c, 11)
+                    : (const char *)0;
+                shop_copy_clean(out->dialog_text, (int)sizeof(out->dialog_text),
+                                (greet && greet[0]) ? greet : "Welcome! How can I help you?");
+            }
+            return;
+        }
+    }
+
+    /* Case C: Storage / Item Trunk Root Menu (Deposit / Withdraw / Meseta) */
+    if ((fm == 1u || fm == 2u) && DAT_overlay_12__0213ec8c) {
+        s32 *sub = *(s32 **)((u8 *)DAT_overlay_12__0213ec8c + 4);
+        if (sub && sub[3] == 1) {
+            int cnt = (sub[7] == 1) ? 3 : 2;
+            int i;
+            out->view_mode = 1;
+            out->root_count = cnt;
+            out->root_cursor = (sub[5] >= 0 && sub[5] < cnt) ? sub[5] : 0;
+            for (i = 0; i < cnt; i++) {
+                const char *lbl = DAT_overlay_12__0213f330[0]
+                    ? (const char *)FUN_overlay_12__02135118(DAT_overlay_12__0213f330[0],
+                        (sub[7] == 1) ? DAT_overlay_12__0213c174[i] : DAT_overlay_12__0213c16c[i])
+                    : (const char *)0;
+                const char *fb = (i == 0) ? "Deposit" : ((i == 1) ? "Withdraw" : "Meseta");
+                shop_copy_clean(out->root_labels[i], (int)sizeof(out->root_labels[i]),
+                                (lbl && lbl[0]) ? lbl : fb);
+            }
+            if (!out->dialog_text[0] && DAT_overlay_12__0213f330[0]) {
+                const char *greet = (const char *)FUN_overlay_12__02135118(DAT_overlay_12__0213f330[0], 11);
+                shop_copy_clean(out->dialog_text, (int)sizeof(out->dialog_text),
+                                (greet && greet[0]) ? greet : "Select an option.");
+            }
+            return;
+        }
     }
 }

@@ -123,6 +123,7 @@ public class MainActivity extends Activity {
     private native void nativeCopyEng1Alpha(Bitmap eng1AlphaBmp);
     private native int nativeGetFrontendUi(int[] outInts, byte[] outNames);
     private native int nativeGetFieldMap(int[] outHdr, byte[] outRooms);
+    private native int nativeGetShopUi(byte[] outBytes);
     private native int nativeAudioMix(short[] outStereo, int numFrames);
     private native void nativeShutdown();
 
@@ -887,6 +888,18 @@ public class MainActivity extends Activity {
         private final int[] fmapHdr = new int[10];
         private final byte[] fmapRooms = new byte[36 * 8];
         private volatile boolean hasFieldMap = false;
+        private final byte[] shopBytes = new byte[2984];
+        private volatile int shopViewMode = 0;
+
+        private int readLe32(byte[] b, int off) {
+            return (b[off] & 0xff) | ((b[off + 1] & 0xff) << 8)
+                    | ((b[off + 2] & 0xff) << 16) | ((b[off + 3] & 0xff) << 24);
+        }
+        private String readCstr(byte[] b, int off, int maxLen) {
+            int n = 0;
+            while (n < maxLen && b[off + n] != 0) n++;
+            return new String(b, off, n, java.nio.charset.StandardCharsets.US_ASCII);
+        }
         private volatile float measuredFps = 60.0f;
 
         private final Paint bmpPaint = new Paint(Paint.FILTER_BITMAP_FLAG);
@@ -1740,45 +1753,249 @@ public class MainActivity extends Activity {
                 drawTxt(c, "IMPORT SAVE (.SAV)", 812f, 474f, 12f, Color.WHITE, Paint.Align.CENTER);
                 drawHintBar(c, "↑↓: SELECT   ·   ◀▶ / " + okLbl + ": TOGGLE   ·   " + backLbl + ": RETURN");
             } else if (gs == 8) {
-                // Adapted psz-godot ShopScreen Chrome (Title Ribbon + live Meseta/Bag pills + rounded white Hint Bar)
-                String[] facTitles = {
-                        "GUILD COUNTER", "STORAGE", "ITEM TRUNK", "WEAPON SHOP", "CUSTOM SHOP",
-                        "TITLE COLLECTOR", "PASSWORD MACHINE", "ARMOR SHOP", "ITEM SHOP", "PHOTON COLLECTOR"
-                };
-                String ftitle = (pg >= 0 && pg < facTitles.length) ? facTitles[pg] : "CITY FACILITY";
-                pFill.setColor(Color.rgb(42, 52, 72));
-                c.drawRect(16f, 14f, 576f, 50f, pFill);
-                pFill.setColor(Color.rgb(30, 40, 56));
-                c.drawRect(464f, 14f, 576f, 50f, pFill);
-                pFill.setColor(Color.argb(210, 94, 128, 166));
-                c.drawRect(16f, 14f, 576f, 16f, pFill);
-                pFill.setColor(Color.rgb(20, 28, 42));
-                c.drawRect(16f, 48f, 576f, 50f, pFill);
-                drawTxt(c, ftitle, 28f, 38f, 16.5f, Color.WHITE, Paint.Align.LEFT);
+                if (shopViewMode > 0) {
+                    // Native psz-godot ShopColumns Glass UI (far-left LIST + middle DETAIL + unobstructed Shopkeeper right!)
+                    int curType = readLe32(shopBytes, 12);
+                    int meseta = readLe32(shopBytes, 16);
+                    int pDrops = readLe32(shopBytes, 20);
+                    int bagUsed = readLe32(shopBytes, 24);
+                    int bagCap = readLe32(shopBytes, 28);
+                    int rootCnt = Math.max(0, Math.min(4, readLe32(shopBytes, 32)));
+                    int rootCur = readLe32(shopBytes, 36);
+                    int tabCnt = Math.max(0, Math.min(4, readLe32(shopBytes, 40)));
+                    int actTab = readLe32(shopBytes, 44);
+                    int itemCnt = readLe32(shopBytes, 48);
+                    int selIdx = readLe32(shopBytes, 52);
+                    int rowBase = readLe32(shopBytes, 60);
+                    int rowCnt = Math.max(0, Math.min(48, readLe32(shopBytes, 64)));
+                    int selPrice = readLe32(shopBytes, 72);
+                    int selCanAct = readLe32(shopBytes, 88);
+                    int statCnt = Math.max(0, Math.min(6, readLe32(shopBytes, 92)));
+                    int dlgAct = readLe32(shopBytes, 96);
+                    int dlgCur = readLe32(shopBytes, 100);
+                    String title = readCstr(shopBytes, 104, 32);
+                    String actLbl = readCstr(shopBytes, 136, 20);
+                    if (actLbl.isEmpty()) actLbl = "Select";
+                    boolean isPd = (curType == 1);
+                    String walVal = isPd ? (String.format(Locale.US, "%,d PD", pDrops))
+                            : (String.format(Locale.US, "%,d M", Math.max(0, meseta)));
 
-                float prx = 568f;
-                if (feInts[38] >= 0) {
-                    String mStr = String.format(Locale.US, "%,d M", feInts[38]);
-                    pText.setTextSize(12.5f);
-                    float mw = pText.measureText(mStr) + 18f;
-                    prx -= mw;
-                    drawRoundBox(c, prx, 21f, mw, 22f, 10f, Color.argb(242, 240, 246, 252), Color.rgb(138, 168, 200), 1.2f);
-                    drawTxt(c, mStr, prx + mw * 0.5f, 36.5f, 12.5f, Color.rgb(26, 26, 42), Paint.Align.CENTER);
-                    prx -= 6f;
-                }
-                if (feInts[3] > 0) {
-                    String bStr = "BAG " + feInts[4] + "/" + feInts[3];
-                    pText.setTextSize(11.5f);
-                    float bw = pText.measureText(bStr) + 16f;
-                    prx -= bw;
-                    drawRoundBox(c, prx, 21f, bw, 22f, 10f, Color.argb(230, 26, 46, 74), Color.rgb(122, 160, 192), 1.2f);
-                    drawTxt(c, bStr, prx + bw * 0.5f, 36f, 11.5f, Color.rgb(214, 234, 252), Paint.Align.CENTER);
-                }
+                    float lx = 18f, ly = 24f, lw = 302f;
+                    float lh = (shopViewMode == 1) ? 286f : 496f;
+                    float hdrH = 34f, hintH = 28f;
+                    drawRoundBox(c, lx, ly, lw, lh, 6f, Color.argb(214, 168, 204, 232), Color.rgb(122, 160, 192), 1.4f);
+                    pFill.setColor(Color.rgb(42, 52, 72));
+                    c.drawRect(lx, ly, lx + lw, ly + hdrH, pFill);
+                    pFill.setColor(Color.rgb(30, 40, 56));
+                    c.drawRect(lx + lw * 0.74f, ly, lx + lw, ly + hdrH, pFill);
+                    drawTxt(c, title.isEmpty() ? "SHOP" : title, lx + 10f, ly + 23f, 14.5f, Color.WHITE, Paint.Align.LEFT);
+                    if (bagCap > 0) {
+                        String bStr = "BAG " + bagUsed + "/" + bagCap;
+                        pText.setTextSize(10.5f);
+                        float bw = pText.measureText(bStr) + 12f;
+                        drawRoundBox(c, lx + lw - bw - 8f, ly + 7f, bw, 20f, 8f, Color.argb(228, 22, 38, 62), Color.rgb(118, 156, 190), 1f);
+                        drawTxt(c, bStr, lx + lw - bw * 0.5f - 8f, ly + 21f, 10.5f, Color.rgb(218, 236, 252), Paint.Align.CENTER);
+                    }
 
-                // Bottom frosted white rounded Hint Pill
-                drawRoundBox(c, 16f, 496f, 560f, 34f, 14f, Color.argb(218, 240, 247, 253), Color.rgb(138, 168, 200), 1.4f);
-                drawTxt(c, okLbl + ": SELECT   ·   " + backLbl + ": BACK   ·   L / R: TABS   ·   TAP MENU",
-                        296f, 518f, 12f, Color.rgb(26, 36, 56), Paint.Align.CENTER);
+                    float cy = ly + hdrH + 8f;
+                    float footY = ly + lh - hintH - 26f;
+                    if (shopViewMode == 1) {
+                        for (int i = 0; i < rootCnt; i++) {
+                            String rlbl = readCstr(shopBytes, 156 + i * 24, 24);
+                            boolean isSel = (i == rootCur);
+                            drawRoundBox(c, lx + 8f, cy, lw - 16f, 30f, 12f,
+                                    isSel ? Color.argb(246, 244, 178, 44) : Color.argb(222, 255, 255, 255),
+                                    isSel ? Color.rgb(208, 128, 16) : Color.rgb(138, 168, 200), isSel ? 2f : 1f);
+                            drawTxt(c, rlbl, lx + 18f, cy + 20f, 13f, Color.rgb(26, 26, 42), Paint.Align.LEFT);
+                            cy += 36f;
+                        }
+                    } else {
+                        if (tabCnt > 1) {
+                            float tw = (lw - 16f - (tabCnt - 1) * 4f) / tabCnt;
+                            for (int t = 0; t < tabCnt; t++) {
+                                float tx = lx + 8f + t * (tw + 4f);
+                                boolean act = (t == actTab);
+                                drawRoundBox(c, tx, cy, tw, 22f, 9f,
+                                        act ? Color.argb(246, 244, 180, 44) : Color.argb(196, 255, 255, 255),
+                                        act ? Color.rgb(208, 128, 16) : Color.rgb(138, 168, 200), 1.2f);
+                                drawTxt(c, readCstr(shopBytes, 252 + t * 16, 16), tx + tw * 0.5f, cy + 15f, 10.5f,
+                                        Color.rgb(26, 26, 42), Paint.Align.CENTER);
+                            }
+                            cy += 28f;
+                        }
+                        float rowH = 26f, gap = 4f;
+                        int vis = Math.max(3, (int) ((footY - cy - 6f) / (rowH + gap)));
+                        int relSel = selIdx - rowBase;
+                        int winStart = 0;
+                        if (rowCnt > vis) {
+                            winStart = Math.max(0, Math.min(rowCnt - vis, relSel - vis / 2));
+                        }
+                        for (int r = 0; r < vis && (winStart + r) < rowCnt; r++) {
+                            int o = 872 + (winStart + r) * 44;
+                            String iname = readCstr(shopBytes, o, 32);
+                            int iprice = readLe32(shopBytes, o + 32);
+                            int iqty = readLe32(shopBytes, o + 36);
+                            boolean ieq = shopBytes[o + 42] != 0;
+                            boolean iaff = shopBytes[o + 43] != 0;
+                            boolean isSel = (rowBase + winStart + r) == selIdx;
+                            float py = cy + r * (rowH + gap);
+                            drawRoundBox(c, lx + 8f, py, lw - 16f, rowH, 11f,
+                                    isSel ? Color.argb(246, 244, 178, 44) : Color.argb(iaff ? 222 : 148, 255, 255, 255),
+                                    isSel ? Color.rgb(208, 128, 16) : Color.rgb(138, 168, 200), isSel ? 2f : 1f);
+                            String ltxt = ieq ? ("[E] " + iname) : iname;
+                            String rtxt = iprice > 0 ? (isPd ? (iprice + " PD") : (String.format(Locale.US, "%,d M", iprice)))
+                                    : (iqty > 0 ? ("x" + iqty) : "");
+                            int ta = iaff ? 255 : 145;
+                            drawTxt(c, ltxt, lx + 16f, py + 17.5f, 12f, Color.argb(ta, 26, 26, 42), Paint.Align.LEFT);
+                            if (!rtxt.isEmpty()) {
+                                int rc = isSel ? Color.rgb(61, 36, 0) : (isPd ? Color.rgb(119, 51, 187) : Color.rgb(136, 102, 0));
+                                drawTxt(c, rtxt, lx + lw - 16f, py + 17.5f, 11.5f, rc, Paint.Align.RIGHT);
+                            }
+                        }
+                    }
+
+                    // Wallet & Hint bar
+                    pFill.setColor(Color.argb(210, 108, 146, 180));
+                    c.drawRect(lx + 8f, footY, lx + lw - 8f, footY + 1.2f, pFill);
+                    drawTxt(c, isPd ? "Photon Drops:" : "Your Meseta:", lx + 10f, footY + 18f, 12f, Color.rgb(42, 52, 72), Paint.Align.LEFT);
+                    drawTxt(c, walVal, lx + lw - 10f, footY + 18f, 12f, isPd ? Color.rgb(119, 51, 187) : Color.rgb(122, 88, 0), Paint.Align.RIGHT);
+                    float hy = ly + lh - hintH;
+                    pFill.setColor(Color.argb(198, 255, 255, 255));
+                    c.drawRect(lx + 1f, hy, lx + lw - 1f, ly + lh - 1f, pFill);
+                    drawTxt(c, okLbl + ": " + actLbl + "   ·   " + backLbl + ": Back", lx + lw * 0.5f, hy + 19f, 11f, Color.rgb(26, 36, 56), Paint.Align.CENTER);
+
+                    // Middle DETAIL Panel (view_mode == 2)
+                    if (shopViewMode == 2 && itemCnt > 0) {
+                        String sName = readCstr(shopBytes, 316, 36);
+                        String sSub = readCstr(shopBytes, 352, 32);
+                        String sDesc = readCstr(shopBytes, 384, 112);
+                        if (!sName.isEmpty()) {
+                            float dx = lx + lw + 12f, dw = 256f, dh = 376f;
+                            drawRoundBox(c, dx, ly, dw, dh, 6f, Color.argb(214, 168, 204, 232), Color.rgb(122, 160, 192), 1.4f);
+                            pFill.setColor(Color.rgb(42, 52, 72));
+                            c.drawRect(dx, ly, dx + dw, ly + hdrH, pFill);
+                            pFill.setColor(Color.rgb(30, 40, 56));
+                            c.drawRect(dx + dw * 0.74f, ly, dx + dw, ly + hdrH, pFill);
+                            drawTxt(c, "DETAIL", dx + 10f, ly + 23f, 14.5f, Color.WHITE, Paint.Align.LEFT);
+
+                            drawRoundBox(c, dx + 8f, ly + hdrH + 8f, dw - 16f, dh - hdrH - 50f, 8f,
+                                    Color.argb(236, 255, 255, 255), Color.rgb(150, 178, 204), 1.2f);
+                            float iy = ly + hdrH + 26f;
+                            drawTxt(c, sName, dx + 16f, iy, 13.5f, Color.rgb(26, 26, 42), Paint.Align.LEFT);
+                            iy += 16f;
+                            drawTxt(c, sSub, dx + 16f, iy, 11f, Color.rgb(70, 90, 112), Paint.Align.LEFT);
+                            iy += 10f;
+                            pFill.setColor(Color.argb(190, 140, 168, 196));
+                            c.drawRect(dx + 16f, iy, dx + dw - 16f, iy + 1f, pFill);
+                            iy += 16f;
+                            for (int s = 0; s < statCnt; s++) {
+                                int so = 656 + s * 36;
+                                String sk = readCstr(shopBytes, so, 12);
+                                String sv = readCstr(shopBytes, so + 12, 20);
+                                int sd = readLe32(shopBytes, so + 32);
+                                drawTxt(c, sk, dx + 16f, iy, 11.5f, Color.rgb(68, 88, 108), Paint.Align.LEFT);
+                                int vc = sd > 0 ? Color.rgb(22, 122, 56) : (sd < 0 ? Color.rgb(196, 36, 36) : Color.rgb(26, 26, 42));
+                                drawTxt(c, sv, dx + dw - 16f, iy, 11.5f, vc, Paint.Align.RIGHT);
+                                iy += 16f;
+                            }
+                            pFill.setColor(Color.argb(190, 140, 168, 196));
+                            c.drawRect(dx + 16f, iy - 6f, dx + dw - 16f, iy - 5f, pFill);
+                            iy += 10f;
+                            String dUse = sDesc.isEmpty() ? "No description." : sDesc;
+                            int maxCh = 32;
+                            for (int ln = 0; ln < 4 && !dUse.isEmpty(); ln++) {
+                                int cut = Math.min(dUse.length(), maxCh);
+                                if (cut < dUse.length()) {
+                                    int sp = dUse.lastIndexOf(' ', cut);
+                                    if (sp > 6) cut = sp;
+                                }
+                                drawTxt(c, dUse.substring(0, cut).trim(), dx + 16f, iy + ln * 15f, 11f, Color.rgb(38, 52, 68), Paint.Align.LEFT);
+                                dUse = dUse.substring(cut).trim();
+                            }
+                            String btxt = selPrice > 0 ? (actLbl + " — " + String.format(Locale.US, "%,d", selPrice) + (isPd ? " PD" : " M")) : actLbl;
+                            drawRoundBox(c, dx + 8f, ly + dh - 34f, dw - 16f, 26f, 12f,
+                                    selCanAct != 0 ? Color.argb(246, 244, 178, 44) : Color.argb(180, 185, 195, 205),
+                                    Color.rgb(208, 128, 16), 1.6f);
+                            drawTxt(c, btxt, dx + dw * 0.5f, ly + dh - 17f, 12.5f, Color.rgb(26, 26, 42), Paint.Align.CENTER);
+                        }
+                    }
+
+                    // Clerk SpeechBubble or Confirm Modal
+                    String dTxt = readCstr(shopBytes, 496, 160);
+                    if (shopViewMode == 1 && dlgAct == 0 && !dTxt.isEmpty()) {
+                        drawRoundBox(c, 590f, VH - 100f, 348f, 78f, 12f, Color.argb(240, 248, 252, 255), Color.rgb(42, 52, 72), 2f);
+                        drawTxt(c, title, 602f, VH - 80f, 11f, Color.rgb(42, 52, 72), Paint.Align.LEFT);
+                        drawTxt(c, dTxt.length() > 46 ? dTxt.substring(0, 46) : dTxt, 602f, VH - 60f, 12.5f, Color.rgb(26, 26, 42), Paint.Align.LEFT);
+                    }
+                    if (dlgAct > 0) {
+                        pFill.setColor(Color.argb(96, 14, 24, 42));
+                        c.drawRect(lx, ly, lx + 570f, ly + 496f, pFill);
+                        float mw = 320f, mh = 152f, mx = lx + (570f - mw) * 0.5f, my = ly + (lh - mh) * 0.5f;
+                        drawRoundBox(c, mx, my, mw, mh, 8f, Color.argb(246, 178, 212, 238), Color.rgb(42, 52, 72), 2f);
+                        pFill.setColor(Color.rgb(42, 52, 72));
+                        c.drawRect(mx, my, mx + mw, my + 28f, pFill);
+                        drawTxt(c, title.isEmpty() ? "CONFIRM" : title, mx + 12f, my + 20f, 13f, Color.WHITE, Paint.Align.LEFT);
+                        drawRoundBox(c, mx + 10f, my + 36f, mw - 20f, mh - 80f, 6f, Color.argb(236, 255, 255, 255), Color.rgb(150, 178, 204), 1f);
+                        String[] lines = (dTxt.isEmpty() ? "Confirm?" : dTxt).split("\n");
+                        for (int ln = 0; ln < Math.min(3, lines.length); ln++) {
+                            drawTxt(c, lines[ln], mx + mw * 0.5f, my + 58f + ln * 17f, 12.5f, Color.rgb(26, 26, 42), Paint.Align.CENTER);
+                        }
+                        float by = my + mh - 36f;
+                        if (dlgAct == 2) {
+                            float bw = (mw - 30f) * 0.5f;
+                            drawRoundBox(c, mx + 10f, by, bw, 26f, 11f,
+                                    dlgCur == 0 ? Color.argb(246, 244, 178, 44) : Color.argb(230, 255, 255, 255),
+                                    dlgCur == 0 ? Color.rgb(208, 128, 16) : Color.rgb(138, 168, 200), 1.6f);
+                            drawTxt(c, "Yes", mx + 10f + bw * 0.5f, by + 18f, 12.5f, Color.rgb(26, 26, 42), Paint.Align.CENTER);
+                            drawRoundBox(c, mx + 20f + bw, by, bw, 26f, 11f,
+                                    dlgCur == 1 ? Color.argb(246, 244, 178, 44) : Color.argb(230, 255, 255, 255),
+                                    dlgCur == 1 ? Color.rgb(208, 128, 16) : Color.rgb(138, 168, 200), 1.6f);
+                            drawTxt(c, "No", mx + 20f + bw * 1.5f, by + 18f, 12.5f, Color.rgb(26, 26, 42), Paint.Align.CENTER);
+                        } else {
+                            drawRoundBox(c, mx + 10f, by, mw - 20f, 26f, 11f, Color.argb(246, 244, 178, 44), Color.rgb(208, 128, 16), 1.6f);
+                            drawTxt(c, "OK", mx + mw * 0.5f, by + 18f, 12.5f, Color.rgb(26, 26, 42), Paint.Align.CENTER);
+                        }
+                    }
+                } else {
+                    // Fallback Chrome (Guild Counter / Password Machine / Title Collector)
+                    String[] facTitles = {
+                            "GUILD COUNTER", "STORAGE", "ITEM TRUNK", "WEAPON SHOP", "CUSTOM SHOP",
+                            "TITLE COLLECTOR", "PASSWORD MACHINE", "ARMOR SHOP", "ITEM SHOP", "PHOTON COLLECTOR"
+                    };
+                    String ftitle = (pg >= 0 && pg < facTitles.length) ? facTitles[pg] : "CITY FACILITY";
+                    pFill.setColor(Color.rgb(42, 52, 72));
+                    c.drawRect(16f, 14f, 576f, 50f, pFill);
+                    pFill.setColor(Color.rgb(30, 40, 56));
+                    c.drawRect(464f, 14f, 576f, 50f, pFill);
+                    pFill.setColor(Color.argb(210, 94, 128, 166));
+                    c.drawRect(16f, 14f, 576f, 16f, pFill);
+                    pFill.setColor(Color.rgb(20, 28, 42));
+                    c.drawRect(16f, 48f, 576f, 50f, pFill);
+                    drawTxt(c, ftitle, 28f, 38f, 16.5f, Color.WHITE, Paint.Align.LEFT);
+
+                    float prx = 568f;
+                    if (feInts[38] >= 0) {
+                        String mStr = String.format(Locale.US, "%,d M", feInts[38]);
+                        pText.setTextSize(12.5f);
+                        float mw = pText.measureText(mStr) + 18f;
+                        prx -= mw;
+                        drawRoundBox(c, prx, 21f, mw, 22f, 10f, Color.argb(242, 240, 246, 252), Color.rgb(138, 168, 200), 1.2f);
+                        drawTxt(c, mStr, prx + mw * 0.5f, 36.5f, 12.5f, Color.rgb(26, 26, 42), Paint.Align.CENTER);
+                        prx -= 6f;
+                    }
+                    if (feInts[3] > 0) {
+                        String bStr = "BAG " + feInts[4] + "/" + feInts[3];
+                        pText.setTextSize(11.5f);
+                        float bw = pText.measureText(bStr) + 16f;
+                        prx -= bw;
+                        drawRoundBox(c, prx, 21f, bw, 22f, 10f, Color.argb(230, 26, 46, 74), Color.rgb(122, 160, 192), 1.2f);
+                        drawTxt(c, bStr, prx + bw * 0.5f, 36f, 11.5f, Color.rgb(214, 234, 252), Paint.Align.CENTER);
+                    }
+
+                    drawRoundBox(c, 16f, 496f, 560f, 34f, 14f, Color.argb(218, 240, 247, 253), Color.rgb(138, 168, 200), 1.4f);
+                    drawTxt(c, okLbl + ": SELECT   ·   " + backLbl + ": BACK   ·   L / R: TABS   ·   TAP MENU",
+                            296f, 518f, 12f, Color.rgb(26, 36, 56), Paint.Align.CENTER);
+                }
             } else if (gs == 12) {
                 // Story Visual Novel Cutscene: top-right SKIP / LOG touchable pills
                 drawRoundBox(c, vnSkipBtn.left, vnSkipBtn.top, vnSkipBtn.width(), vnSkipBtn.height(), 16f,
@@ -2380,6 +2597,7 @@ public class MainActivity extends Activity {
                 boolean okFe = nativeGetFrontendUi(feInts, feNames) != 0;
                 hasFe = okFe;
                 hasFieldMap = (nativeGetFieldMap(fmapHdr, fmapRooms) != 0);
+                shopViewMode = (okFe && feInts[0] == 8) ? nativeGetShopUi(shopBytes) : 0;
                 if (okFe) {
                     int prevGs = curGs;
                     curGs = feInts[0];

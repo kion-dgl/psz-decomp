@@ -15,6 +15,7 @@
 #include <string.h>
 #include <math.h>
 #include "psz_frontend_state.h"
+#include "psz_shop_state.h"
 #include "psz_field_map.h"
 #include "psz_prompts.h"
 
@@ -1140,20 +1141,301 @@ static void psz_draw_desktop_field_map(SDL_Renderer *ren, SDL_Rect area, const P
     }
 }
 
-/* psz-godot ShopScreen Chrome for Desktop (GS == 8: Shops, Storage, Guild Counter, Custom, Collectors)
- * Draws the slanted #2a3448/#1e2838 Title Ribbon + live Meseta/Bag pills + rounded white Hint Bar */
+/* Native psz-godot ShopColumns Glass UI for Desktop (GS == 8, matching tools/shop-3d/item):
+ *   - view_mode == 1 or 2: Translucent icy-blue glass LIST panel (far-left) + DETAIL card (middle)
+ *     with slanted #2a3448/#1e2838 headers, orange-gold #f0a020->#f8c840 highlights, live stats/deltas,
+ *     currency footer, clerk SpeechBubble, and Yes/No confirm modal — keeping Shopkeeper unobstructed on right!
+ *   - view_mode == 0 (Guild Counter, Password Machine, Title Collector): Fallback slanted header + hint bar. */
+static void psz_draw_shop_glass_panel(SDL_Renderer *ren, int x, int y, int w, int h) {
+    fe_fill_rect(ren, x, y, w, h, 168, 204, 232, 214);
+    for (int sy = y + 2; sy < y + h; sy += 4) {
+        fe_fill_rect(ren, x, sy, w, 2, 120, 160, 200, 24);
+    }
+    fe_draw_rect(ren, x, y, w, h, 122, 160, 192, 235);
+}
+
+static void psz_draw_shop_slanted_hdr(SDL_Renderer *ren, int x, int y, int w, int h,
+                                      const char *title, const char *badge) {
+    fe_fill_rect(ren, x, y, w, h, 42, 52, 72, 255);
+    int sx = x + (w * 74) / 100;
+    fe_fill_rect(ren, sx, y, w - (w * 74) / 100, h, 30, 40, 56, 255);
+    fe_fill_rect(ren, x, y + h - 2, w, 2, 20, 28, 42, 255);
+    int tsc = (h >= 30) ? 2 : 1;
+    psz_ui_draw_text(ren, x + 10, y + (h - 7 * tsc) / 2, tsc, 255, 255, 255, 255, title);
+    if (badge && badge[0]) {
+        int bw = psz_ui_text_width(badge, 1) + 12;
+        int bh = (h >= 22) ? (h - 10) : 14;
+        int bx = x + w - bw - 8;
+        int by = y + (h - bh) / 2;
+        fe_fill_rect(ren, bx, by, bw, bh, 22, 38, 62, 225);
+        fe_draw_rect(ren, bx, by, bw, bh, 118, 156, 190, 215);
+        psz_ui_draw_text(ren, bx + 6, by + (bh - 7) / 2, 1, 218, 236, 252, 255, badge);
+    }
+}
+
+static void psz_draw_shop_pill(SDL_Renderer *ren, int x, int y, int w, int h,
+                               int sel, int dim, const char *left, const char *right, int right_pd) {
+    if (sel) {
+        fe_fill_rect(ren, x, y, w, h, 240, 164, 34, 246);
+        fe_fill_rect(ren, x + w / 2, y, w - w / 2, h, 248, 198, 62, 246);
+        fe_draw_rect(ren, x, y, w, h, 208, 128, 16, 255);
+        fe_draw_rect(ren, x + 1, y + 1, w - 2, h - 2, 208, 128, 16, 255);
+    } else {
+        fe_fill_rect(ren, x, y, w, h, 255, 255, 255, dim ? 150 : 220);
+        fe_draw_rect(ren, x, y, w, h, 138, 168, 200, dim ? 160 : 225);
+    }
+    int ty = y + (h - 7) / 2;
+    uint8_t ta = dim ? 140 : 255;
+    if (left && left[0]) {
+        char clipped[36];
+        int max_ch = (w - (right && right[0] ? (psz_ui_text_width(right, 1) + 22) : 16)) / 6;
+        if (max_ch < 4) max_ch = 4;
+        if (max_ch > 35) max_ch = 35;
+        snprintf(clipped, (size_t)max_ch + 1, "%s", left);
+        psz_ui_draw_text(ren, x + 8, ty, 1, 26, 26, 42, ta, clipped);
+    }
+    if (right && right[0]) {
+        int rw = psz_ui_text_width(right, 1);
+        if (sel) psz_ui_draw_text(ren, x + w - rw - 8, ty, 1, 61, 36, 0, ta, right);
+        else if (right_pd) psz_ui_draw_text(ren, x + w - rw - 8, ty, 1, 119, 51, 187, ta, right);
+        else psz_ui_draw_text(ren, x + w - rw - 8, ty, 1, 136, 102, 0, ta, right);
+    }
+}
+
+static void psz_draw_shop_wrapped(SDL_Renderer *ren, int x, int y, int max_w, int max_lines,
+                                  uint8_t r, uint8_t g, uint8_t b, const char *text) {
+    if (!text || !text[0] || max_w < 24) return;
+    int max_ch = max_w / 6;
+    if (max_ch < 6) max_ch = 6;
+    const char *p = text;
+    int line = 0;
+    while (*p && line < max_lines) {
+        while (*p == ' ') p++;
+        if (!*p) break;
+        int len = 0, last_sp = -1;
+        while (p[len] && p[len] != '\n' && len < max_ch) {
+            if (p[len] == ' ') last_sp = len;
+            len++;
+        }
+        if (p[len] && p[len] != '\n' && last_sp > 0) len = last_sp;
+        char buf[96];
+        int cpy = (len < (int)sizeof(buf) - 1) ? len : (int)sizeof(buf) - 1;
+        memcpy(buf, p, (size_t)cpy);
+        buf[cpy] = '\0';
+        psz_ui_draw_text(ren, x, y + line * 11, 1, r, g, b, 255, buf);
+        p += len;
+        if (*p == '\n') p++;
+        line++;
+    }
+}
+
 static void psz_draw_desktop_shop_chrome(SDL_Renderer *ren, SDL_Rect vp, SDL_Texture *prompts[4][8],
-                                         int plat, int confirm_south, const PszFrontendUiState *fe) {
+                                         int plat, int confirm_south, const PszFrontendUiState *fe,
+                                         const PszShopUiState *sh) {
     if (!fe || vp.w <= 0 || vp.h <= 0) return;
     SDL_SetRenderDrawBlendMode(ren, SDL_BLENDMODE_BLEND);
 
+    int ok_ic   = confirm_south ? PSZ_PROMPT_SOUTH : PSZ_PROMPT_EAST;
+    int back_ic = confirm_south ? PSZ_PROMPT_EAST  : PSZ_PROMPT_SOUTH;
+
+    /* Native psz-godot ShopColumns Glass UI (view_mode == 1 Root Menu or view_mode == 2 List + Detail) */
+    if (sh && sh->active && sh->view_mode > 0) {
+        int lx = vp.x + (vp.w * 18) / 960;
+        int ly = vp.y + (vp.h * 24) / 544;
+        int lw = (vp.w * 302) / 960;
+        int lh = (sh->view_mode == 1) ? ((vp.h * 280) / 544) : ((vp.h * 496) / 544);
+        int hdr_h = (vp.h * 32) / 544;
+        if (hdr_h < 22) hdr_h = 22;
+        int hint_h = (vp.h * 28) / 544;
+        if (hint_h < 20) hint_h = 20;
+        int is_pd = (sh->currency_type == 1);
+        char bag_b[24] = "";
+        if (sh->bag_cap > 0) snprintf(bag_b, sizeof(bag_b), "BAG %d/%d", sh->bag_used, sh->bag_cap);
+        char wal_v[32];
+        if (is_pd) snprintf(wal_v, sizeof(wal_v), "%d PD", sh->photon_drops);
+        else snprintf(wal_v, sizeof(wal_v), "%d M", sh->meseta);
+
+        /* Left Glass Panel (Root Menu or Item List) */
+        psz_draw_shop_glass_panel(ren, lx, ly, lw, lh);
+        psz_draw_shop_slanted_hdr(ren, lx, ly, lw, hdr_h, sh->title[0] ? sh->title : "SHOP", bag_b);
+
+        int pad = 8;
+        int cy = ly + hdr_h + 8;
+        int footer_y = ly + lh - hint_h - 24;
+
+        if (sh->view_mode == 1) {
+            int rh = 28;
+            for (int i = 0; i < sh->root_count && i < PSZ_SHOP_MAX_ROOT; i++) {
+                psz_draw_shop_pill(ren, lx + pad, cy, lw - pad * 2, rh,
+                                   i == sh->root_cursor, 0, sh->root_labels[i],
+                                   i == sh->root_cursor ? ">" : "", 0);
+                cy += rh + 6;
+            }
+        } else {
+            /* Category Tabs */
+            if (sh->tab_count > 1) {
+                int tw = (lw - pad * 2 - (sh->tab_count - 1) * 4) / sh->tab_count;
+                for (int t = 0; t < sh->tab_count && t < PSZ_SHOP_MAX_TABS; t++) {
+                    int tx = lx + pad + t * (tw + 4);
+                    int act = (t == sh->active_tab);
+                    if (act) {
+                        fe_fill_rect(ren, tx, cy, tw, 20, 244, 180, 44, 245);
+                        fe_draw_rect(ren, tx, cy, tw, 20, 208, 128, 16, 255);
+                    } else {
+                        fe_fill_rect(ren, tx, cy, tw, 20, 255, 255, 255, 195);
+                        fe_draw_rect(ren, tx, cy, tw, 20, 138, 168, 200, 215);
+                    }
+                    int tlw = psz_ui_text_width(sh->tab_labels[t], 1);
+                    psz_ui_draw_text(ren, tx + (tw - tlw) / 2, cy + 6, 1, 26, 26, 42, 255, sh->tab_labels[t]);
+                }
+                cy += 26;
+            }
+
+            /* Scrollable PillRow Item List */
+            int avail_h = footer_y - cy - 6;
+            int row_h = 24, gap = 4;
+            int vis = avail_h / (row_h + gap);
+            if (vis < 3) vis = 3;
+            int rel_sel = sh->sel - sh->row_base;
+            int win_start = 0;
+            if (sh->row_count > vis) {
+                win_start = rel_sel - vis / 2;
+                if (win_start < 0) win_start = 0;
+                if (win_start + vis > sh->row_count) win_start = sh->row_count - vis;
+            }
+            if (sh->row_count == 0) {
+                psz_draw_shop_pill(ren, lx + pad, cy, lw - pad * 2, row_h, 0, 1, "No items", "", 0);
+            } else {
+                for (int r = 0; r < vis && (win_start + r) < sh->row_count; r++) {
+                    const PszShopItemRow *it = &sh->items[win_start + r];
+                    int abs_i = sh->row_base + win_start + r;
+                    char left[40], right[20] = "";
+                    if (it->equipped) snprintf(left, sizeof(left), "[E] %s", it->name);
+                    else snprintf(left, sizeof(left), "%s", it->name);
+                    if (it->price > 0) snprintf(right, sizeof(right), is_pd ? "%d PD" : "%d M", it->price);
+                    else if (it->qty > 0) snprintf(right, sizeof(right), "x%d", it->qty);
+                    psz_draw_shop_pill(ren, lx + pad, cy + r * (row_h + gap), lw - pad * 2, row_h,
+                                       abs_i == sh->sel, !it->affordable, left, right, is_pd);
+                }
+            }
+        }
+
+        /* Divider + Wallet Footer */
+        fe_fill_rect(ren, lx + pad, footer_y - 2, lw - pad * 2, 1, 108, 146, 180, 220);
+        psz_ui_draw_text(ren, lx + pad + 2, footer_y + 5, 1, 42, 52, 72, 255,
+                         is_pd ? "Photon Drops:" : "Your Meseta:");
+        {
+            int wvw = psz_ui_text_width(wal_v, 1);
+            if (is_pd) psz_ui_draw_text(ren, lx + lw - pad - wvw - 2, footer_y + 5, 1, 119, 51, 187, 255, wal_v);
+            else       psz_ui_draw_text(ren, lx + lw - pad - wvw - 2, footer_y + 5, 1, 122, 88, 0, 255, wal_v);
+        }
+
+        /* Rounded Hint Bar */
+        {
+            int hy = ly + lh - hint_h;
+            int ic_sz = (hint_h >= 24) ? 16 : 13;
+            fe_fill_rect(ren, lx + 1, hy, lw - 2, hint_h - 1, 255, 255, 255, 196);
+            fe_fill_rect(ren, lx + 1, hy, lw - 2, 1, 138, 168, 200, 225);
+            int fx = lx + 12, iy = hy + (hint_h - ic_sz) / 2, tyh = hy + (hint_h - 7) / 2;
+            psz_draw_prompt_icon(ren, prompts, plat, ok_ic, fx, iy, ic_sz);
+            fx += ic_sz + 4;
+            const char *albl = (sh->view_mode == 2 && sh->action_label[0]) ? sh->action_label : "SELECT";
+            psz_ui_draw_text(ren, fx, tyh, 1, 26, 36, 56, 255, albl);
+            fx += psz_ui_text_width(albl, 1) + 14;
+            psz_draw_prompt_icon(ren, prompts, plat, back_ic, fx, iy, ic_sz);
+            fx += ic_sz + 4;
+            psz_ui_draw_text(ren, fx, tyh, 1, 26, 36, 56, 255, "BACK");
+        }
+
+        /* Middle Glass Panel: DETAIL CARD (view_mode == 2) */
+        if (sh->view_mode == 2 && sh->item_count > 0 && sh->sel_name[0]) {
+            int dx = lx + lw + (vp.w * 12) / 960;
+            int dw = (vp.w * 256) / 960;
+            int dh = (vp.h * 372) / 544;
+            psz_draw_shop_glass_panel(ren, dx, ly, dw, dh);
+            psz_draw_shop_slanted_hdr(ren, dx, ly, dw, hdr_h, "DETAIL", "");
+
+            int cx = dx + 8, cy0 = ly + hdr_h + 8, cw = dw - 16, ch = dh - hdr_h - 48;
+            fe_fill_rect(ren, cx, cy0, cw, ch, 255, 255, 255, 236);
+            fe_draw_rect(ren, cx, cy0, cw, ch, 150, 178, 204, 235);
+
+            int iy = cy0 + 8;
+            psz_ui_draw_text(ren, cx + 8, iy, 1, 26, 26, 42, 255, sh->sel_name);
+            iy += 12;
+            psz_ui_draw_text(ren, cx + 8, iy, 1, 70, 90, 112, 255, sh->sel_subtitle);
+            iy += 12;
+            fe_fill_rect(ren, cx + 8, iy, cw - 16, 1, 140, 168, 196, 200);
+            iy += 6;
+
+            for (int s = 0; s < sh->stat_count && s < PSZ_SHOP_MAX_STATS; s++) {
+                const PszShopStatRow *sr = &sh->stats[s];
+                psz_ui_draw_text(ren, cx + 8, iy, 1, 68, 88, 108, 255, sr->label);
+                int vw = psz_ui_text_width(sr->value, 1);
+                if (sr->delta > 0)      psz_ui_draw_text(ren, cx + cw - 8 - vw, iy, 1, 22, 122, 56, 255, sr->value);
+                else if (sr->delta < 0) psz_ui_draw_text(ren, cx + cw - 8 - vw, iy, 1, 196, 36, 36, 255, sr->value);
+                else                    psz_ui_draw_text(ren, cx + cw - 8 - vw, iy, 1, 26, 26, 42, 255, sr->value);
+                iy += 12;
+            }
+            fe_fill_rect(ren, cx + 8, iy + 2, cw - 16, 1, 140, 168, 196, 200);
+            iy += 8;
+            psz_draw_shop_wrapped(ren, cx + 8, iy, cw - 16, 5, 38, 52, 68,
+                                  sh->sel_desc[0] ? sh->sel_desc : "No description.");
+
+            /* Pinned Orange ActionButton */
+            char btxt[40];
+            if (sh->sel_price > 0) snprintf(btxt, sizeof(btxt), "%s - %d %s",
+                                            sh->action_label[0] ? sh->action_label : "Buy",
+                                            sh->sel_price, is_pd ? "PD" : "M");
+            else snprintf(btxt, sizeof(btxt), "%s", sh->action_label[0] ? sh->action_label : "Select");
+            int by = ly + dh - 32;
+            psz_draw_shop_pill(ren, dx + 8, by, dw - 16, 24, sh->sel_can_act, !sh->sel_can_act, btxt, "", 0);
+        }
+
+        /* Clerk SpeechBubble (Root Menu greeting, bottom-right) */
+        if (sh->view_mode == 1 && !sh->dialog_active && sh->dialog_text[0]) {
+            int bx = vp.x + (vp.w * 590) / 960;
+            int bw = (vp.w * 348) / 960;
+            int bh = (vp.h * 78) / 544;
+            int by = vp.y + vp.h - bh - (vp.h * 22) / 544;
+            fe_fill_rect(ren, bx, by, bw, bh, 248, 252, 255, 240);
+            fe_draw_rect(ren, bx, by, bw, bh, 42, 52, 72, 255);
+            fe_draw_rect(ren, bx + 1, by + 1, bw - 2, bh - 2, 42, 52, 72, 255);
+            psz_ui_draw_text(ren, bx + 10, by + 8, 1, 42, 52, 72, 255, sh->title);
+            psz_draw_shop_wrapped(ren, bx + 10, by + 22, bw - 20, 4, 26, 26, 42, sh->dialog_text);
+        }
+
+        /* Confirm / Info Modal (over left columns, keeps Shopkeeper unobstructed!) */
+        if (sh->dialog_active > 0) {
+            int mw = (vp.w * 320) / 960;
+            int mh = (vp.h * 150) / 544;
+            int mx = lx + ((vp.w * 570) / 960 - mw) / 2;
+            int my = ly + (lh - mh) / 2;
+            fe_fill_rect(ren, lx, ly, (vp.w * 570) / 960, (vp.h * 496) / 544, 14, 24, 42, 96);
+            psz_draw_shop_glass_panel(ren, mx, my, mw, mh);
+            psz_draw_shop_slanted_hdr(ren, mx, my, mw, 26, sh->title[0] ? sh->title : "CONFIRM", "");
+            fe_fill_rect(ren, mx + 10, my + 34, mw - 20, mh - 78, 255, 255, 255, 232);
+            fe_draw_rect(ren, mx + 10, my + 34, mw - 20, mh - 78, 150, 178, 204, 230);
+            psz_draw_shop_wrapped(ren, mx + 18, my + 44, mw - 36, 4, 26, 26, 42,
+                                  sh->dialog_text[0] ? sh->dialog_text : "Confirm?");
+            int by = my + mh - 34;
+            if (sh->dialog_active == 2) {
+                int bw = (mw - 30) / 2;
+                psz_draw_shop_pill(ren, mx + 10, by, bw, 24, sh->dialog_cursor == 0, 0, "Yes", "", 0);
+                psz_draw_shop_pill(ren, mx + 20 + bw, by, bw, 24, sh->dialog_cursor == 1, 0, "No", "", 0);
+            } else {
+                psz_draw_shop_pill(ren, mx + 10, by, mw - 20, 24, 1, 0, "OK", "", 0);
+            }
+        }
+        return;
+    }
+
+    /* Fallback Chrome (view_mode == 0: Guild Counter, Password Machine, Title Collector) */
     int lx = vp.x + (vp.w * 16) / 960;
     int lw = (vp.w * 560) / 960;
     int ty = vp.y + (vp.h * 14) / 544;
     int th = (vp.h * 36) / 544;
     if (th < 24) th = 24;
 
-    /* Exact psz-godot slanted navy title ribbon (#2a3448 + stepped #1e2838 right notch) */
     fe_fill_rect(ren, lx, ty, lw, th, 42, 52, 72, 255);
     int slant_x = lx + (lw * 80) / 100;
     fe_fill_rect(ren, slant_x, ty, lw - (lw * 80) / 100, th, 30, 40, 56, 255);
@@ -1164,7 +1446,6 @@ static void psz_draw_desktop_shop_chrome(SDL_Renderer *ren, SDL_Rect vp, SDL_Tex
     const char *title = psz_facility_title(fe->page_id);
     psz_ui_draw_text(ren, lx + 12, ty + (th - 7 * tsc) / 2, tsc, 255, 255, 255, 255, title);
 
-    /* Right-pinned Meseta & Bag pills inside title ribbon */
     int rx = lx + lw - 8;
     if (fe->play_meseta >= 0) {
         char mbuf[32];
@@ -1190,15 +1471,12 @@ static void psz_draw_desktop_shop_chrome(SDL_Renderer *ren, SDL_Rect vp, SDL_Tex
         psz_ui_draw_text(ren, rx + 6, ty + (th - 7) / 2, 1, 214, 234, 252, 250, bbuf);
     }
 
-    /* Bottom frosted white rounded Hint Bar (x=16..576, y=496..530) */
     int hy = vp.y + (vp.h * 496) / 544;
     int hh = (vp.h * 34) / 544;
     if (hh < 22) hh = 22;
     fe_fill_rect(ren, lx, hy, lw, hh, 240, 247, 253, 218);
     fe_draw_rect(ren, lx, hy, lw, hh, 138, 168, 200, 235);
 
-    int ok_ic   = confirm_south ? PSZ_PROMPT_SOUTH : PSZ_PROMPT_EAST;
-    int back_ic = confirm_south ? PSZ_PROMPT_EAST  : PSZ_PROMPT_SOUTH;
     int ic_sz = (hh >= 30) ? 18 : 14;
     int fx = lx + 14;
     int iy = hy + (hh - ic_sz) / 2;

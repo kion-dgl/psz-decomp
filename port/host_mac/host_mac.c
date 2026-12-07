@@ -918,6 +918,8 @@ static void draw_single_screen_vn_prompts(struct w2c_env *env, SDL_Rect r_main) 
 
 /* Composite Main Engine (eng 0) at native HD 3D scale (base_w*S x 192*S, where base_w is
  * 256 for 4:3, 308 for 16:10, 342 for 16:9, 448 for 21:9, or dynamic Fit-to-Device width). */
+static PszShopUiState g_mac_shop_ui;
+
 static void render_ds_eng0_hd(const uint8_t *mem, uint32_t *out_hd,
                               uint32_t *tmp_behind, uint32_t *tmp_front,
                               int scale, int base_w, int scene_mode) {
@@ -994,6 +996,10 @@ static void render_ds_eng0_hd(const uint8_t *mem, uint32_t *out_hd,
         static uint8_t  tmp_shop_sky[DS_W * DS_H];
         static uint16_t tmp_shop_q[DS_W * DS_H];
         render_ds_screen_layers(mem, 1, tmp_front,       0x08u, 0, 1, 4u);
+        if (g_mac_shop_ui.active && g_mac_shop_ui.view_mode > 0) {
+            psz_compose_shop_backdrop_hd(out_hd, hd_w, hd_h, tmp_front, NULL, NULL, 0, 1, 0);
+            return;
+        }
         render_ds_screen_layers(mem, 1, tmp_shop_fg,     0x07u, 1, 0, 4u);
         render_ds_screen_layers(mem, 0, tmp_behind,      0x07u, 1, 0, 4u);
         render_ds_screen_ex    (mem, 0, tmp_shop_e0full,              4u);
@@ -1065,9 +1071,8 @@ static void render_ds_eng0_hd(const uint8_t *mem, uint32_t *out_hd,
             }
         }
 
-        /* Compose unified psz-godot ShopScreen (Left Menu Panel + Right-Top DetailPanel + Right-Bottom Portrait) */
-        psz_compose_godot_shop_hd(out_hd, hd_w, hd_h, tmp_front, tmp_behind, tmp_shop_fg,
-                                  scene_mode == PSZ_SCENE_QUEST_COUNTER, 0);
+        psz_compose_shop_backdrop_hd(out_hd, hd_w, hd_h, tmp_front, tmp_behind, tmp_shop_fg,
+                                     scene_mode == PSZ_SCENE_QUEST_COUNTER, 0, 0);
         return;
     }
 
@@ -1931,6 +1936,13 @@ static void pump_input_and_render(struct w2c_env *env) {
                 if (fe_ptr && (size_t)fe_ptr + sizeof(fe) <= m->size) {
                     memcpy(&fe, m->data + fe_ptr, sizeof(fe));
                 }
+                memset(&g_mac_shop_ui, 0, sizeof(g_mac_shop_ui));
+                if (fe.gs == 8) {
+                    u32 sh_ptr = w2c_psz__game_psz_port_query_shop_ui(env->game);
+                    if (sh_ptr && (size_t)sh_ptr + sizeof(g_mac_shop_ui) <= m->size) {
+                        memcpy(&g_mac_shop_ui, m->data + sh_ptr, sizeof(g_mac_shop_ui));
+                    }
+                }
                 if (fe.gs == 10 && env->last_fe_gs != 10) {
                     env->opt_cursor = 0;
                     env->opt_exit_frames = 0;
@@ -2054,7 +2066,7 @@ static void pump_input_and_render(struct w2c_env *env) {
                     int mx, my, mw, mh;
                     psz_shop_menu_rect_in(r_main.x, r_main.y, r_main.w, r_main.h, &mx, &my, &mw, &mh);
                     env->rect_bot = (SDL_Rect){ mx, my, mw, mh };
-                    psz_draw_desktop_shop_chrome(env->ren, r_main, env->tex_prompts, plat, env->confirm_south, &fe);
+                    psz_draw_desktop_shop_chrome(env->ren, r_main, env->tex_prompts, plat, env->confirm_south, &fe, &g_mac_shop_ui);
                 } else if (cur_gs == 12) {
                     /* Story Visual Novel Cutscenes: Top screen ONLY + sleek CC0 Skip/Log corner prompts */
                     env->rect_bot = r_main;

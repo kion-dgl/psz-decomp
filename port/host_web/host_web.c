@@ -35,6 +35,15 @@ extern int32_t js_gpu_render(int32_t w, int32_t h, uint32_t clear_argb,
                              uint32_t batches_ptr, uint32_t batch_cnt,
                              uint32_t out_argb_ptr);
 
+__attribute__((import_module("env"), import_name("js_gpu_composite")))
+extern int32_t js_gpu_composite(int32_t slot, int32_t w, int32_t h,
+                                int32_t x_off, int32_t scale,
+                                int32_t mode, uint32_t backdrop_argb,
+                                uint32_t behind_ptr, int32_t has_behind,
+                                uint32_t front_ptr, int32_t has_front,
+                                int32_t mb_mode, int32_t evy,
+                                int32_t flags);
+
 #include "gpu/psz_gpu_types.h"
 
 static int webgl_init(void) { return js_gpu_init() != 0; }
@@ -70,6 +79,7 @@ const PszGpuOps g_psz_gpu_webgl = {
 #include "psz_audio.h"
 #include "psz_frontend_state.h"
 #include "psz_field_map.h"
+#include "psz_shop_state.h"
 
 extern void psz_web_scratch_reset(void);
 
@@ -143,8 +153,14 @@ static uint32_t g_web_single_mode = 1u;     /* 1 = Single-Screen controlled scen
 static uint32_t g_web_single_swapped = 0u;  /* 1 = Tab/R3 full DS sub-screen view */
 static uint32_t g_web_arm9_ptr = 0u;
 static int32_t  g_web_gamestate = -1;
+static int      g_web_gpu_cur_slot = 0;
+static uint8_t  g_web_gpu_slot_valid[2] = { 0, 0 };
+static int      g_web_gpu_slot_alias1 = 0;
+static uint32_t g_studio_gpu_argb[DS_W * DS_H];
+static int      g_studio_gpu_starry = -1;
 static PszFrontendUiState g_web_frontend_ui;
 static PszFieldMapState   g_web_field_map;
+static PszShopUiState     g_web_shop_ui;
 
 /* Cache SDAT ROM slices in g_aud_pool by NitroFS file_id so re-opening never grows RAM */
 #define WEB_MAX_SDAT_CACHE 16
@@ -661,9 +677,22 @@ static void ensure_studio_cache(int hd_w, int hd_h, int starry) {
     g_studio_cache_starry = starry;
 }
 
+static void ensure_studio_gpu_cache(int starry) {
+    if (g_studio_gpu_starry == starry) return;
+    for (int y = 0; y < DS_H; y++) {
+        uint32_t *dst = g_studio_gpu_argb + y * DS_W;
+        for (int x = 0; x < DS_W; x++) {
+            dst[x] = psz_studio_bg_pixel(x, y, DS_W, DS_H, starry);
+        }
+    }
+    g_studio_gpu_starry = starry;
+}
+
 static void render_ds_eng0_hd(const uint8_t *mem, uint32_t *out_hd, int scale, int base_w, int scene_mode) {
+    int gpu_slot = g_web_gpu_cur_slot & 1;
+    g_web_gpu_slot_valid[gpu_slot] = 0;
     base_w = gx_clamp_base_w(base_w);
-    if (scale <= 1 && base_w == DS_W && scene_mode == PSZ_SCENE_NORMAL) {
+    if (!g_gx.hw_enabled && scale <= 1 && base_w == DS_W && scene_mode == PSZ_SCENE_NORMAL) {
         render_ds_screen(mem, 0, out_hd);
         return;
     }
@@ -691,6 +720,16 @@ static void render_ds_eng0_hd(const uint8_t *mem, uint32_t *out_hd, int scale, i
         int title_src_h = (hd_h * 90) / 100;
         uint32_t use_evy = evy;
         if (scene_mode == PSZ_SCENE_STUDIO_3D && mb_mode == 1 && use_evy > 4u) use_evy = 4u;
+        if (g_gx.hw_enabled) {
+            ensure_studio_gpu_cache(starry);
+            int gflags = (has_3d ? 16 : 0) | (cover_title ? 8 : 0) | (starry ? 4 : 0);
+            if (js_gpu_composite(gpu_slot, hd_w, hd_h, x_off, scale, 2, 0xff0a1020u,
+                                 (uint32_t)(uintptr_t)g_studio_gpu_argb, 1, 0u, 0,
+                                 (int32_t)mb_mode, (int32_t)use_evy, gflags)) {
+                g_web_gpu_slot_valid[gpu_slot] = 1;
+                return;
+            }
+        }
         ensure_studio_cache(hd_w, hd_h, starry);
         int do_fade = ((mb_mode == 1 || mb_mode == 2) && use_evy > 0u);
         int premul = g_gx.fb_premul;
@@ -744,6 +783,10 @@ static void render_ds_eng0_hd(const uint8_t *mem, uint32_t *out_hd, int scale, i
         static uint8_t  g_tmp_shop_sky[DS_W * DS_H];
         static uint16_t g_tmp_shop_q[DS_W * DS_H];
         render_ds_screen_layers(mem, 1, g_tmp_front,       0x08u, 0, 1, 4u); /* eng1 BG3 = pure Shopkeeper + Stall */
+        if (g_web_shop_ui.active && g_web_shop_ui.view_mode > 0) {
+            psz_compose_shop_backdrop_hd(out_hd, hd_w, hd_h, g_tmp_front, NULL, NULL, 0, 1, 1);
+            return;
+        }
         render_ds_screen_layers(mem, 1, g_tmp_shop_fg,     0x07u, 1, 0, 4u); /* eng1 fg  = Description + Stats/Capacity */
         render_ds_screen_layers(mem, 0, g_tmp_behind,      0x07u, 1, 0, 4u); /* eng0 fg  = text, icons, OAM buttons */
         render_ds_screen_ex    (mem, 0, g_tmp_shop_e0full,              4u); /* eng0 full (includes BG3 window frames) */
@@ -825,9 +868,11 @@ static void render_ds_eng0_hd(const uint8_t *mem, uint32_t *out_hd, int scale, i
             }
         }
 
-        /* Compose unified psz-godot ShopScreen (Left Menu Panel + Right-Top DetailPanel + Right-Bottom Portrait) */
-        psz_compose_godot_shop_hd(out_hd, hd_w, hd_h, g_tmp_front, g_tmp_behind, g_tmp_shop_fg,
-                                  scene_mode == PSZ_SCENE_QUEST_COUNTER, 1);
+        /* Compose full-bleed right-aligned Shopkeeper + Stall backdrop (pure in native ShopColumns mode;
+         * translucent glass fallback panel on left for Guild Counter / Password Machine / Title Collector). */
+        int native_shop_ui = (g_web_shop_ui.active && g_web_shop_ui.view_mode > 0) ? 1 : 0;
+        psz_compose_shop_backdrop_hd(out_hd, hd_w, hd_h, g_tmp_front, g_tmp_behind, g_tmp_shop_fg,
+                                     scene_mode == PSZ_SCENE_QUEST_COUNTER, native_shop_ui, 1);
         return;
     }
 
@@ -876,6 +921,19 @@ static void render_ds_eng0_hd(const uint8_t *mem, uint32_t *out_hd, int scale, i
 
     if (!has_3d) {
         render_ds_screen(mem, 0, g_tmp_behind); /* already RGBA8888 + master_bright */
+        if (g_gx.hw_enabled) {
+            uint32_t splash_argb = 0xffffffffu;
+            if (scene_mode == PSZ_SCENE_SPLASH && mb_mode == 2 && evy > 0u) {
+                uint32_t c = 255u - ((255u * evy) >> 4);
+                splash_argb = 0xff000000u | (c << 16) | (c << 8) | c;
+            }
+            int gflags = (scene_mode == PSZ_SCENE_SPLASH) ? 1 : 2;
+            if (js_gpu_composite(gpu_slot, hd_w, hd_h, x_off, scale, 3, splash_argb,
+                                 (uint32_t)(uintptr_t)g_tmp_behind, 1, 0u, 0, 0, 0, gflags)) {
+                g_web_gpu_slot_valid[gpu_slot] = 1;
+                return;
+            }
+        }
         if (x_off > 0) {
             uint32_t white_rgba = argb_to_rgba(0xffffffffu);
             if (scene_mode == PSZ_SCENE_SPLASH && mb_mode == 2 && evy > 0u) {
@@ -914,6 +972,13 @@ static void render_ds_eng0_hd(const uint8_t *mem, uint32_t *out_hd, int scale, i
     if ((dispcnt & 0x0e00u) == 0u && (dispcnt & (1u << 12)) == 0u) {
         uint32_t bg = (scene_mode == PSZ_SCENE_SPLASH) ? 0xffffffffu
                     : (psz_is_ds_magenta_key(backdrop) ? 0xff0a1020u : backdrop);
+        if (g_gx.hw_enabled) {
+            if (js_gpu_composite(gpu_slot, hd_w, hd_h, x_off, scale, 0, bg,
+                                 0u, 0, 0u, 0, (int32_t)mb_mode, (int32_t)evy, 0)) {
+                g_web_gpu_slot_valid[gpu_slot] = 1;
+                return;
+            }
+        }
         uint32_t bg_rgba = argb_to_rgba(bg);
         int do_fade = ((mb_mode == 1 || mb_mode == 2) && evy > 0u);
         int npix = hd_w * hd_h;
@@ -1010,6 +1075,18 @@ static void render_ds_eng0_hd(const uint8_t *mem, uint32_t *out_hd, int scale, i
         }
         if (dispcnt & (1u << 12)) {
             render_ds_oam_prio(mem, 0, dispcnt, prio, seen_3d ? g_tmp_front : g_tmp_behind);
+        }
+    }
+
+    if (g_gx.hw_enabled) {
+        int bad_bg = psz_is_ds_magenta_key(backdrop);
+        int gflags = ((scene_mode == PSZ_SCENE_SPLASH) ? 1 : 0) | (bad_bg ? 2 : 0);
+        if (js_gpu_composite(gpu_slot, hd_w, hd_h, x_off, scale, 1, backdrop,
+                             (uint32_t)(uintptr_t)g_tmp_behind, 1,
+                             (uint32_t)(uintptr_t)g_tmp_front, 1,
+                             (int32_t)mb_mode, (int32_t)evy, gflags)) {
+            g_web_gpu_slot_valid[gpu_slot] = 1;
+            return;
         }
     }
 
@@ -1187,6 +1264,11 @@ static void pump_input_and_render(struct w2c_env *env) {
         if (fm_ptr && (size_t)fm_ptr + sizeof(g_web_field_map) <= m->size) {
             memcpy(&g_web_field_map, m->data + fm_ptr, sizeof(g_web_field_map));
         }
+        memset(&g_web_shop_ui, 0, sizeof(g_web_shop_ui));
+        u32 sh_ptr = w2c_psz__game_psz_port_query_shop_ui(env->game);
+        if (sh_ptr && (size_t)sh_ptr + sizeof(g_web_shop_ui) <= m->size) {
+            memcpy(&g_web_shop_ui, m->data + sh_ptr, sizeof(g_web_shop_ui));
+        }
     }
     if (g_web_gamestate < 0 && g_web_arm9_ptr && (size_t)g_web_arm9_ptr + 0x101dfcu <= m->size) {
         uint32_t gsm = rd32(m->data, g_web_arm9_ptr + 0x101df8u);
@@ -1292,17 +1374,23 @@ void w2c_env_psz_host_vblank_wait(struct w2c_env *env) {
      * In 60 FPS mode, VBlank 0 captures state[N-1] into fb_*_v0 and VBlank 1 captures
      * the interpolated midpoint state[N-0.5] into fb_* so JS presents both at 60 Hz! */
     if (env->vblank_pumped_this_frame == 0) {
+        g_web_gpu_cur_slot = 0;
         pump_input_and_render(env);
-        uint32_t bw = (uint32_t)gx_clamp_base_w((int)g_web_base_w);
-        size_t hd_bytes = (size_t)(bw * g_web_res_scale) * (size_t)(DS_H * g_web_res_scale) * sizeof(uint32_t);
-        memcpy(g_fb_eng0_hd_v0, g_fb_eng0_hd, hd_bytes);
+        g_web_gpu_slot_alias1 = 0;
+        if (!g_web_gpu_slot_valid[0]) {
+            uint32_t bw = (uint32_t)gx_clamp_base_w((int)g_web_base_w);
+            size_t hd_bytes = (size_t)(bw * g_web_res_scale) * (size_t)(DS_H * g_web_res_scale) * sizeof(uint32_t);
+            memcpy(g_fb_eng0_hd_v0, g_fb_eng0_hd, hd_bytes);
+        }
         if (!g_web_single_mode || g_web_single_swapped ||
             (g_web_gamestate == 1 && g_web_frontend_ui.hud_id >= 2) ||
             g_web_gamestate == 4 || g_web_gamestate == 5 || g_web_gamestate == 6) {
             memcpy(g_fb_eng1_v0_rgba, g_fb_eng1_rgba, sizeof(g_fb_eng1_rgba));
         }
     } else if (env->vblank_pumped_this_frame == 1 && g_web_fps_mode == 60u && g_web_gamestate == 1) {
+        g_web_gpu_cur_slot = 1;
         pump_input_and_render(env);
+        g_web_gpu_slot_alias1 = 1;
     } else {
         env->frame_count++;
     }
@@ -1586,6 +1674,9 @@ uint32_t psz_web_frontend_ui_ptr(void) { return (uint32_t)(uintptr_t)&g_web_fron
 __attribute__((export_name("psz_web_field_map_ptr")))
 uint32_t psz_web_field_map_ptr(void) { return (uint32_t)(uintptr_t)&g_web_field_map; }
 
+__attribute__((export_name("psz_web_shop_ui_ptr")))
+uint32_t psz_web_shop_ui_ptr(void) { return (uint32_t)(uintptr_t)&g_web_shop_ui; }
+
 __attribute__((export_name("psz_web_swap_lcd")))
 uint32_t psz_web_swap_lcd(void) { return g_web_swap_lcd; }
 
@@ -1600,6 +1691,8 @@ void psz_web_set_scale(uint32_t scale) {
     gx_set_viewport_mode((int)scale, (int)g_web_base_w);
     g_gpu.front_dirty = 1;
     g_gpu.vp_cache_valid = 0;
+    g_web_gpu_slot_valid[0] = 0;
+    g_web_gpu_slot_valid[1] = 0;
 }
 
 __attribute__((export_name("psz_web_set_base_w")))
@@ -1608,13 +1701,25 @@ void psz_web_set_base_w(uint32_t base_w) {
     gx_set_viewport_mode((int)g_web_res_scale, (int)g_web_base_w);
     g_gpu.front_dirty = 1;
     g_gpu.vp_cache_valid = 0;
+    g_web_gpu_slot_valid[0] = 0;
+    g_web_gpu_slot_valid[1] = 0;
 }
 
 __attribute__((export_name("psz_web_set_renderer")))
 uint32_t psz_web_set_renderer(uint32_t use_gpu) {
     g_web_want_gpu = use_gpu ? 1u : 0u;
     psz_gpu_init_backend(g_web_want_gpu ? PSZ_GPU_WEBGL : PSZ_GPU_SOFTWARE, 0);
+    g_web_gpu_slot_valid[0] = 0;
+    g_web_gpu_slot_valid[1] = 0;
     return (uint32_t)(g_gx.hw_enabled ? 1u : 0u);
+}
+
+__attribute__((export_name("psz_web_gpu_slot")))
+int32_t psz_web_gpu_slot(uint32_t is_v0) {
+    if (!g_gx.hw_enabled) return -1;
+    if (is_v0) return g_web_gpu_slot_valid[0] ? 0 : -1;
+    int s = g_web_gpu_slot_alias1 ? 1 : 0;
+    return g_web_gpu_slot_valid[s] ? s : -1;
 }
 
 __attribute__((export_name("psz_web_get_renderer")))
@@ -1848,7 +1953,9 @@ uint32_t psz_web_step_frame(uint32_t keyinput_lo, uint32_t keyxy_hi,
 
     u32 cont = w2c_psz__game_psz_boot_frame(&g_game_inst);
     if (!g_env.vblank_pumped_this_frame) {
+        g_web_gpu_cur_slot = 0;
         pump_input_and_render(&g_env);
+        g_web_gpu_slot_alias1 = 0;
     }
     if (!cont) return 0;
     return g_env.vblank_pumped_this_frame > 0 ? (uint32_t)g_env.vblank_pumped_this_frame : 1u;

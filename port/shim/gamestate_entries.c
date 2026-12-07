@@ -1362,10 +1362,27 @@ extern u8   *FUN_020856f4(s32);
 extern void  FUN_020c193c(s32, s32, s32, s32, s32);
 
 #include "../host_mac/psz_field_map.h"
+#include "../host_mac/psz_shop_state.h"
+
+extern void psz_ov12_query_shop_ui(PszShopUiState *out);
 
 static PszFrontendUiState g_psz_frontend_ui;
 static PszFieldMapState   g_psz_field_map;
+static PszShopUiState     g_psz_shop_ui;
 static s32                g_psz_field_map_overlay = 0;
+
+__attribute__((export_name("psz_port_query_shop_ui")))
+u32 psz_port_query_shop_ui(void) {
+    u8 *gsm = (u8 *)FUN_0200d16c();
+    s32 gs = gsm ? *(s32 *)(gsm + 12) : -1;
+    if (gs == 8) {
+        psz_ov12_query_shop_ui(&g_psz_shop_ui);
+    } else {
+        g_psz_shop_ui.active = 0;
+        g_psz_shop_ui.view_mode = 0;
+    }
+    return (u32)(unsigned long)&g_psz_shop_ui;
+}
 
 void psz_toggle_field_map_overlay(void) {
     g_psz_field_map_overlay = g_psz_field_map_overlay ? 0 : 1;
