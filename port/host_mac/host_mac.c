@@ -918,6 +918,11 @@ static void draw_single_screen_vn_prompts(struct w2c_env *env, SDL_Rect r_main) 
 
 /* Composite Main Engine (eng 0) at native HD 3D scale (base_w*S x 192*S, where base_w is
  * 256 for 4:3, 308 for 16:10, 342 for 16:9, 448 for 21:9, or dynamic Fit-to-Device width). */
+static PszShopUiState g_mac_shop_ui;
+static uint32_t       g_mac_shop_bg_3d[GX_MAX_W * GX_MAX_H];
+static int            g_mac_shop_bg_w = 0, g_mac_shop_bg_h = 0;
+static int            g_mac_cur_gs = -1;
+
 static void render_ds_eng0_hd(const uint8_t *mem, uint32_t *out_hd,
                               uint32_t *tmp_behind, uint32_t *tmp_front,
                               int scale, int base_w, int scene_mode) {
@@ -993,6 +998,14 @@ static void render_ds_eng0_hd(const uint8_t *mem, uint32_t *out_hd,
         static uint32_t tmp_shop_e0full[DS_W * DS_H];
         static uint8_t  tmp_shop_sky[DS_W * DS_H];
         static uint16_t tmp_shop_q[DS_W * DS_H];
+        if (g_mac_shop_ui.active && g_mac_shop_ui.view_mode > 0) {
+            if (g_mac_shop_bg_w <= 0) render_ds_screen_layers(mem, 1, tmp_front, 0x08u, 0, 1, 4u);
+            psz_compose_shop_3d_hd(out_hd, hd_w, hd_h,
+                                   g_mac_shop_bg_w > 0 ? g_mac_shop_bg_3d : NULL,
+                                   g_mac_shop_bg_w, g_mac_shop_bg_h,
+                                   tmp_front, NULL, NULL, 0, 1, 0);
+            return;
+        }
         render_ds_screen_layers(mem, 1, tmp_front,       0x08u, 0, 1, 4u);
         render_ds_screen_layers(mem, 1, tmp_shop_fg,     0x07u, 1, 0, 4u);
         render_ds_screen_layers(mem, 0, tmp_behind,      0x07u, 1, 0, 4u);
@@ -1065,194 +1078,11 @@ static void render_ds_eng0_hd(const uint8_t *mem, uint32_t *out_hd,
             }
         }
 
-        const int bg_src_x0 = 34, bg_src_w = DS_W - bg_src_x0;
-        const int bg_src_h  = 168;
-        const int scrim_x0  = (hd_w * 30) / 100;
-        const int scrim_span = hd_w - scrim_x0 + 1;
-        for (int hy = 0; hy < hd_h; hy++) {
-            int sy = (hy * bg_src_h) / hd_h;
-            uint32_t *dst = out_hd + hy * hd_w;
-            const uint32_t *src_row = tmp_front + sy * DS_W;
-            for (int hx = 0; hx < hd_w; hx++) {
-                int sx = bg_src_x0 + (hx * bg_src_w) / hd_w;
-                if (sx >= DS_W) sx = DS_W - 1;
-                uint32_t p = src_row[sx];
-                if (hx > scrim_x0) {
-                    uint32_t t = (uint32_t)(((hx - scrim_x0) * 64) / scrim_span);
-                    if (t > 64u) t = 64u;
-                    uint32_t it = 255u - t;
-                    uint32_t r = (((p >> 16) & 0xffu) * it + 12u * t) / 255u;
-                    uint32_t g = (((p >> 8) & 0xffu) * it + 22u * t) / 255u;
-                    uint32_t b = ((p & 0xffu) * it + 42u * t) / 255u;
-                    p = 0xff000000u | (r << 16) | (g << 8) | b;
-                }
-                dst[hx] = p;
-            }
-        }
-
-        if (scene_mode == PSZ_SCENE_QUEST_COUNTER) {
-            /* Guild Quest Counter (GS 8 Mode 0): Clean 2-column layout with ZERO overlap:
-             *   - Right (47.5..98.5% X, 4..91% Y): Full 4:3 Quest Counter Menu (eng0 cutout)
-             *   - Left  (1.5..46.0% X, bottom-aligned 45..96.5% Y): Intact auto-cropped Area / Quest / Member Card
-             *     (eng1 fg), kept low near the bottom edge so the Clerk's face stays cleanly visible above it! */
-            {
-                int box_x0 = (hd_w * 475) / 1000, box_x1 = (hd_w * 985) / 1000;
-                int box_y0 = (hd_h * 40)  / 1000, box_y1 = (hd_h * 910) / 1000;
-                int bw_box = box_x1 - box_x0, bh_box = box_y1 - box_y0;
-                if (bw_box > 16 && bh_box > 16) {
-                    int aw = bw_box, ah = (aw * DS_H) / DS_W;
-                    if (ah > bh_box) { ah = bh_box; aw = (ah * DS_W) / DS_H; }
-                    int ax0 = box_x0 + (bw_box - aw) / 2;
-                    int ay0 = box_y0 + (bh_box - ah) / 2;
-                    for (int dy = 0; dy < ah; dy++) {
-                        int hy = ay0 + dy;
-                        if (hy < 0 || hy >= hd_h) continue;
-                        int sy = (dy * DS_H) / ah;
-                        uint32_t *dst = out_hd + hy * hd_w;
-                        const uint32_t *srow = tmp_behind + sy * DS_W;
-                        for (int dx = 0; dx < aw; dx++) {
-                            int hx = ax0 + dx;
-                            if (hx < 0 || hx >= hd_w) continue;
-                            uint32_t p = srow[(dx * DS_W) / aw];
-                            if ((p >> 24) == 0u || psz_is_ds_magenta_key(p)) continue;
-                            dst[hx] = p;
-                        }
-                    }
-                }
-            }
-            {
-                int minx = DS_W, maxx = -1, miny = 167, maxy = -1, cnt = 0;
-                for (int y = 4; y <= 166; y++) {
-                    const uint32_t *srow = tmp_shop_fg + y * DS_W;
-                    for (int x = 4; x <= 251; x++) {
-                        uint32_t p = srow[x];
-                        if ((p >> 24) == 0u || psz_is_ds_magenta_key(p)) continue;
-                        if (x < minx) minx = x;
-                        if (x > maxx) maxx = x;
-                        if (y < miny) miny = y;
-                        if (y > maxy) maxy = y;
-                        cnt++;
-                    }
-                }
-                if (cnt >= 150 && (maxx - minx) >= 32 && (maxy - miny) >= 24) {
-                    int sx0 = (minx > 2) ? (minx - 2) : 0;
-                    int sy0 = (miny > 2) ? (miny - 2) : 0;
-                    int sx1 = (maxx + 2 < DS_W) ? (maxx + 2) : (DS_W - 1);
-                    int sy1 = (maxy + 2 <= 166) ? (maxy + 2) : 166;
-                    int sw = sx1 - sx0 + 1, sh = sy1 - sy0 + 1;
-                    int box_x0 = (hd_w * 15)  / 1000, box_x1 = (hd_w * 460) / 1000;
-                    int box_y0 = (hd_h * 450) / 1000, box_y1 = (hd_h * 965) / 1000;
-                    int bw_box = box_x1 - box_x0, bh_box = box_y1 - box_y0;
-                    if (bw_box > 16 && bh_box > 16) {
-                        int aw = bw_box, ah = (aw * sh) / sw;
-                        if (ah > bh_box) { ah = bh_box; aw = (ah * sw) / sh; }
-                        int ax0 = box_x0 + (bw_box - aw) / 2;
-                        int ay0 = box_y1 - ah;
-                        for (int dy = 0; dy < ah; dy++) {
-                            int hy = ay0 + dy;
-                            if (hy < 0 || hy >= hd_h) continue;
-                            int sy = sy0 + (dy * sh) / ah;
-                            uint32_t *dst = out_hd + hy * hd_w;
-                            const uint32_t *srow = tmp_shop_fg + sy * DS_W;
-                            for (int dx = 0; dx < aw; dx++) {
-                                int hx = ax0 + dx;
-                                if (hx < 0 || hx >= hd_w) continue;
-                                uint32_t p = srow[sx0 + (dx * sw) / aw];
-                                if ((p >> 24) == 0u || psz_is_ds_magenta_key(p)) continue;
-                                dst[hx] = p;
-                            }
-                        }
-                    }
-                }
-            }
-            return;
-        }
-
-        /* Center Shop Menu (eng0 cutout, 4:3 inside 31.2..79.6% X, 8..86% Y) */
-        {
-            int box_x0 = (hd_w * 312) / 1000, box_x1 = (hd_w * 796) / 1000;
-            int box_y0 = (hd_h * 80)  / 1000, box_y1 = (hd_h * 860) / 1000;
-            int bw_box = box_x1 - box_x0, bh_box = box_y1 - box_y0;
-            if (bw_box > 16 && bh_box > 16) {
-                int aw = bw_box, ah = (aw * DS_H) / DS_W;
-                if (ah > bh_box) { ah = bh_box; aw = (ah * DS_W) / DS_H; }
-                int ax0 = box_x0 + (bw_box - aw) / 2;
-                int ay0 = box_y0 + (bh_box - ah) / 2;
-                for (int dy = 0; dy < ah; dy++) {
-                    int hy = ay0 + dy;
-                    if (hy < 0 || hy >= hd_h) continue;
-                    int sy = (dy * DS_H) / ah;
-                    uint32_t *dst = out_hd + hy * hd_w;
-                    const uint32_t *srow = tmp_behind + sy * DS_W;
-                    for (int dx = 0; dx < aw; dx++) {
-                        int hx = ax0 + dx;
-                        if (hx < 0 || hx >= hd_w) continue;
-                        int sx = (dx * DS_W) / aw;
-                        uint32_t p = srow[sx];
-                        if ((p >> 24) == 0u || psz_is_ds_magenta_key(p)) continue;
-                        dst[hx] = p;
-                    }
-                }
-            }
-        }
-
-        /* Bottom-Left Item Description Card (eng1 fg, src x=4..161, y=104..170) */
-        {
-            const int sx0 = 4, sy0 = 104, sw = 158, sh = 67;
-            int box_x0 = (hd_w * 10)  / 1000, box_x1 = (hd_w * 292) / 1000;
-            int box_y0 = (hd_h * 700) / 1000, box_y1 = (hd_h * 975) / 1000;
-            int bw_box = box_x1 - box_x0, bh_box = box_y1 - box_y0;
-            if (bw_box > 16 && bh_box > 16) {
-                int aw = bw_box, ah = (aw * sh) / sw;
-                if (ah > bh_box) { ah = bh_box; aw = (ah * sw) / sh; }
-                int ax0 = box_x0 + (bw_box - aw) / 2;
-                int ay0 = box_y1 - ah;
-                for (int dy = 0; dy < ah; dy++) {
-                    int hy = ay0 + dy;
-                    if (hy < 0 || hy >= hd_h) continue;
-                    int sy = sy0 + (dy * sh) / ah;
-                    uint32_t *dst = out_hd + hy * hd_w;
-                    const uint32_t *srow = tmp_shop_fg + sy * DS_W;
-                    for (int dx = 0; dx < aw; dx++) {
-                        int hx = ax0 + dx;
-                        if (hx < 0 || hx >= hd_w) continue;
-                        int sx = sx0 + (dx * sw) / aw;
-                        uint32_t p = srow[sx];
-                        if ((p >> 24) == 0u || psz_is_ds_magenta_key(p)) continue;
-                        dst[hx] = p;
-                    }
-                }
-            }
-        }
-
-        /* Right L/R Stats, Capacity & Rarity Card (eng1 fg, src x=164..255, y=24..190) */
-        {
-            const int sx0 = 164, sy0 = 24, sw = 92, sh = 167;
-            int box_x0 = (hd_w * 805) / 1000, box_x1 = (hd_w * 990) / 1000;
-            int box_y0 = (hd_h * 110) / 1000, box_y1 = (hd_h * 810) / 1000;
-            int bw_box = box_x1 - box_x0, bh_box = box_y1 - box_y0;
-            if (bw_box > 16 && bh_box > 16) {
-                int aw = bw_box, ah = (aw * sh) / sw;
-                if (ah > bh_box) { ah = bh_box; aw = (ah * sw) / sh; }
-                int ax0 = box_x0 + (bw_box - aw) / 2;
-                int ay0 = box_y0 + (bh_box - ah) / 2;
-                for (int dy = 0; dy < ah; dy++) {
-                    int hy = ay0 + dy;
-                    if (hy < 0 || hy >= hd_h) continue;
-                    int sy = sy0 + (dy * sh) / ah;
-                    uint32_t *dst = out_hd + hy * hd_w;
-                    const uint32_t *srow = tmp_shop_fg + sy * DS_W;
-                    for (int dx = 0; dx < aw; dx++) {
-                        int hx = ax0 + dx;
-                        if (hx < 0 || hx >= hd_w) continue;
-                        int sx = sx0 + (dx * sw) / aw;
-                        uint32_t p = srow[sx];
-                        if ((p >> 24) == 0u || psz_is_ds_magenta_key(p)) continue;
-                        dst[hx] = p;
-                    }
-                }
-            }
-        }
+        psz_compose_shop_3d_hd(out_hd, hd_w, hd_h,
+                               g_mac_shop_bg_w > 0 ? g_mac_shop_bg_3d : NULL,
+                               g_mac_shop_bg_w, g_mac_shop_bg_h,
+                               tmp_front, tmp_behind, tmp_shop_fg,
+                               scene_mode == PSZ_SCENE_QUEST_COUNTER, 0, 0);
         return;
     }
 
@@ -1336,8 +1166,10 @@ static void render_ds_eng0_hd(const uint8_t *mem, uint32_t *out_hd,
         return;
     }
 
-    uint32_t backdrop = rgb555_to_argb8888(rd16(mem, pal));
-    if (scene_mode == PSZ_SCENE_SPLASH && psz_is_ds_magenta_key(backdrop)) backdrop = 0xffffffffu;
+    uint32_t raw_backdrop = rgb555_to_argb8888(rd16(mem, pal));
+    int bad_bg = psz_is_ds_magenta_key(raw_backdrop);
+    uint32_t backdrop = (scene_mode == PSZ_SCENE_SPLASH && bad_bg) ? 0xffffffffu
+                      : (bad_bg ? 0xff141c2au : raw_backdrop);
     for (int i = 0; i < DS_W * DS_H; i++) {
         tmp_behind[i] = backdrop;
         tmp_front[i] = 0u;
@@ -1410,7 +1242,6 @@ static void render_ds_eng0_hd(const uint8_t *mem, uint32_t *out_hd,
     /* Left & right widescreen 3D wings (when x_off > 0): composite 3D over clean non-magenta wing backdrop */
     int premul = g_gx.fb_premul;
     if (x_off > 0) {
-        int bad_bg = psz_is_ds_magenta_key(backdrop);
         for (int hy = 0; hy < hd_h; hy++) {
             int sy = hy / scale;
             uint32_t *dst = out_hd + hy * hd_w;
@@ -1423,7 +1254,7 @@ static void render_ds_eng0_hd(const uint8_t *mem, uint32_t *out_hd,
                     wbg = 0xffffffffu;
                 } else if (bad_bg) {
                     uint32_t edge = tmp_behind[sy * DS_W + (side == 0 ? 0 : (DS_W - 1))];
-                    wbg = psz_is_ds_magenta_key(edge) ? 0xff0a1020u : edge;
+                    wbg = psz_is_ds_magenta_key(edge) ? 0xff141c2au : edge;
                 }
                 for (int hx = x0; hx < x1; hx++) {
                     dst[hx] = composite_3d_over_bg(gxr[hx], wbg, premul);
@@ -1471,6 +1302,10 @@ static void render_ds_eng0_hd(const uint8_t *mem, uint32_t *out_hd,
             }
             out_hd[i] = 0xff000000u | (r << 16) | (g << 8) | b;
         }
+    } else if (g_mac_cur_gs == 1 && has_3d) {
+        memcpy(g_mac_shop_bg_3d, out_hd, (size_t)(hd_w * hd_h) * sizeof(uint32_t));
+        g_mac_shop_bg_w = hd_w;
+        g_mac_shop_bg_h = hd_h;
     }
 }
 
@@ -2116,17 +1951,25 @@ static void pump_input_and_render(struct w2c_env *env) {
                 if (fe_ptr && (size_t)fe_ptr + sizeof(fe) <= m->size) {
                     memcpy(&fe, m->data + fe_ptr, sizeof(fe));
                 }
+                memset(&g_mac_shop_ui, 0, sizeof(g_mac_shop_ui));
+                if (fe.gs == 1 || fe.gs == 8) {
+                    u32 sh_ptr = w2c_psz__game_psz_port_query_shop_ui(env->game);
+                    if (sh_ptr && (size_t)sh_ptr + sizeof(g_mac_shop_ui) <= m->size) {
+                        memcpy(&g_mac_shop_ui, m->data + sh_ptr, sizeof(g_mac_shop_ui));
+                    }
+                }
                 if (fe.gs == 10 && env->last_fe_gs != 10) {
                     env->opt_cursor = 0;
                     env->opt_exit_frames = 0;
                 }
                 env->last_fe_gs = fe.gs;
                 env->last_fe_hud_id = fe.hud_id;
+                g_mac_cur_gs = fe.gs;
             }
             int bw = env_compute_base_w(env);
             /* Shops / Quest Counter / Bank (GS 8) have zero 3D polygons; enforce >=2x + nearest
              * so 8px DS menu text is never downscaled/blurred when the user selects 1x resolution! */
-            int want_crisp = (env->screen_mode == PSZ_LAYOUT_SINGLE && fe.gs == 8) ? 1 : 0;
+            int want_crisp = (env->screen_mode == PSZ_LAYOUT_SINGLE && fe.gs == 8 && !(g_mac_shop_ui.active && g_mac_shop_ui.view_mode > 0)) ? 1 : 0;
             int eff_sc = (want_crisp && sc < 2) ? 2 : sc;
             if (bw != env->active_base_w || g_gx.base_w != bw || g_gx.scale != sc) {
                 gx_set_viewport_mode(sc, bw);
@@ -2177,6 +2020,10 @@ static void pump_input_and_render(struct w2c_env *env) {
                     SDL_Rect full = { 0, 0, ww, wh };
                     SDL_RenderFillRect(env->ren, &full);
                     SDL_RenderCopy(env->ren, env->tex_eng1, NULL, &r_sub);
+                } else if (cur_gs == 1 && g_mac_shop_ui.active && g_mac_shop_ui.view_mode > 0) {
+                    /* Seamless Live-3D In-Game Shop (Weapon/Armor/Item/Photon Collector) */
+                    env->rect_bot = r_main;
+                    psz_draw_desktop_shop_chrome(env->ren, r_main, env->tex_prompts, plat, env->confirm_south, &fe, &g_mac_shop_ui);
                 } else if (cur_gs == 1 && fe.hud_id >= 2 && env->tex_eng1_alpha) {
                     /* PSO L-Shaped Start Menu submenus (Items/Equip/Palette/Mags/Techs/Quest/Save):
                      * Draw seamless translucent PSO L-frame + Status Card + Submenu Header +
@@ -2235,18 +2082,11 @@ static void pump_input_and_render(struct w2c_env *env) {
                                              psz_gpu_active_tag());
                     env->rect_bot = r_main;
                 } else if (cur_gs == 8) {
-                    /* Unified seamless City Shop / Quest Counter (GS 8): map touch to active Menu cutout */
-                    int is_qc = (fe.page_id == 0);
-                    int bx0 = (r_main.w * (is_qc ? 475 : 312)) / 1000, bx1 = (r_main.w * (is_qc ? 985 : 796)) / 1000;
-                    int by0 = (r_main.h * (is_qc ? 40  : 80))  / 1000, by1 = (r_main.h * (is_qc ? 910 : 860)) / 1000;
-                    int mw = bx1 - bx0, mh = (mw * DS_H) / DS_W;
-                    if (mh > (by1 - by0)) { mh = by1 - by0; mw = (mh * DS_W) / DS_H; }
-                    SDL_Rect r_menu = {
-                        r_main.x + bx0 + ((bx1 - bx0) - mw) / 2,
-                        r_main.y + by0 + ((by1 - by0) - mh) / 2,
-                        mw, mh
-                    };
-                    env->rect_bot = r_menu; /* touch clicks on Center Shop Menu -> DS touchscreen! */
+                    /* Adapted psz-godot ShopScreen (GS 8): Left Menu Panel + Right-Top DetailPanel + Right-Bottom Portrait */
+                    int mx, my, mw, mh;
+                    psz_shop_menu_rect_in(r_main.x, r_main.y, r_main.w, r_main.h, &mx, &my, &mw, &mh);
+                    env->rect_bot = (SDL_Rect){ mx, my, mw, mh };
+                    psz_draw_desktop_shop_chrome(env->ren, r_main, env->tex_prompts, plat, env->confirm_south, &fe, &g_mac_shop_ui);
                 } else if (cur_gs == 12) {
                     /* Story Visual Novel Cutscenes: Top screen ONLY + sleek CC0 Skip/Log corner prompts */
                     env->rect_bot = r_main;
@@ -2287,7 +2127,7 @@ static void pump_input_and_render(struct w2c_env *env) {
                         SDL_Rect src_e0 = { (bw - DS_W) * eff_sc / 2, 0, DS_W * eff_sc, DS_H * eff_sc };
                         SDL_RenderCopy(env->ren, env->tex_eng0, &src_e0, &r_right);
                         env->rect_bot = r_left;
-                    } else if (cur_gs != 1 && cur_gs != 12 && cur_gs != 14 && swap_lcd && env->tex_eng1_alpha) {
+                    } else if (cur_gs >= 0 && cur_gs != 1 && cur_gs != 8 && cur_gs != 12 && cur_gs != 14 && swap_lcd && env->tex_eng1_alpha) {
                         /* Facilities / Multi-Play lobby: transparent centered DS sub-screen */
                         SDL_Rect r_sub = fit_aspect_rect(ww, wh, DS_W, DS_H);
                         env->rect_bot = r_sub;
@@ -3730,6 +3570,7 @@ int psz_app_main(int argc, char **argv) {
             else if (strcmp(vm, "charcreate_all") == 0) env.verify_mode = 11;
             else if (strcmp(vm, "charcreate_race1") == 0) env.verify_mode = 12;
             else if (strcmp(vm, "charcreate_race2") == 0) env.verify_mode = 13;
+            else if (strcmp(vm, "inlineshop") == 0) env.verify_mode = 14;
             else { fprintf(stderr, "[host] Unknown --verify suite: %s\n", vm); return 2; }
         } else if (strcmp(argv[i], "--timeout") == 0 && i + 1 < argc) {
 #ifndef _WIN32
@@ -4136,7 +3977,7 @@ int psz_app_main(int argc, char **argv) {
     HOST_LOG("[host] Runtime relocator patched %u internal data/vtable/dispatch pointers.\n", patched);
     env.arm9_arena_ptr = w2c_psz__game_psz_port_arena_ptr(game, 0);
 
-    rl_ach_set_info("psz-decomp", "0.7.2");
+    rl_ach_set_info("psz-decomp", "0.8.0");
     if (rl_ach_init("nds", psz_ach_read_ds_ram, &env)) {
         HOST_LOG("[ach] Connected to RecompLauncher Achievements.\n");
     }

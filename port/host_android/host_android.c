@@ -24,6 +24,7 @@
 #include "psz_audio.h"
 #include "psz_frontend_state.h"
 #include "psz_field_map.h"
+#include "psz_shop_state.h"
 
 #define LOG_TAG "PSZ"
 #define LOGI(...) __android_log_print(ANDROID_LOG_INFO,  LOG_TAG, __VA_ARGS__)
@@ -57,6 +58,7 @@ struct w2c_env {
     uint32_t tmp_front[DS_W * DS_H];
     PszFrontendUiState cur_fe;
     PszFieldMapState   cur_fmap;
+    PszShopUiState     cur_shop;
     uint32_t arm9_ptr;
     int single_mode;
     int single_swapped;
@@ -524,6 +526,8 @@ static void render_ds_screen(const uint8_t *mem, int eng, uint32_t *out) {
 static uint32_t g_studio_cache_argb[GX_MAX_W * GX_MAX_H];
 static uint32_t g_studio_cache_rgba[GX_MAX_W * GX_MAX_H];
 static int g_studio_cache_w = 0, g_studio_cache_h = 0, g_studio_cache_starry = -1;
+static uint32_t g_and_shop_bg_3d[GX_MAX_W * GX_MAX_H];
+static int g_and_shop_bg_w = 0, g_and_shop_bg_h = 0;
 
 static void ensure_studio_cache(int hd_w, int hd_h, int starry) {
     if (g_studio_cache_w == hd_w && g_studio_cache_h == hd_h && g_studio_cache_starry == starry) return;
@@ -618,6 +622,14 @@ static void render_ds_eng0_hd(struct w2c_env *env, const uint8_t *mem, uint32_t 
         static uint32_t g_tmp_shop_e0full[DS_W * DS_H];
         static uint8_t  g_tmp_shop_sky[DS_W * DS_H];
         static uint16_t g_tmp_shop_q[DS_W * DS_H];
+        if (env->cur_shop.active && env->cur_shop.view_mode > 0) {
+            if (g_and_shop_bg_w <= 0) render_ds_screen_layers(mem, 1, env->tmp_front, 0x08u, 0, 1, 4u);
+            psz_compose_shop_3d_hd(out_hd, hd_w, hd_h,
+                                   g_and_shop_bg_w > 0 ? g_and_shop_bg_3d : NULL,
+                                   g_and_shop_bg_w, g_and_shop_bg_h,
+                                   env->tmp_front, NULL, NULL, 0, 1, 1);
+            return;
+        }
         render_ds_screen_layers(mem, 1, env->tmp_front,    0x08u, 0, 1, 4u);
         render_ds_screen_layers(mem, 1, g_tmp_shop_fg,     0x07u, 1, 0, 4u);
         render_ds_screen_layers(mem, 0, env->tmp_behind,   0x07u, 1, 0, 4u);
@@ -690,176 +702,11 @@ static void render_ds_eng0_hd(struct w2c_env *env, const uint8_t *mem, uint32_t 
             }
         }
 
-        const int bg_src_x0 = 34, bg_src_w = DS_W - bg_src_x0, bg_src_h = 168;
-        const int scrim_x0  = (hd_w * 30) / 100, scrim_span = hd_w - scrim_x0 + 1;
-        for (int hy = 0; hy < hd_h; hy++) {
-            int sy = (hy * bg_src_h) / hd_h;
-            uint32_t *dst = out_hd + hy * hd_w;
-            const uint32_t *src_row = env->tmp_front + sy * DS_W;
-            for (int hx = 0; hx < hd_w; hx++) {
-                int sx = bg_src_x0 + (hx * bg_src_w) / hd_w;
-                if (sx >= DS_W) sx = DS_W - 1;
-                uint32_t p = src_row[sx];
-                if (hx > scrim_x0) {
-                    uint32_t t = (uint32_t)(((hx - scrim_x0) * 64) / scrim_span);
-                    if (t > 64u) t = 64u;
-                    uint32_t it = 255u - t;
-                    uint32_t r = ((p & 0xffu) * it + 12u * t) / 255u;
-                    uint32_t g = (((p >> 8) & 0xffu) * it + 22u * t) / 255u;
-                    uint32_t b = (((p >> 16) & 0xffu) * it + 42u * t) / 255u;
-                    p = 0xff000000u | (b << 16) | (g << 8) | r;
-                }
-                dst[hx] = p;
-            }
-        }
-        if (scene_mode == PSZ_SCENE_QUEST_COUNTER) {
-            /* Guild Quest Counter (GS 8 Mode 0): 2-column layout with ZERO overlap:
-             *   - Right (47.5..98.5% X, 4..91% Y): Quest Counter Menu (eng0 cutout)
-             *   - Left  (1.5..46.0% X, 10..88% Y): Intact auto-cropped Area / Quest / Member Card (eng1 fg) */
-            {
-                int box_x0 = (hd_w * 475) / 1000, box_x1 = (hd_w * 985) / 1000;
-                int box_y0 = (hd_h * 40)  / 1000, box_y1 = (hd_h * 910) / 1000;
-                int bw_box = box_x1 - box_x0, bh_box = box_y1 - box_y0;
-                if (bw_box > 16 && bh_box > 16) {
-                    int aw = bw_box, ah = (aw * DS_H) / DS_W;
-                    if (ah > bh_box) { ah = bh_box; aw = (ah * DS_W) / DS_H; }
-                    int ax0 = box_x0 + (bw_box - aw) / 2, ay0 = box_y0 + (bh_box - ah) / 2;
-                    for (int dy = 0; dy < ah; dy++) {
-                        int hy = ay0 + dy;
-                        if (hy < 0 || hy >= hd_h) continue;
-                        int sy = (dy * DS_H) / ah;
-                        uint32_t *dst = out_hd + hy * hd_w;
-                        const uint32_t *srow = env->tmp_behind + sy * DS_W;
-                        for (int dx = 0; dx < aw; dx++) {
-                            int hx = ax0 + dx;
-                            if (hx < 0 || hx >= hd_w) continue;
-                            uint32_t p_rgba = srow[(dx * DS_W) / aw];
-                            if ((p_rgba >> 24) == 0u || psz_is_ds_magenta_key(argb_to_rgba(p_rgba))) continue;
-                            dst[hx] = p_rgba;
-                        }
-                    }
-                }
-            }
-            {
-                int minx = DS_W, maxx = -1, miny = 167, maxy = -1, cnt = 0;
-                for (int y = 4; y <= 166; y++) {
-                    const uint32_t *srow = g_tmp_shop_fg + y * DS_W;
-                    for (int x = 4; x <= 251; x++) {
-                        uint32_t p_rgba = srow[x];
-                        if ((p_rgba >> 24) == 0u || psz_is_ds_magenta_key(argb_to_rgba(p_rgba))) continue;
-                        if (x < minx) minx = x;
-                        if (x > maxx) maxx = x;
-                        if (y < miny) miny = y;
-                        if (y > maxy) maxy = y;
-                        cnt++;
-                    }
-                }
-                if (cnt >= 150 && (maxx - minx) >= 32 && (maxy - miny) >= 24) {
-                    int sx0 = (minx > 2) ? (minx - 2) : 0;
-                    int sy0 = (miny > 2) ? (miny - 2) : 0;
-                    int sx1 = (maxx + 2 < DS_W) ? (maxx + 2) : (DS_W - 1);
-                    int sy1 = (maxy + 2 <= 166) ? (maxy + 2) : 166;
-                    int sw = sx1 - sx0 + 1, sh = sy1 - sy0 + 1;
-                    int box_x0 = (hd_w * 15)  / 1000, box_x1 = (hd_w * 460) / 1000;
-                    int box_y0 = (hd_h * 450) / 1000, box_y1 = (hd_h * 965) / 1000;
-                    int bw_box = box_x1 - box_x0, bh_box = box_y1 - box_y0;
-                    if (bw_box > 16 && bh_box > 16) {
-                        int aw = bw_box, ah = (aw * sh) / sw;
-                        if (ah > bh_box) { ah = bh_box; aw = (ah * sw) / sh; }
-                        int ax0 = box_x0 + (bw_box - aw) / 2, ay0 = box_y1 - ah;
-                        for (int dy = 0; dy < ah; dy++) {
-                            int hy = ay0 + dy;
-                            if (hy < 0 || hy >= hd_h) continue;
-                            int sy = sy0 + (dy * sh) / ah;
-                            uint32_t *dst = out_hd + hy * hd_w;
-                            const uint32_t *srow = g_tmp_shop_fg + sy * DS_W;
-                            for (int dx = 0; dx < aw; dx++) {
-                                int hx = ax0 + dx;
-                                if (hx < 0 || hx >= hd_w) continue;
-                                uint32_t p_rgba = srow[sx0 + (dx * sw) / aw];
-                                if ((p_rgba >> 24) == 0u || psz_is_ds_magenta_key(argb_to_rgba(p_rgba))) continue;
-                                dst[hx] = p_rgba;
-                            }
-                        }
-                    }
-                }
-            }
-            return;
-        }
-        {
-            int box_x0 = (hd_w * 312) / 1000, box_x1 = (hd_w * 796) / 1000;
-            int box_y0 = (hd_h * 80)  / 1000, box_y1 = (hd_h * 860) / 1000;
-            int bw_box = box_x1 - box_x0, bh_box = box_y1 - box_y0;
-            if (bw_box > 16 && bh_box > 16) {
-                int aw = bw_box, ah = (aw * DS_H) / DS_W;
-                if (ah > bh_box) { ah = bh_box; aw = (ah * DS_W) / DS_H; }
-                int ax0 = box_x0 + (bw_box - aw) / 2, ay0 = box_y0 + (bh_box - ah) / 2;
-                for (int dy = 0; dy < ah; dy++) {
-                    int hy = ay0 + dy;
-                    if (hy < 0 || hy >= hd_h) continue;
-                    int sy = (dy * DS_H) / ah;
-                    uint32_t *dst = out_hd + hy * hd_w;
-                    const uint32_t *srow = env->tmp_behind + sy * DS_W;
-                    for (int dx = 0; dx < aw; dx++) {
-                        int hx = ax0 + dx;
-                        if (hx < 0 || hx >= hd_w) continue;
-                        uint32_t p_rgba = srow[(dx * DS_W) / aw];
-                        if ((p_rgba >> 24) == 0u || psz_is_ds_magenta_key(argb_to_rgba(p_rgba))) continue;
-                        dst[hx] = p_rgba;
-                    }
-                }
-            }
-        }
-        {
-            const int sx0 = 4, sy0 = 104, sw = 158, sh = 67;
-            int box_x0 = (hd_w * 10)  / 1000, box_x1 = (hd_w * 292) / 1000;
-            int box_y0 = (hd_h * 700) / 1000, box_y1 = (hd_h * 975) / 1000;
-            int bw_box = box_x1 - box_x0, bh_box = box_y1 - box_y0;
-            if (bw_box > 16 && bh_box > 16) {
-                int aw = bw_box, ah = (aw * sh) / sw;
-                if (ah > bh_box) { ah = bh_box; aw = (ah * sw) / sh; }
-                int ax0 = box_x0 + (bw_box - aw) / 2, ay0 = box_y1 - ah;
-                for (int dy = 0; dy < ah; dy++) {
-                    int hy = ay0 + dy;
-                    if (hy < 0 || hy >= hd_h) continue;
-                    int sy = sy0 + (dy * sh) / ah;
-                    uint32_t *dst = out_hd + hy * hd_w;
-                    const uint32_t *srow = g_tmp_shop_fg + sy * DS_W;
-                    for (int dx = 0; dx < aw; dx++) {
-                        int hx = ax0 + dx;
-                        if (hx < 0 || hx >= hd_w) continue;
-                        uint32_t p_rgba = srow[sx0 + (dx * sw) / aw];
-                        if ((p_rgba >> 24) == 0u || psz_is_ds_magenta_key(argb_to_rgba(p_rgba))) continue;
-                        dst[hx] = p_rgba;
-                    }
-                }
-            }
-        }
-        {
-            const int sx0 = 164, sy0 = 24, sw = 92, sh = 167;
-            int box_x0 = (hd_w * 805) / 1000, box_x1 = (hd_w * 990) / 1000;
-            int box_y0 = (hd_h * 110) / 1000, box_y1 = (hd_h * 810) / 1000;
-            int bw_box = box_x1 - box_x0, bh_box = box_y1 - box_y0;
-            if (bw_box > 16 && bh_box > 16) {
-                int aw = bw_box, ah = (aw * sh) / sw;
-                if (ah > bh_box) { ah = bh_box; aw = (ah * sw) / sh; }
-                int ax0 = box_x0 + (bw_box - aw) / 2, ay0 = box_y0 + (bh_box - ah) / 2;
-                for (int dy = 0; dy < ah; dy++) {
-                    int hy = ay0 + dy;
-                    if (hy < 0 || hy >= hd_h) continue;
-                    int sy = sy0 + (dy * sh) / ah;
-                    uint32_t *dst = out_hd + hy * hd_w;
-                    const uint32_t *srow = g_tmp_shop_fg + sy * DS_W;
-                    for (int dx = 0; dx < aw; dx++) {
-                        int hx = ax0 + dx;
-                        if (hx < 0 || hx >= hd_w) continue;
-                        uint32_t p_rgba = srow[sx0 + (dx * sw) / aw];
-                        if ((p_rgba >> 24) == 0u || psz_is_ds_magenta_key(argb_to_rgba(p_rgba))) continue;
-                        dst[hx] = p_rgba;
-                    }
-                }
-            }
-        }
+        psz_compose_shop_3d_hd(out_hd, hd_w, hd_h,
+                               g_and_shop_bg_w > 0 ? g_and_shop_bg_3d : NULL,
+                               g_and_shop_bg_w, g_and_shop_bg_h,
+                               env->tmp_front, env->tmp_behind, g_tmp_shop_fg,
+                               scene_mode == PSZ_SCENE_QUEST_COUNTER, 0, 1);
         return;
     }
 
@@ -925,11 +772,12 @@ static void render_ds_eng0_hd(struct w2c_env *env, const uint8_t *mem, uint32_t 
         return;
     }
 
-    uint32_t backdrop = rgb555_to_argb8888(rd16(mem, pal));
-    if (scene_mode == PSZ_SCENE_SPLASH && psz_is_ds_magenta_key(backdrop)) backdrop = 0xffffffffu;
+    uint32_t raw_backdrop = rgb555_to_argb8888(rd16(mem, pal));
+    int bad_bg = psz_is_ds_magenta_key(raw_backdrop);
+    uint32_t backdrop = (scene_mode == PSZ_SCENE_SPLASH && bad_bg) ? 0xffffffffu
+                      : (bad_bg ? 0xff141c2au : raw_backdrop);
     if ((dispcnt & 0x0e00u) == 0u && (dispcnt & (1u << 12)) == 0u) {
-        uint32_t bg = (scene_mode == PSZ_SCENE_SPLASH) ? 0xffffffffu
-                    : (psz_is_ds_magenta_key(backdrop) ? 0xff0a1020u : backdrop);
+        uint32_t bg = (scene_mode == PSZ_SCENE_SPLASH) ? 0xffffffffu : backdrop;
         uint32_t bg_rgba = argb_to_rgba(bg);
         int do_fade = ((mb_mode == 1 || mb_mode == 2) && evy > 0u);
         int npix = hd_w * hd_h;
@@ -957,6 +805,11 @@ static void render_ds_eng0_hd(struct w2c_env *env, const uint8_t *mem, uint32_t 
                 p = 0xff000000u | (r << 16) | (g << 8) | b;
             }
             out_hd[i] = argb_to_rgba(p);
+        }
+        if (env->cur_fe.gs == 1 && !do_fade) {
+            memcpy(g_and_shop_bg_3d, out_hd, (size_t)npix * sizeof(uint32_t));
+            g_and_shop_bg_w = hd_w;
+            g_and_shop_bg_h = hd_h;
         }
         return;
     }
@@ -1026,7 +879,6 @@ static void render_ds_eng0_hd(struct w2c_env *env, const uint8_t *mem, uint32_t 
 
     int premul = g_gx.fb_premul;
     if (x_off > 0) {
-        int bad_bg = psz_is_ds_magenta_key(backdrop);
         for (int hy = 0; hy < hd_h; hy++) {
             int sy = hy / scale;
             uint32_t *dst = out_hd + hy * hd_w;
@@ -1039,7 +891,7 @@ static void render_ds_eng0_hd(struct w2c_env *env, const uint8_t *mem, uint32_t 
                     wbg = 0xffffffffu;
                 } else if (bad_bg) {
                     uint32_t edge = env->tmp_behind[sy * DS_W + (side == 0 ? 0 : (DS_W - 1))];
-                    wbg = psz_is_ds_magenta_key(edge) ? 0xff0a1020u : edge;
+                    wbg = psz_is_ds_magenta_key(edge) ? 0xff141c2au : edge;
                 }
                 for (int hx = x0; hx < x1; hx++) {
                     dst[hx] = and_composite_3d_over_bg(gxr[hx], wbg, premul);
@@ -1082,6 +934,11 @@ static void render_ds_eng0_hd(struct w2c_env *env, const uint8_t *mem, uint32_t 
         }
     } else {
         for (int i = 0; i < npix; i++) out_hd[i] = argb_to_rgba(out_hd[i]);
+        if (env->cur_fe.gs == 1) {
+            memcpy(g_and_shop_bg_3d, out_hd, (size_t)npix * sizeof(uint32_t));
+            g_and_shop_bg_w = hd_w;
+            g_and_shop_bg_h = hd_h;
+        }
     }
 }
 
@@ -1110,6 +967,13 @@ static void pump_input_and_render(struct w2c_env *env) {
         u32 fm_ptr = w2c_psz__game_psz_port_query_field_map(env->game);
         if (fm_ptr && (size_t)fm_ptr + sizeof(env->cur_fmap) <= m->size) {
             memcpy(&env->cur_fmap, m->data + fm_ptr, sizeof(env->cur_fmap));
+        }
+        memset(&env->cur_shop, 0, sizeof(env->cur_shop));
+        if (env->cur_fe.gs == 1 || env->cur_fe.gs == 8) {
+            u32 sh_ptr = w2c_psz__game_psz_port_query_shop_ui(env->game);
+            if (sh_ptr && (size_t)sh_ptr + sizeof(env->cur_shop) <= m->size) {
+                memcpy(&env->cur_shop, m->data + sh_ptr, sizeof(env->cur_shop));
+            }
         }
     }
     if (env->cur_fe.gs < 0 && env->arm9_ptr && (size_t)env->arm9_ptr + 0x101dfcu <= m->size) {
@@ -1785,6 +1649,16 @@ Java_com_dashgl_psz_MainActivity_nativeGetFrontendUi(JNIEnv *jenv, jobject thiz,
     memcpy(names + 192, fe->party[2].name, 16);
     (*jenv)->SetByteArrayRegion(jenv, jOutNames, 0, 208, names);
     return 1;
+}
+
+JNIEXPORT jint JNICALL
+Java_com_dashgl_psz_MainActivity_nativeGetShopUi(JNIEnv *jenv, jobject thiz, jbyteArray jOut) {
+    (void)thiz;
+    if (!g_booted || !g_env.cur_shop.active || !jOut) return 0;
+    jsize n = (*jenv)->GetArrayLength(jenv, jOut);
+    if (n < (jsize)sizeof(PszShopUiState)) return 0;
+    (*jenv)->SetByteArrayRegion(jenv, jOut, 0, (jsize)sizeof(PszShopUiState), (const jbyte *)&g_env.cur_shop);
+    return g_env.cur_shop.view_mode;
 }
 
 JNIEXPORT jint JNICALL

@@ -35,6 +35,15 @@ extern int32_t js_gpu_render(int32_t w, int32_t h, uint32_t clear_argb,
                              uint32_t batches_ptr, uint32_t batch_cnt,
                              uint32_t out_argb_ptr);
 
+__attribute__((import_module("env"), import_name("js_gpu_composite")))
+extern int32_t js_gpu_composite(int32_t slot, int32_t w, int32_t h,
+                                int32_t x_off, int32_t scale,
+                                int32_t mode, uint32_t backdrop_argb,
+                                uint32_t behind_ptr, int32_t has_behind,
+                                uint32_t front_ptr, int32_t has_front,
+                                int32_t mb_mode, int32_t evy,
+                                int32_t flags);
+
 #include "gpu/psz_gpu_types.h"
 
 static int webgl_init(void) { return js_gpu_init() != 0; }
@@ -70,6 +79,7 @@ const PszGpuOps g_psz_gpu_webgl = {
 #include "psz_audio.h"
 #include "psz_frontend_state.h"
 #include "psz_field_map.h"
+#include "psz_shop_state.h"
 
 extern void psz_web_scratch_reset(void);
 
@@ -143,8 +153,16 @@ static uint32_t g_web_single_mode = 1u;     /* 1 = Single-Screen controlled scen
 static uint32_t g_web_single_swapped = 0u;  /* 1 = Tab/R3 full DS sub-screen view */
 static uint32_t g_web_arm9_ptr = 0u;
 static int32_t  g_web_gamestate = -1;
+static int      g_web_gpu_cur_slot = 0;
+static uint8_t  g_web_gpu_slot_valid[2] = { 0, 0 };
+static int      g_web_gpu_slot_alias1 = 0;
+static uint32_t g_studio_gpu_argb[DS_W * DS_H];
+static int      g_studio_gpu_starry = -1;
 static PszFrontendUiState g_web_frontend_ui;
 static PszFieldMapState   g_web_field_map;
+static PszShopUiState     g_web_shop_ui;
+static uint32_t g_web_shop_bg_3d[GX_MAX_W * GX_MAX_H];
+static int      g_web_shop_bg_w = 0, g_web_shop_bg_h = 0;
 
 /* Cache SDAT ROM slices in g_aud_pool by NitroFS file_id so re-opening never grows RAM */
 #define WEB_MAX_SDAT_CACHE 16
@@ -661,9 +679,22 @@ static void ensure_studio_cache(int hd_w, int hd_h, int starry) {
     g_studio_cache_starry = starry;
 }
 
+static void ensure_studio_gpu_cache(int starry) {
+    if (g_studio_gpu_starry == starry) return;
+    for (int y = 0; y < DS_H; y++) {
+        uint32_t *dst = g_studio_gpu_argb + y * DS_W;
+        for (int x = 0; x < DS_W; x++) {
+            dst[x] = psz_studio_bg_pixel(x, y, DS_W, DS_H, starry);
+        }
+    }
+    g_studio_gpu_starry = starry;
+}
+
 static void render_ds_eng0_hd(const uint8_t *mem, uint32_t *out_hd, int scale, int base_w, int scene_mode) {
+    int gpu_slot = g_web_gpu_cur_slot & 1;
+    g_web_gpu_slot_valid[gpu_slot] = 0;
     base_w = gx_clamp_base_w(base_w);
-    if (scale <= 1 && base_w == DS_W && scene_mode == PSZ_SCENE_NORMAL) {
+    if (!g_gx.hw_enabled && scale <= 1 && base_w == DS_W && scene_mode == PSZ_SCENE_NORMAL) {
         render_ds_screen(mem, 0, out_hd);
         return;
     }
@@ -691,6 +722,16 @@ static void render_ds_eng0_hd(const uint8_t *mem, uint32_t *out_hd, int scale, i
         int title_src_h = (hd_h * 90) / 100;
         uint32_t use_evy = evy;
         if (scene_mode == PSZ_SCENE_STUDIO_3D && mb_mode == 1 && use_evy > 4u) use_evy = 4u;
+        if (g_gx.hw_enabled) {
+            ensure_studio_gpu_cache(starry);
+            int gflags = (has_3d ? 16 : 0) | (cover_title ? 8 : 0) | (starry ? 4 : 0);
+            if (js_gpu_composite(gpu_slot, hd_w, hd_h, x_off, scale, 2, 0xff0a1020u,
+                                 (uint32_t)(uintptr_t)g_studio_gpu_argb, 1, 0u, 0,
+                                 (int32_t)mb_mode, (int32_t)use_evy, gflags)) {
+                g_web_gpu_slot_valid[gpu_slot] = 1;
+                return;
+            }
+        }
         ensure_studio_cache(hd_w, hd_h, starry);
         int do_fade = ((mb_mode == 1 || mb_mode == 2) && use_evy > 0u);
         int premul = g_gx.fb_premul;
@@ -743,7 +784,23 @@ static void render_ds_eng0_hd(const uint8_t *mem, uint32_t *out_hd, int scale, i
         static uint32_t g_tmp_shop_e0full[DS_W * DS_H];
         static uint8_t  g_tmp_shop_sky[DS_W * DS_H];
         static uint16_t g_tmp_shop_q[DS_W * DS_H];
-        render_ds_screen_layers(mem, 1, g_tmp_front,       0x08u, 0, 1, 4u); /* eng1 BG3 = pure Shopkeeper + Stall */
+        if (g_web_shop_ui.active && g_web_shop_ui.view_mode > 0) {
+            /* Native psz-godot ShopColumns mode (1=Root, 2=List+Detail, 3=Transition):
+             * Render the captured 4x HD 3D Dairon City scene directly on the WebGL GPU! */
+            if (g_gx.hw_enabled &&
+                js_gpu_composite(gpu_slot, hd_w, hd_h, x_off, scale, 4, 0xff0a1020u,
+                                 0u, 0, 0u, 0, 0, 0, 0)) {
+                g_web_gpu_slot_valid[gpu_slot] = 1;
+                return;
+            }
+            render_ds_screen_layers(mem, 1, g_tmp_front, 0x08u, 0, 1, 4u);
+            psz_compose_shop_3d_hd(out_hd, hd_w, hd_h,
+                                   g_web_shop_bg_w > 0 ? g_web_shop_bg_3d : NULL,
+                                   g_web_shop_bg_w, g_web_shop_bg_h,
+                                   g_tmp_front, NULL, NULL, 0, 1, 1);
+            return;
+        }
+        render_ds_screen_layers(mem, 1, g_tmp_front,       0x08u, 0, 1, 4u); /* eng1 BG3 fallback */
         render_ds_screen_layers(mem, 1, g_tmp_shop_fg,     0x07u, 1, 0, 4u); /* eng1 fg  = Description + Stats/Capacity */
         render_ds_screen_layers(mem, 0, g_tmp_behind,      0x07u, 1, 0, 4u); /* eng0 fg  = text, icons, OAM buttons */
         render_ds_screen_ex    (mem, 0, g_tmp_shop_e0full,              4u); /* eng0 full (includes BG3 window frames) */
@@ -825,197 +882,19 @@ static void render_ds_eng0_hd(const uint8_t *mem, uint32_t *out_hd, int scale, i
             }
         }
 
-        /* Layer 0: Full-bleed Shopkeeper + Stall background (pan left so Shopkeeper stands cleanly in left 29%) */
-        const int bg_src_x0 = 34, bg_src_w = DS_W - bg_src_x0;
-        const int bg_src_h  = 168;
-        const int scrim_x0  = (hd_w * 30) / 100;
-        const int scrim_span = hd_w - scrim_x0 + 1;
-        for (int hy = 0; hy < hd_h; hy++) {
-            int sy = (hy * bg_src_h) / hd_h;
-            uint32_t *dst = out_hd + hy * hd_w;
-            const uint32_t *src_row = g_tmp_front + sy * DS_W;
-            for (int hx = 0; hx < hd_w; hx++) {
-                int sx = bg_src_x0 + (hx * bg_src_w) / hd_w;
-                if (sx >= DS_W) sx = DS_W - 1;
-                uint32_t p = src_row[sx];
-                if (hx > scrim_x0) {
-                    uint32_t t = (uint32_t)(((hx - scrim_x0) * 64) / scrim_span);
-                    if (t > 64u) t = 64u;
-                    uint32_t it = 255u - t;
-                    uint32_t r = ((p & 0xffu) * it + 12u * t) / 255u;
-                    uint32_t g = (((p >> 8) & 0xffu) * it + 22u * t) / 255u;
-                    uint32_t b = (((p >> 16) & 0xffu) * it + 42u * t) / 255u;
-                    p = 0xff000000u | (b << 16) | (g << 8) | r;
-                }
-                dst[hx] = p;
-            }
-        }
-
-        if (scene_mode == PSZ_SCENE_QUEST_COUNTER) {
-            /* Guild Quest Counter (GS 8 Mode 0): 2-column layout with ZERO overlap:
-             *   - Right (47.5..98.5% X, 4..91% Y): Quest Counter Menu (eng0 cutout)
-             *   - Left  (1.5..46.0% X, 10..88% Y): Intact auto-cropped Area / Quest / Member Card (eng1 fg) */
-            {
-                int box_x0 = (hd_w * 475) / 1000, box_x1 = (hd_w * 985) / 1000;
-                int box_y0 = (hd_h * 40)  / 1000, box_y1 = (hd_h * 910) / 1000;
-                int bw_box = box_x1 - box_x0, bh_box = box_y1 - box_y0;
-                if (bw_box > 16 && bh_box > 16) {
-                    int aw = bw_box, ah = (aw * DS_H) / DS_W;
-                    if (ah > bh_box) { ah = bh_box; aw = (ah * DS_W) / DS_H; }
-                    int ax0 = box_x0 + (bw_box - aw) / 2;
-                    int ay0 = box_y0 + (bh_box - ah) / 2;
-                    for (int dy = 0; dy < ah; dy++) {
-                        int hy = ay0 + dy;
-                        if (hy < 0 || hy >= hd_h) continue;
-                        int sy = (dy * DS_H) / ah;
-                        uint32_t *dst = out_hd + hy * hd_w;
-                        const uint32_t *srow = g_tmp_behind + sy * DS_W;
-                        for (int dx = 0; dx < aw; dx++) {
-                            int hx = ax0 + dx;
-                            if (hx < 0 || hx >= hd_w) continue;
-                            uint32_t p_rgba = srow[(dx * DS_W) / aw];
-                            if ((p_rgba >> 24) == 0u || psz_is_ds_magenta_key(argb_to_rgba(p_rgba))) continue;
-                            dst[hx] = p_rgba;
-                        }
-                    }
-                }
-            }
-            {
-                int minx = DS_W, maxx = -1, miny = 167, maxy = -1, cnt = 0;
-                for (int y = 4; y <= 166; y++) {
-                    const uint32_t *srow = g_tmp_shop_fg + y * DS_W;
-                    for (int x = 4; x <= 251; x++) {
-                        uint32_t p_rgba = srow[x];
-                        if ((p_rgba >> 24) == 0u || psz_is_ds_magenta_key(argb_to_rgba(p_rgba))) continue;
-                        if (x < minx) minx = x;
-                        if (x > maxx) maxx = x;
-                        if (y < miny) miny = y;
-                        if (y > maxy) maxy = y;
-                        cnt++;
-                    }
-                }
-                if (cnt >= 150 && (maxx - minx) >= 32 && (maxy - miny) >= 24) {
-                    int sx0 = (minx > 2) ? (minx - 2) : 0;
-                    int sy0 = (miny > 2) ? (miny - 2) : 0;
-                    int sx1 = (maxx + 2 < DS_W) ? (maxx + 2) : (DS_W - 1);
-                    int sy1 = (maxy + 2 <= 166) ? (maxy + 2) : 166;
-                    int sw = sx1 - sx0 + 1, sh = sy1 - sy0 + 1;
-                    int box_x0 = (hd_w * 15)  / 1000, box_x1 = (hd_w * 460) / 1000;
-                    int box_y0 = (hd_h * 450) / 1000, box_y1 = (hd_h * 965) / 1000;
-                    int bw_box = box_x1 - box_x0, bh_box = box_y1 - box_y0;
-                    if (bw_box > 16 && bh_box > 16) {
-                        int aw = bw_box, ah = (aw * sh) / sw;
-                        if (ah > bh_box) { ah = bh_box; aw = (ah * sw) / sh; }
-                        int ax0 = box_x0 + (bw_box - aw) / 2;
-                        int ay0 = box_y1 - ah;
-                        for (int dy = 0; dy < ah; dy++) {
-                            int hy = ay0 + dy;
-                            if (hy < 0 || hy >= hd_h) continue;
-                            int sy = sy0 + (dy * sh) / ah;
-                            uint32_t *dst = out_hd + hy * hd_w;
-                            const uint32_t *srow = g_tmp_shop_fg + sy * DS_W;
-                            for (int dx = 0; dx < aw; dx++) {
-                                int hx = ax0 + dx;
-                                if (hx < 0 || hx >= hd_w) continue;
-                                uint32_t p_rgba = srow[sx0 + (dx * sw) / aw];
-                                if ((p_rgba >> 24) == 0u || psz_is_ds_magenta_key(argb_to_rgba(p_rgba))) continue;
-                                dst[hx] = p_rgba;
-                            }
-                        }
-                    }
-                }
-            }
+        /* Fallback facilities (Guild Counter / Password Machine / Title Collector):
+         * Float the translucent glass DS menu over the captured 3D Dairon City / Guild Hall scene! */
+        if (g_gx.hw_enabled && scene_mode != PSZ_SCENE_QUEST_COUNTER &&
+            js_gpu_composite(gpu_slot, hd_w, hd_h, x_off, scale, 5, 0xff0a1020u,
+                             0u, 0, (uint32_t)(uintptr_t)g_tmp_behind, 1, 0, 0, 0)) {
+            g_web_gpu_slot_valid[gpu_slot] = 1;
             return;
         }
-
-        /* Layer 1: Seamless Center Shop Menu (eng0 cutout, 4:3 inside 31.2..79.6% X, 8..86% Y) */
-        {
-            int box_x0 = (hd_w * 312) / 1000, box_x1 = (hd_w * 796) / 1000;
-            int box_y0 = (hd_h * 80)  / 1000, box_y1 = (hd_h * 860) / 1000;
-            int bw_box = box_x1 - box_x0, bh_box = box_y1 - box_y0;
-            if (bw_box > 16 && bh_box > 16) {
-                int aw = bw_box, ah = (aw * DS_H) / DS_W;
-                if (ah > bh_box) { ah = bh_box; aw = (ah * DS_W) / DS_H; }
-                int ax0 = box_x0 + (bw_box - aw) / 2;
-                int ay0 = box_y0 + (bh_box - ah) / 2;
-                for (int dy = 0; dy < ah; dy++) {
-                    int hy = ay0 + dy;
-                    if (hy < 0 || hy >= hd_h) continue;
-                    int sy = (dy * DS_H) / ah;
-                    uint32_t *dst = out_hd + hy * hd_w;
-                    const uint32_t *srow = g_tmp_behind + sy * DS_W;
-                    for (int dx = 0; dx < aw; dx++) {
-                        int hx = ax0 + dx;
-                        if (hx < 0 || hx >= hd_w) continue;
-                        int sx = (dx * DS_W) / aw;
-                        uint32_t p_rgba = srow[sx];
-                        if ((p_rgba >> 24) == 0u) continue;
-                        if (psz_is_ds_magenta_key(argb_to_rgba(p_rgba))) continue;
-                        dst[hx] = p_rgba;
-                    }
-                }
-            }
-        }
-
-        /* Layer 2: Bottom-Left Item Description Card (eng1 fg, src x=4..161, y=104..170 -> 158x67) */
-        {
-            const int sx0 = 4, sy0 = 104, sw = 158, sh = 67;
-            int box_x0 = (hd_w * 10)  / 1000, box_x1 = (hd_w * 292) / 1000;
-            int box_y0 = (hd_h * 700) / 1000, box_y1 = (hd_h * 975) / 1000;
-            int bw_box = box_x1 - box_x0, bh_box = box_y1 - box_y0;
-            if (bw_box > 16 && bh_box > 16) {
-                int aw = bw_box, ah = (aw * sh) / sw;
-                if (ah > bh_box) { ah = bh_box; aw = (ah * sw) / sh; }
-                int ax0 = box_x0 + (bw_box - aw) / 2;
-                int ay0 = box_y1 - ah; /* anchor cleanly near bottom-left */
-                for (int dy = 0; dy < ah; dy++) {
-                    int hy = ay0 + dy;
-                    if (hy < 0 || hy >= hd_h) continue;
-                    int sy = sy0 + (dy * sh) / ah;
-                    uint32_t *dst = out_hd + hy * hd_w;
-                    const uint32_t *srow = g_tmp_shop_fg + sy * DS_W;
-                    for (int dx = 0; dx < aw; dx++) {
-                        int hx = ax0 + dx;
-                        if (hx < 0 || hx >= hd_w) continue;
-                        int sx = sx0 + (dx * sw) / aw;
-                        uint32_t p_rgba = srow[sx];
-                        if ((p_rgba >> 24) == 0u) continue;
-                        if (psz_is_ds_magenta_key(argb_to_rgba(p_rgba))) continue;
-                        dst[hx] = p_rgba;
-                    }
-                }
-            }
-        }
-
-        /* Layer 3: Right L/R Stats, Capacity & Rarity Card (eng1 fg, src x=164..255, y=24..190 -> 92x167) */
-        {
-            const int sx0 = 164, sy0 = 24, sw = 92, sh = 167;
-            int box_x0 = (hd_w * 805) / 1000, box_x1 = (hd_w * 990) / 1000;
-            int box_y0 = (hd_h * 110) / 1000, box_y1 = (hd_h * 810) / 1000;
-            int bw_box = box_x1 - box_x0, bh_box = box_y1 - box_y0;
-            if (bw_box > 16 && bh_box > 16) {
-                int aw = bw_box, ah = (aw * sh) / sw;
-                if (ah > bh_box) { ah = bh_box; aw = (ah * sw) / sh; }
-                int ax0 = box_x0 + (bw_box - aw) / 2;
-                int ay0 = box_y0 + (bh_box - ah) / 2;
-                for (int dy = 0; dy < ah; dy++) {
-                    int hy = ay0 + dy;
-                    if (hy < 0 || hy >= hd_h) continue;
-                    int sy = sy0 + (dy * sh) / ah;
-                    uint32_t *dst = out_hd + hy * hd_w;
-                    const uint32_t *srow = g_tmp_shop_fg + sy * DS_W;
-                    for (int dx = 0; dx < aw; dx++) {
-                        int hx = ax0 + dx;
-                        if (hx < 0 || hx >= hd_w) continue;
-                        int sx = sx0 + (dx * sw) / aw;
-                        uint32_t p_rgba = srow[sx];
-                        if ((p_rgba >> 24) == 0u) continue;
-                        if (psz_is_ds_magenta_key(argb_to_rgba(p_rgba))) continue;
-                        dst[hx] = p_rgba;
-                    }
-                }
-            }
-        }
+        psz_compose_shop_3d_hd(out_hd, hd_w, hd_h,
+                               g_web_shop_bg_w > 0 ? g_web_shop_bg_3d : NULL,
+                               g_web_shop_bg_w, g_web_shop_bg_h,
+                               g_tmp_front, g_tmp_behind, g_tmp_shop_fg,
+                               scene_mode == PSZ_SCENE_QUEST_COUNTER, 0, 1);
         return;
     }
 
@@ -1064,6 +943,19 @@ static void render_ds_eng0_hd(const uint8_t *mem, uint32_t *out_hd, int scale, i
 
     if (!has_3d) {
         render_ds_screen(mem, 0, g_tmp_behind); /* already RGBA8888 + master_bright */
+        if (g_gx.hw_enabled) {
+            uint32_t splash_argb = 0xffffffffu;
+            if (scene_mode == PSZ_SCENE_SPLASH && mb_mode == 2 && evy > 0u) {
+                uint32_t c = 255u - ((255u * evy) >> 4);
+                splash_argb = 0xff000000u | (c << 16) | (c << 8) | c;
+            }
+            int gflags = (scene_mode == PSZ_SCENE_SPLASH) ? 1 : 2;
+            if (js_gpu_composite(gpu_slot, hd_w, hd_h, x_off, scale, 3, splash_argb,
+                                 (uint32_t)(uintptr_t)g_tmp_behind, 1, 0u, 0, 0, 0, gflags)) {
+                g_web_gpu_slot_valid[gpu_slot] = 1;
+                return;
+            }
+        }
         if (x_off > 0) {
             uint32_t white_rgba = argb_to_rgba(0xffffffffu);
             if (scene_mode == PSZ_SCENE_SPLASH && mb_mode == 2 && evy > 0u) {
@@ -1095,13 +987,22 @@ static void render_ds_eng0_hd(const uint8_t *mem, uint32_t *out_hd, int scale, i
         return;
     }
 
-    uint32_t backdrop = rgb555_to_argb8888(rd16(mem, pal));
-    if (scene_mode == PSZ_SCENE_SPLASH && psz_is_ds_magenta_key(backdrop)) backdrop = 0xffffffffu;
+    uint32_t raw_backdrop = rgb555_to_argb8888(rd16(mem, pal));
+    int bad_bg = psz_is_ds_magenta_key(raw_backdrop);
+    uint32_t backdrop = (scene_mode == PSZ_SCENE_SPLASH && bad_bg) ? 0xffffffffu
+                      : (bad_bg ? 0xff141c2au : raw_backdrop);
     /* Pure-3D fast path (City/Field gameplay with no 2D BGs & no OAM on Engine A):
      * skips 2D tilemap/OAM scan and fuses ARGB->RGBA + brightness fade into ONE linear pass! */
+    int cap_shop_3d = (g_web_gamestate == 1 && (mb_mode == 0u || evy == 0u)) ? 32 : 0;
     if ((dispcnt & 0x0e00u) == 0u && (dispcnt & (1u << 12)) == 0u) {
-        uint32_t bg = (scene_mode == PSZ_SCENE_SPLASH) ? 0xffffffffu
-                    : (psz_is_ds_magenta_key(backdrop) ? 0xff0a1020u : backdrop);
+        uint32_t bg = (scene_mode == PSZ_SCENE_SPLASH) ? 0xffffffffu : backdrop;
+        if (g_gx.hw_enabled) {
+            if (js_gpu_composite(gpu_slot, hd_w, hd_h, x_off, scale, 0, bg,
+                                 0u, 0, 0u, 0, (int32_t)mb_mode, (int32_t)evy, cap_shop_3d)) {
+                g_web_gpu_slot_valid[gpu_slot] = 1;
+                return;
+            }
+        }
         uint32_t bg_rgba = argb_to_rgba(bg);
         int do_fade = ((mb_mode == 1 || mb_mode == 2) && evy > 0u);
         int npix = hd_w * hd_h;
@@ -1129,6 +1030,11 @@ static void render_ds_eng0_hd(const uint8_t *mem, uint32_t *out_hd, int scale, i
                 p = 0xff000000u | (r << 16) | (g << 8) | b;
             }
             out_hd[i] = argb_to_rgba(p);
+        }
+        if (cap_shop_3d) {
+            memcpy(g_web_shop_bg_3d, out_hd, (size_t)npix * sizeof(uint32_t));
+            g_web_shop_bg_w = hd_w;
+            g_web_shop_bg_h = hd_h;
         }
         return;
     }
@@ -1201,9 +1107,19 @@ static void render_ds_eng0_hd(const uint8_t *mem, uint32_t *out_hd, int scale, i
         }
     }
 
+    if (g_gx.hw_enabled) {
+        int gflags = ((scene_mode == PSZ_SCENE_SPLASH) ? 1 : 0) | (bad_bg ? 2 : 0) | cap_shop_3d;
+        if (js_gpu_composite(gpu_slot, hd_w, hd_h, x_off, scale, 1, backdrop,
+                             (uint32_t)(uintptr_t)g_tmp_behind, 1,
+                             (uint32_t)(uintptr_t)g_tmp_front, 1,
+                             (int32_t)mb_mode, (int32_t)evy, gflags)) {
+            g_web_gpu_slot_valid[gpu_slot] = 1;
+            return;
+        }
+    }
+
     int premul = g_gx.fb_premul;
     if (x_off > 0) {
-        int bad_bg = psz_is_ds_magenta_key(backdrop);
         for (int hy = 0; hy < hd_h; hy++) {
             int sy = hy / scale;
             uint32_t *dst = out_hd + hy * hd_w;
@@ -1216,7 +1132,7 @@ static void render_ds_eng0_hd(const uint8_t *mem, uint32_t *out_hd, int scale, i
                     wbg = 0xffffffffu;
                 } else if (bad_bg) {
                     uint32_t edge = g_tmp_behind[sy * DS_W + (side == 0 ? 0 : (DS_W - 1))];
-                    wbg = psz_is_ds_magenta_key(edge) ? 0xff0a1020u : edge;
+                    wbg = psz_is_ds_magenta_key(edge) ? 0xff141c2au : edge;
                 }
                 for (int hx = x0; hx < x1; hx++) {
                     dst[hx] = web_composite_3d_over_bg(gxr[hx], wbg, premul);
@@ -1266,6 +1182,11 @@ static void render_ds_eng0_hd(const uint8_t *mem, uint32_t *out_hd, int scale, i
         }
     } else {
         for (int i = 0; i < npix; i++) out_hd[i] = argb_to_rgba(out_hd[i]);
+    }
+    if (cap_shop_3d) {
+        memcpy(g_web_shop_bg_3d, out_hd, (size_t)npix * sizeof(uint32_t));
+        g_web_shop_bg_w = hd_w;
+        g_web_shop_bg_h = hd_h;
     }
 }
 
@@ -1375,6 +1296,11 @@ static void pump_input_and_render(struct w2c_env *env) {
         if (fm_ptr && (size_t)fm_ptr + sizeof(g_web_field_map) <= m->size) {
             memcpy(&g_web_field_map, m->data + fm_ptr, sizeof(g_web_field_map));
         }
+        memset(&g_web_shop_ui, 0, sizeof(g_web_shop_ui));
+        u32 sh_ptr = w2c_psz__game_psz_port_query_shop_ui(env->game);
+        if (sh_ptr && (size_t)sh_ptr + sizeof(g_web_shop_ui) <= m->size) {
+            memcpy(&g_web_shop_ui, m->data + sh_ptr, sizeof(g_web_shop_ui));
+        }
     }
     if (g_web_gamestate < 0 && g_web_arm9_ptr && (size_t)g_web_arm9_ptr + 0x101dfcu <= m->size) {
         uint32_t gsm = rd32(m->data, g_web_arm9_ptr + 0x101df8u);
@@ -1404,9 +1330,10 @@ static void pump_input_and_render(struct w2c_env *env) {
                              env->vblank_pumped_this_frame == 0);
     int want_start_sub_cards = (g_web_single_mode && !g_web_single_swapped &&
                                 g_web_gamestate == 1 && g_web_frontend_ui.hud_id >= 2 &&
-                                g_web_frontend_ui.hud_id != 14 && g_web_frontend_ui.hud_id != 15);
+                                g_web_frontend_ui.hud_id != 14 && g_web_frontend_ui.hud_id != 15 &&
+                                g_web_frontend_ui.hud_id != 19);
     int need_eng1 = (!g_web_single_mode || g_web_single_swapped ||
-                     (g_web_gamestate == 1 && g_web_frontend_ui.hud_id >= 2) ||
+                     (g_web_gamestate == 1 && g_web_frontend_ui.hud_id >= 2 && g_web_frontend_ui.hud_id != 19) ||
                      g_web_gamestate == 4 || g_web_gamestate == 5 || g_web_gamestate == 6 ||
                      want_hud0_widgets);
     if (need_eng1) {
@@ -1480,17 +1407,23 @@ void w2c_env_psz_host_vblank_wait(struct w2c_env *env) {
      * In 60 FPS mode, VBlank 0 captures state[N-1] into fb_*_v0 and VBlank 1 captures
      * the interpolated midpoint state[N-0.5] into fb_* so JS presents both at 60 Hz! */
     if (env->vblank_pumped_this_frame == 0) {
+        g_web_gpu_cur_slot = 0;
         pump_input_and_render(env);
-        uint32_t bw = (uint32_t)gx_clamp_base_w((int)g_web_base_w);
-        size_t hd_bytes = (size_t)(bw * g_web_res_scale) * (size_t)(DS_H * g_web_res_scale) * sizeof(uint32_t);
-        memcpy(g_fb_eng0_hd_v0, g_fb_eng0_hd, hd_bytes);
+        g_web_gpu_slot_alias1 = 0;
+        if (!g_web_gpu_slot_valid[0]) {
+            uint32_t bw = (uint32_t)gx_clamp_base_w((int)g_web_base_w);
+            size_t hd_bytes = (size_t)(bw * g_web_res_scale) * (size_t)(DS_H * g_web_res_scale) * sizeof(uint32_t);
+            memcpy(g_fb_eng0_hd_v0, g_fb_eng0_hd, hd_bytes);
+        }
         if (!g_web_single_mode || g_web_single_swapped ||
             (g_web_gamestate == 1 && g_web_frontend_ui.hud_id >= 2) ||
             g_web_gamestate == 4 || g_web_gamestate == 5 || g_web_gamestate == 6) {
             memcpy(g_fb_eng1_v0_rgba, g_fb_eng1_rgba, sizeof(g_fb_eng1_rgba));
         }
     } else if (env->vblank_pumped_this_frame == 1 && g_web_fps_mode == 60u && g_web_gamestate == 1) {
+        g_web_gpu_cur_slot = 1;
         pump_input_and_render(env);
+        g_web_gpu_slot_alias1 = 1;
     } else {
         env->frame_count++;
     }
@@ -1774,6 +1707,9 @@ uint32_t psz_web_frontend_ui_ptr(void) { return (uint32_t)(uintptr_t)&g_web_fron
 __attribute__((export_name("psz_web_field_map_ptr")))
 uint32_t psz_web_field_map_ptr(void) { return (uint32_t)(uintptr_t)&g_web_field_map; }
 
+__attribute__((export_name("psz_web_shop_ui_ptr")))
+uint32_t psz_web_shop_ui_ptr(void) { return (uint32_t)(uintptr_t)&g_web_shop_ui; }
+
 __attribute__((export_name("psz_web_swap_lcd")))
 uint32_t psz_web_swap_lcd(void) { return g_web_swap_lcd; }
 
@@ -1788,6 +1724,8 @@ void psz_web_set_scale(uint32_t scale) {
     gx_set_viewport_mode((int)scale, (int)g_web_base_w);
     g_gpu.front_dirty = 1;
     g_gpu.vp_cache_valid = 0;
+    g_web_gpu_slot_valid[0] = 0;
+    g_web_gpu_slot_valid[1] = 0;
 }
 
 __attribute__((export_name("psz_web_set_base_w")))
@@ -1796,13 +1734,25 @@ void psz_web_set_base_w(uint32_t base_w) {
     gx_set_viewport_mode((int)g_web_res_scale, (int)g_web_base_w);
     g_gpu.front_dirty = 1;
     g_gpu.vp_cache_valid = 0;
+    g_web_gpu_slot_valid[0] = 0;
+    g_web_gpu_slot_valid[1] = 0;
 }
 
 __attribute__((export_name("psz_web_set_renderer")))
 uint32_t psz_web_set_renderer(uint32_t use_gpu) {
     g_web_want_gpu = use_gpu ? 1u : 0u;
     psz_gpu_init_backend(g_web_want_gpu ? PSZ_GPU_WEBGL : PSZ_GPU_SOFTWARE, 0);
+    g_web_gpu_slot_valid[0] = 0;
+    g_web_gpu_slot_valid[1] = 0;
     return (uint32_t)(g_gx.hw_enabled ? 1u : 0u);
+}
+
+__attribute__((export_name("psz_web_gpu_slot")))
+int32_t psz_web_gpu_slot(uint32_t is_v0) {
+    if (!g_gx.hw_enabled) return -1;
+    if (is_v0) return g_web_gpu_slot_valid[0] ? 0 : -1;
+    int s = g_web_gpu_slot_alias1 ? 1 : 0;
+    return g_web_gpu_slot_valid[s] ? s : -1;
 }
 
 __attribute__((export_name("psz_web_get_renderer")))
@@ -2036,7 +1986,9 @@ uint32_t psz_web_step_frame(uint32_t keyinput_lo, uint32_t keyxy_hi,
 
     u32 cont = w2c_psz__game_psz_boot_frame(&g_game_inst);
     if (!g_env.vblank_pumped_this_frame) {
+        g_web_gpu_cur_slot = 0;
         pump_input_and_render(&g_env);
+        g_web_gpu_slot_alias1 = 0;
     }
     if (!cont) return 0;
     return g_env.vblank_pumped_this_frame > 0 ? (uint32_t)g_env.vblank_pumped_this_frame : 1u;

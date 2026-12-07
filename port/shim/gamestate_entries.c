@@ -1362,10 +1362,31 @@ extern u8   *FUN_020856f4(s32);
 extern void  FUN_020c193c(s32, s32, s32, s32, s32);
 
 #include "../host_mac/psz_field_map.h"
+#include "../host_mac/psz_shop_state.h"
+
+extern void psz_ov12_query_shop_ui(PszShopUiState *out);
+extern int  psz_inline_shop_cam_active(void);
+extern void psz_inline_shop_query_ui(PszShopUiState *out);
 
 static PszFrontendUiState g_psz_frontend_ui;
 static PszFieldMapState   g_psz_field_map;
+static PszShopUiState     g_psz_shop_ui;
 static s32                g_psz_field_map_overlay = 0;
+
+__attribute__((export_name("psz_port_query_shop_ui")))
+u32 psz_port_query_shop_ui(void) {
+    u8 *gsm = (u8 *)FUN_0200d16c();
+    s32 gs = gsm ? *(s32 *)(gsm + 12) : -1;
+    if (gs == 1 && psz_inline_shop_cam_active()) {
+        psz_inline_shop_query_ui(&g_psz_shop_ui);
+    } else if (gs == 8) {
+        psz_ov12_query_shop_ui(&g_psz_shop_ui);
+    } else {
+        g_psz_shop_ui.active = 0;
+        g_psz_shop_ui.view_mode = 0;
+    }
+    return (u32)(unsigned long)&g_psz_shop_ui;
+}
 
 void psz_toggle_field_map_overlay(void) {
     g_psz_field_map_overlay = g_psz_field_map_overlay ? 0 : 1;
@@ -1385,7 +1406,7 @@ u32 psz_port_query_field_map(void) {
         g_psz_field_map_overlay = 0;
     }
 
-    fm->visible = (gs == 1 && hud_id <= 0 && g_psz_field_map_overlay != 0) ? 1 : 0;
+    fm->visible = (gs == 1 && hud_id <= 0 && g_psz_field_map_overlay != 0 && !psz_inline_shop_cam_active()) ? 1 : 0;
     fm->is_grid = 0;
     fm->room_count = 0;
     fm->cur_col = -1;
@@ -1576,6 +1597,7 @@ extern void psz_ov4_query_target_info(s32 *out_mode, s32 *out_attr, s32 *out_ext
                                       char *out_desc, int desc_cap);
 extern void *FUN_02077794(void *);
 extern void  FUN_02077b40(void *, void *);
+extern int   FUN_020b0494(void *);
 
 __attribute__((export_name("psz_port_query_frontend_ui")))
 u32 psz_port_query_frontend_ui(void) {
@@ -1648,7 +1670,11 @@ u32 psz_port_query_frontend_ui(void) {
     if (gs == 1) {
         s32 *hm = (s32 *)FUN_02072af0();
         void *hud_src = FUN_02077930();
-        if (hm) st->hud_id = hm[2];
+        if (psz_inline_shop_cam_active()) {
+            st->hud_id = 19; /* hide gameplay HUD cleanly during live-3D inline shop & camera glide */
+        } else if (hm) {
+            st->hud_id = hm[2];
+        }
         if (st->hud_id <= 0) {
             psz_ov4_query_target_info(&st->target_mode, &st->target_attr, &st->target_extra,
                                       st->target_name, (int)sizeof(st->target_name),
@@ -1755,6 +1781,24 @@ u32 psz_port_query_frontend_ui(void) {
         }
     } else if (gs == 8) {
         st->page_id = (s32)DAT_0211a3c0; /* 0 = Guild Quest Counter, 1..9 = Trunk/Shops/Collectors */
+        if (sm && FUN_02087138(sm) != 0) {
+            st->item_count = (s32)FUN_020b0494((u8 *)sm + 0x10); /* live bag items used */
+            st->sub_cursor = (s32)*(s16 *)((u8 *)sm + 0x18);     /* live bag capacity (40) */
+            if (st->active_slot >= 0 && st->active_slot < 3) {
+                const u8 *src = (const u8 *)FUN_020870c4(sm);
+                if (src) {
+                    PszFrontendSlot *sl = &st->slots[st->active_slot];
+                    sl->occupied = (src[100] != 0) ? 1 : 0;
+                    sl->level = (s32)src[86];
+                    sl->class_id = (s32)src[36];
+                    sl->meseta = *(const s32 *)(src + 52);
+                    sl->playtime_sec = *(const s32 *)(src + 104);
+                    st->play_lv = sl->level;
+                    st->play_meseta = sl->meseta;
+                    fe_decode_psz_name(sl->name, (int)sizeof(sl->name), src);
+                }
+            }
+        }
     } else if (gs == 10) {
         st->page_id = 0;
         st->cursor = g_ov10_opt_cursor;
@@ -2015,6 +2059,11 @@ void FUN_0207137c(u8 *self) {
 
     FUN_020712e8(self);
 
+    if (psz_inline_shop_cam_active()) {
+        vt[30](self);
+        return;
+    }
+
     if (!((*flags_p) & 2u) && (rx >= 18 || rx <= -18)) {
         int mag = (rx > 0) ? (rx - 18) : (-rx - 18);
         int max_step = (psz_host_fps_mode() == 60u) ? 512 : 1024;
@@ -2158,6 +2207,10 @@ static int psz_try_direct_dodge(u8 *s) {
 
 void FUN_020adb08(char *self) {
     u32 item[4];
+    if (psz_inline_shop_cam_active()) {
+        g_dodge_pending = 0;
+        return;
+    }
     if ((*(u32 *)(self + 248) & 4096u) != 0u) {
         if (*(s16 *)(self + 3614) <= 0) {
             self[3613] = (char)FUN_02035b60(9u);

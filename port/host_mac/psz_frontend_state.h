@@ -620,4 +620,253 @@ static inline void psz_ds_update_entropy(uint8_t *ram, uint64_t wall_sec,
 }
 #endif
 
+/* City Facility Titles (GS == 8 / ov012 DAT_0211a3c0 mode 0..9) matching psz-godot ShopScreen */
+static inline const char *psz_facility_title(int mode) {
+    switch (mode) {
+        case 0: return "GUILD COUNTER";
+        case 1: return "STORAGE";
+        case 2: return "ITEM TRUNK";
+        case 3: return "WEAPON SHOP";
+        case 4: return "CUSTOM SHOP";
+        case 5: return "TITLE COLLECTOR";
+        case 6: return "PASSWORD MACHINE";
+        case 7: return "ARMOR SHOP";
+        case 8: return "ITEM SHOP";
+        case 9: return "PHOTON COLLECTOR";
+        default: return "CITY FACILITY";
+    }
+}
+
+/* Shared psz-godot ShopScreen geometry helpers (normalized 960x544 layout):
+ *   Left Panel (x=16..576, 560px):
+ *     - Title ribbon: y=14..50  (drawn by crisp host UI chrome)
+ *     - Menu body:    y=50..490 -> interactive 4:3 eng0 menu centered in (24..568, 56..484)
+ *     - Hint pill:    y=496..530 (drawn by crisp host UI chrome)
+ *   Right Column (x=586..944, 358px):
+ *     - Top DETAILS white card: y=14..260 (358x246)
+ *     - Bottom PORTRAIT 4:3 box: y=268..530 (358x262) -> live animated DS shopkeeper (eng1 BG3) */
+static inline void psz_shop_menu_rect_in(int vp_x, int vp_y, int vp_w, int vp_h,
+                                         int *out_x, int *out_y, int *out_w, int *out_h) {
+    int bx0 = (vp_w * 24) / 960, bx1 = (vp_w * 568) / 960;
+    int by0 = (vp_h * 56) / 544, by1 = (vp_h * 484) / 544;
+    int bw = bx1 - bx0, bh = by1 - by0;
+    int aw = bw, ah = (aw * 192) / 256;
+    if (ah > bh) { ah = bh; aw = (ah * 256) / 192; }
+    *out_x = vp_x + bx0 + (bw - aw) / 2;
+    *out_y = vp_y + by0 + (bh - ah) / 2;
+    *out_w = aw;
+    *out_h = ah;
+}
+
+static inline psz_u32_t psz_pack_px(int r, int g, int b, int is_rgba) {
+    if (is_rgba) return 0xff000000u | ((psz_u32_t)b << 16) | ((psz_u32_t)g << 8) | (psz_u32_t)r;
+    return 0xff000000u | ((psz_u32_t)r << 16) | ((psz_u32_t)g << 8) | (psz_u32_t)b;
+}
+
+static inline int psz_is_magenta_fmt(psz_u32_t p, int is_rgba) {
+    psz_u32_t r = is_rgba ? (p & 0xffu) : ((p >> 16) & 0xffu);
+    psz_u32_t g = (p >> 8) & 0xffu;
+    psz_u32_t b = is_rgba ? ((p >> 16) & 0xffu) : (p & 0xffu);
+    return (r >= 210u && g <= 40u && b >= 180u);
+}
+
+static inline void psz_hd_fill(psz_u32_t *out_hd, int hd_w, int hd_h,
+                               int x0, int y0, int x1, int y1, psz_u32_t col) {
+    if (x0 < 0) x0 = 0;
+    if (y0 < 0) y0 = 0;
+    if (x1 > hd_w) x1 = hd_w;
+    if (y1 > hd_h) y1 = hd_h;
+    for (int y = y0; y < y1; y++) {
+        psz_u32_t *row = out_hd + y * hd_w;
+        for (int x = x0; x < x1; x++) row[x] = col;
+    }
+}
+
+static inline void psz_hd_blit_256(psz_u32_t *out_hd, int hd_w, int hd_h,
+                                   const psz_u32_t *src256, int sx0, int sy0, int sw, int sh,
+                                   int dx0, int dy0, int dw, int dh, int alpha_key, int is_rgba) {
+    if (sw <= 0 || sh <= 0 || dw <= 0 || dh <= 0) return;
+    for (int dy = 0; dy < dh; dy++) {
+        int hy = dy0 + dy;
+        if (hy < 0 || hy >= hd_h) continue;
+        int sy = sy0 + (dy * sh) / dh;
+        if (sy < 0 || sy >= 192) continue;
+        psz_u32_t *dst = out_hd + hy * hd_w;
+        const psz_u32_t *srow = src256 + sy * 256;
+        for (int dx = 0; dx < dw; dx++) {
+            int hx = dx0 + dx;
+            if (hx < 0 || hx >= hd_w) continue;
+            int sx = sx0 + (dx * sw) / dw;
+            if (sx < 0 || sx >= 256) continue;
+            psz_u32_t p = srow[sx];
+            if (alpha_key && ((p >> 24) == 0u || psz_is_magenta_fmt(p, is_rgba))) continue;
+            dst[hx] = p;
+        }
+    }
+}
+
+/* Shared psz-godot ShopScreen pixel compositor for Desktop (ARGB), Web (RGBA), and Android (RGBA).
+ * Renders:
+ *   1. Full-bleed icy-blue scanline studio (#a8cce8 + 4px #9ec4e2 scanlines)
+ *   2. Left Panel container (x=16..576, y=50..490) + crisp 4:3 interactive eng0 menu
+ *   3. Right-Top white DetailPanel card (x=586..944, y=14..260, 3px #2a3448 top edge) + live eng1 item/quest cards
+ *   4. Right-Bottom 4:3 animated Shopkeeper Portrait (x=586..944, y=268..530, #2a3448 bezel) */
+/* Full-bleed 3D In-Game Shop Scene backdrop (with right-aligned portrait fallback if no 3D frame captured yet):
+ *   - When bg3d_hd != NULL (normal play walking up to a shop in 3D Dairon City), renders the crisp
+ *     captured 3D Dairon City scene full-bleed with gentle framing so the 3D shopkeeper & player sit
+ *     cleanly beside the translucent psz-godot ShopColumns glass panels (LIST far-left + DETAIL middle).
+ *   - When native_ui != 0 (view_mode == 1, 2, or 3), leaves the 3D backdrop 100% pure (ZERO DS bitmap menu!).
+ *   - When native_ui == 0 (fallback facilities like Guild Counter / Password Machine), floats the crisp
+ *     DS menu inside a translucent icy-blue glass panel on the left over the 3D scene. */
+static inline void psz_compose_shop_3d_hd(psz_u32_t *out_hd, int hd_w, int hd_h,
+                                          const psz_u32_t *bg3d_hd, int bg3d_w, int bg3d_h,
+                                          const psz_u32_t *portrait_bg3,
+                                          const psz_u32_t *menu_e0,
+                                          const psz_u32_t *detail_fg,
+                                          int is_quest_counter, int native_ui, int is_rgba) {
+    if (bg3d_hd && bg3d_w > 0 && bg3d_h > 0) {
+        /* Full-bleed 3D Dairon City backdrop with gentle 1.10x framing shifted slightly left-crop
+         * so the centered 3D shopkeeper & player appear cleanly on the open right side! */
+        int crop_w = (bg3d_w * 90) / 100;
+        int crop_h = (bg3d_h * 90) / 100;
+        int crop_x0 = (bg3d_w * 1) / 100;
+        int crop_y0 = (bg3d_h * 5) / 100;
+        for (int hy = 0; hy < hd_h; hy++) {
+            int sy = crop_y0 + (hy * crop_h) / hd_h;
+            if (sy < 0) sy = 0;
+            if (sy >= bg3d_h) sy = bg3d_h - 1;
+            const psz_u32_t *srow = bg3d_hd + sy * bg3d_w;
+            psz_u32_t *drow = out_hd + hy * hd_w;
+            for (int hx = 0; hx < hd_w; hx++) {
+                int sx = crop_x0 + (hx * crop_w) / hd_w;
+                if (sx < 0) sx = 0;
+                if (sx >= bg3d_w) sx = bg3d_w - 1;
+                drow[hx] = srow[sx];
+            }
+        }
+    } else {
+        /* Fallback only if entered GS 8 directly without a prior 3D City frame */
+        const int src_h = 176;
+        int bg_w = (hd_h * 256) / src_h;
+        if (bg_w < hd_w / 2) bg_w = hd_w / 2;
+        int bg_x0 = hd_w - bg_w;
+        for (int hy = 0; hy < hd_h; hy++) {
+            int sy = (hy * src_h) / hd_h;
+            if (sy < 0) sy = 0;
+            if (sy >= src_h) sy = src_h - 1;
+            const psz_u32_t *srow = portrait_bg3 + sy * 256;
+            psz_u32_t *drow = out_hd + hy * hd_w;
+            for (int hx = 0; hx < hd_w; hx++) {
+                if (hx < bg_x0) {
+                    int mx = (bg_x0 - hx);
+                    int sx = (mx * 256) / bg_w;
+                    if (sx >= 64) sx = 63;
+                    drow[hx] = srow[sx];
+                } else {
+                    int sx = ((hx - bg_x0) * 256) / bg_w;
+                    if (sx < 0) sx = 0;
+                    if (sx > 255) sx = 255;
+                    drow[hx] = srow[sx];
+                }
+            }
+        }
+    }
+
+    /* Native psz-godot ShopColumns mode (view_mode == 1, 2, or 3 transition): leave 3D backdrop 100% pure! */
+    if (native_ui) return;
+
+    /* Fallback (view_mode == 0: Guild Counter, Password Machine, Title Collector):
+     * Translucent icy-blue glass panel on left (2%..59% X) with crisp DS menu inside. */
+    int lx0 = (hd_w * 16)  / 960, lx1 = (hd_w * 576) / 960;
+    int ly0 = (hd_h * 50)  / 544, ly1 = (hd_h * 490) / 544;
+    int sl_div = (hd_h >= 600) ? 2 : 1;
+    psz_u32_t c_dark = psz_pack_px( 42,  52,  72, is_rgba);
+    psz_u32_t c_bdr  = psz_pack_px(122, 160, 192, is_rgba);
+    for (int y = ly0; y < ly1; y++) {
+        int is_sl = (((y / sl_div) & 3) >= 2);
+        int tr = is_sl ? 158 : 168, tg = is_sl ? 196 : 204, tb = is_sl ? 226 : 232;
+        psz_u32_t *row = out_hd + y * hd_w;
+        for (int x = lx0; x < lx1; x++) {
+            psz_u32_t bp = row[x];
+            int br = is_rgba ? (int)(bp & 0xffu) : (int)((bp >> 16) & 0xffu);
+            int bg = (int)((bp >> 8) & 0xffu);
+            int bb = is_rgba ? (int)((bp >> 16) & 0xffu) : (int)(bp & 0xffu);
+            int nr = (tr * 204 + br * 52) >> 8;
+            int ng = (tg * 204 + bg * 52) >> 8;
+            int nb = (tb * 204 + bb * 52) >> 8;
+            row[x] = psz_pack_px((psz_u32_t)nr, (psz_u32_t)ng, (psz_u32_t)nb, is_rgba);
+        }
+    }
+    psz_hd_fill(out_hd, hd_w, hd_h, lx0, ly0, lx1, ly0 + 2, c_dark);
+    psz_hd_fill(out_hd, hd_w, hd_h, lx0, ly1 - 2, lx1, ly1, c_bdr);
+    psz_hd_fill(out_hd, hd_w, hd_h, lx0, ly0, lx0 + 1, ly1, c_bdr);
+    psz_hd_fill(out_hd, hd_w, hd_h, lx1 - 1, ly0, lx1, ly1, c_bdr);
+
+    if (menu_e0) {
+        int mx, my, mw, mh;
+        psz_shop_menu_rect_in(0, 0, hd_w, hd_h, &mx, &my, &mw, &mh);
+        psz_hd_blit_256(out_hd, hd_w, hd_h, menu_e0, 0, 0, 256, 192, mx, my, mw, mh, 1, is_rgba);
+    }
+
+    /* Optional Guild Counter quest/member card floating cleanly at top-right if populated */
+    if (is_quest_counter && detail_fg) {
+        int minx = 256, maxx = -1, miny = 167, maxy = -1, cnt = 0;
+        for (int y = 4; y <= 166; y++) {
+            const psz_u32_t *srow = detail_fg + y * 256;
+            for (int x = 4; x <= 251; x++) {
+                psz_u32_t p = srow[x];
+                if ((p >> 24) == 0u || psz_is_magenta_fmt(p, is_rgba)) continue;
+                if (x < minx) minx = x;
+                if (x > maxx) maxx = x;
+                if (y < miny) miny = y;
+                if (y > maxy) maxy = y;
+                cnt++;
+            }
+        }
+        int rx0 = (hd_w * 590) / 960, rx1 = (hd_w * 944) / 960;
+        int dy0 = (hd_h * 18)  / 544, dy1 = (hd_h * 256) / 544;
+        int in_w = rx1 - rx0 - 16, in_h = dy1 - dy0 - 16;
+        if (cnt >= 120 && (maxx - minx) >= 24 && (maxy - miny) >= 20 && in_w > 16 && in_h > 16) {
+            for (int y = dy0; y < dy1; y++) {
+                psz_u32_t *row = out_hd + y * hd_w;
+                for (int x = rx0; x < rx1; x++) {
+                    psz_u32_t bp = row[x];
+                    int br = is_rgba ? (int)(bp & 0xffu) : (int)((bp >> 16) & 0xffu);
+                    int bg = (int)((bp >> 8) & 0xffu);
+                    int bb = is_rgba ? (int)((bp >> 16) & 0xffu) : (int)(bp & 0xffu);
+                    row[x] = psz_pack_px((psz_u32_t)((240 * 224 + br * 32) >> 8),
+                                         (psz_u32_t)((246 * 224 + bg * 32) >> 8),
+                                         (psz_u32_t)((252 * 224 + bb * 32) >> 8), is_rgba);
+                }
+            }
+            psz_hd_fill(out_hd, hd_w, hd_h, rx0, dy0, rx1, dy0 + 3, c_dark);
+            int sx0 = (minx > 2) ? (minx - 2) : 0, sy0 = (miny > 2) ? (miny - 2) : 0;
+            int sx1 = (maxx + 2 < 256) ? (maxx + 2) : 255, sy1 = (maxy + 2 <= 166) ? (maxy + 2) : 166;
+            int sw = sx1 - sx0 + 1, sh = sy1 - sy0 + 1;
+            int aw = in_w, ah = (aw * sh) / sw;
+            if (ah > in_h) { ah = in_h; aw = (ah * sw) / sh; }
+            psz_hd_blit_256(out_hd, hd_w, hd_h, detail_fg, sx0, sy0, sw, sh,
+                            rx0 + 8 + (in_w - aw) / 2, dy0 + 8 + (in_h - ah) / 2, aw, ah, 1, is_rgba);
+        }
+    }
+}
+
+static inline void psz_compose_shop_backdrop_hd(psz_u32_t *out_hd, int hd_w, int hd_h,
+                                                const psz_u32_t *portrait_bg3,
+                                                const psz_u32_t *menu_e0,
+                                                const psz_u32_t *detail_fg,
+                                                int is_quest_counter, int native_ui, int is_rgba) {
+    psz_compose_shop_3d_hd(out_hd, hd_w, hd_h, (const psz_u32_t *)0, 0, 0,
+                           portrait_bg3, menu_e0, detail_fg, is_quest_counter, native_ui, is_rgba);
+}
+
+static inline void psz_compose_godot_shop_hd(psz_u32_t *out_hd, int hd_w, int hd_h,
+                                             const psz_u32_t *portrait_bg3,
+                                             const psz_u32_t *menu_e0,
+                                             const psz_u32_t *detail_fg,
+                                             int is_quest_counter, int is_rgba) {
+    psz_compose_shop_backdrop_hd(out_hd, hd_w, hd_h, portrait_bg3, menu_e0, detail_fg,
+                                 is_quest_counter, 0, is_rgba);
+}
+
 #endif /* PSZ_FRONTEND_STATE_H */

@@ -1303,7 +1303,17 @@ static void gx_exec_cmd(uint8_t *ram, uint8_t cmd, const uint32_t *p) {
                  ((uint32_t)ram[0x04000352u] << 16) | ((uint32_t)ram[0x04000353u] << 24);
         }
         uint32_t ca5 = (cc >> 16) & 31u;
-        uint32_t clear_px = (ca5 == 0) ? 0u : gx_bgr555_to_argb((uint16_t)(cc & 0x7fffu), (uint8_t)((ca5 << 3) | (ca5 >> 2)));
+        uint32_t clear_px = 0u;
+        if (ca5 != 0u) {
+            uint32_t r5 = cc & 31u, g5 = (cc >> 5) & 31u, b5 = (cc >> 10) & 31u;
+            if (r5 >= 14u && b5 >= 14u && g5 <= 8u && r5 >= g5 + 8u && b5 >= g5 + 8u) {
+                /* PSZ sets CLEAR_COLOR to bright magenta/purple in Dairon City;
+                 * replace with a clean dark slate-blue so widescreen & shop views never show purple. */
+                clear_px = 0xff141c2au;
+            } else {
+                clear_px = gx_bgr555_to_argb((uint16_t)(cc & 0x7fffu), (uint8_t)((ca5 << 3) | (ca5 >> 2)));
+            }
+        }
 #ifdef PSZ_GX_HW_BACKEND
         g_gx.has_front = 1;
         g_gx.tri_drawn_last = g_gx.tri_drawn_frame;
