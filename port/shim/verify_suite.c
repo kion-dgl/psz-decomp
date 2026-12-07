@@ -1623,6 +1623,113 @@ static u32 tick_verify_netplay(int is_host) {
     return 0u;
 }
 
+/* ============================================================================
+ * SUITE 14: SEAMLESS LIVE-3D INLINE SHOP VERIFICATION (--verify inlineshop)
+ * Walks right up to a Dairon City shop counter, presses A, verifies live GS==1
+ * camera glide + invisible player + real retail catalog + Buy/Sell + smooth exit.
+ * ============================================================================ */
+extern void *DAT_02108cf4;
+extern u8    UNK_020fa130[];
+extern void *DAT_02108c74[];
+extern u8    DAT_020f8e08[];
+extern void *FUN_020352a4(void *, u32);
+extern int   FUN_02033594(void *, u32);
+extern void  FUN_02076d20(u32 *);
+extern u32   psz_port_query_shop_ui(void);
+extern int   psz_inline_shop_cam_active(void);
+
+static int g_is_phase = 0;
+static int g_is_timer = 0;
+static u8 *g_is_fac_m2 = (u8 *)0;
+static u8 *g_is_fac_m3 = (u8 *)0;
+
+static u32 tick_verify_inlineshop(void) {
+    int gs = get_cur_gs();
+    u8 *pl = (u8 *)DAT_02108d04;
+    g_is_timer++;
+
+    if (g_is_phase == 0) {
+        int i;
+        if (DAT_02108cf4) {
+            for (i = 0; i < 645; i++) {
+                u8 *o = (u8 *)FUN_020352a4(DAT_02108cf4, (u32)i);
+                if (!o || *(void **)o != (void *)UNK_020fa130) continue;
+                u8 *fac = o - 48;
+                s8 *child = *(s8 **)(fac + 68);
+                int mode = child ? (int)child[4] : -1;
+                if (mode == 2) g_is_fac_m2 = fac;
+                if (mode == 3) g_is_fac_m3 = fac;
+            }
+        }
+        if (g_is_fac_m2 && pl) {
+            /* Place player in front of Weapon & Armor Shop NPC (-23679, 0, 82670) */
+            *(s32 *)(pl + 0x9c) = -17500;
+            *(s32 *)(pl + 0xa0) = 0;
+            *(s32 *)(pl + 0xa4) = 82670;
+        }
+        g_is_phase = 1;
+        g_is_timer = 0;
+        return 0u;
+    }
+
+    /* Phase 1: Verify mode == 2 (Weapon & Armor Shop: Root -> Buy -> Weapons / Armor / Units tabs -> Exit) */
+    if (g_is_phase == 1) {
+        if (g_is_timer == 8 && g_is_fac_m2) FUN_02076d20((u32 *)g_is_fac_m2);
+        if (g_is_timer == 35) return BTN_A; /* Root -> Buy (Weapons tab 0) */
+        if (g_is_timer == 55) {
+            s32 *sh = (s32 *)(unsigned long)psz_port_query_shop_ui();
+            vlogf_iii("[ISHOP-TEST] M2 WEAPONS gs=%d view=%d items=%d", gs, sh ? sh[2] : -1, sh ? sh[12] : -1);
+            if (!sh || gs != 1 || sh[2] != 2 || sh[12] < 1) return VERIFY_DONE_FAIL;
+            return BTN_RIGHT; /* Switch to Armor tab 1 */
+        }
+        if (g_is_timer == 75) {
+            s32 *sh = (s32 *)(unsigned long)psz_port_query_shop_ui();
+            vlogf_iii("[ISHOP-TEST] M2 ARMOR   gs=%d tab=%d items=%d", gs, sh ? sh[11] : -1, sh ? sh[12] : -1);
+            if (!sh || gs != 1 || sh[11] != 1 || sh[12] < 1) return VERIFY_DONE_FAIL;
+            return BTN_RIGHT; /* Switch to Units tab 2 */
+        }
+        if (g_is_timer == 95) {
+            s32 *sh = (s32 *)(unsigned long)psz_port_query_shop_ui();
+            vlogf_iii("[ISHOP-TEST] M2 UNITS   gs=%d tab=%d items=%d", gs, sh ? sh[11] : -1, sh ? sh[12] : -1);
+            if (!sh || gs != 1 || sh[11] != 2 || sh[12] < 1) return VERIFY_DONE_FAIL;
+            return BTN_B; /* Buy -> Root */
+        }
+        if (g_is_timer == 105) return BTN_B; /* Root -> Exiting glide */
+        if (g_is_timer == 135) {
+            if (psz_inline_shop_cam_active()) return VERIFY_DONE_FAIL;
+            vlog("[ISHOP-TEST] M2 exited cleanly back to live gameplay!");
+            if (g_is_fac_m3 && pl) {
+                *(s32 *)(pl + 0x9c) = -42000;
+                *(s32 *)(pl + 0xa0) = 0;
+                *(s32 *)(pl + 0xa4) = 123515;
+            }
+            g_is_phase = 2;
+            g_is_timer = 0;
+        }
+        return 0u;
+    }
+
+    /* Phase 2: Verify mode == 3 (Item Shop: Root -> Buy -> Exit) */
+    if (g_is_phase == 2) {
+        if (g_is_timer == 8 && g_is_fac_m3) FUN_02076d20((u32 *)g_is_fac_m3);
+        if (g_is_timer == 35) return BTN_A; /* Root -> Buy */
+        if (g_is_timer == 55) {
+            s32 *sh = (s32 *)(unsigned long)psz_port_query_shop_ui();
+            vlogf_iii("[ISHOP-TEST] M3 ITEMS   gs=%d view=%d items=%d", gs, sh ? sh[2] : -1, sh ? sh[12] : -1);
+            if (!sh || gs != 1 || sh[2] != 2 || sh[12] < 1) return VERIFY_DONE_FAIL;
+            return BTN_B;
+        }
+        if (g_is_timer == 65) return BTN_B;
+        if (g_is_timer == 95) {
+            if (psz_inline_shop_cam_active()) return VERIFY_DONE_FAIL;
+            vlog("[VERIFY PASS] INLINE 3D SHOPS (Mode 2 Weapons/Armor/Units + Mode 3 Item Shop) ALL PASSED!");
+            return VERIFY_DONE_PASS;
+        }
+        return 0u;
+    }
+    return VERIFY_DONE_PASS;
+}
+
 /* Exported per-frame hook called by host_mac.c ONLY when --verify=<suite> is active */
 __attribute__((export_name("psz_verify_tick")))
 u32 psz_verify_tick(u32 mode) {
@@ -1653,6 +1760,8 @@ u32 psz_verify_tick(u32 mode) {
         return tick_verify_quests(k_tower_only, 1, "ETERNAL TOWER (ov023 + ov031)");
     case 7u:
         return tick_verify_npcs();
+    case 14u:
+        return tick_verify_inlineshop();
     default:
         return VERIFY_DONE_FAIL;
     }

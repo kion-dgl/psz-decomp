@@ -3569,6 +3569,7 @@ int psz_app_main(int argc, char **argv) {
             else if (strcmp(vm, "charcreate_all") == 0) env.verify_mode = 11;
             else if (strcmp(vm, "charcreate_race1") == 0) env.verify_mode = 12;
             else if (strcmp(vm, "charcreate_race2") == 0) env.verify_mode = 13;
+            else if (strcmp(vm, "inlineshop") == 0) env.verify_mode = 14;
             else { fprintf(stderr, "[host] Unknown --verify suite: %s\n", vm); return 2; }
         } else if (strcmp(argv[i], "--timeout") == 0 && i + 1 < argc) {
 #ifndef _WIN32

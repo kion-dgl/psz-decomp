@@ -1331,9 +1331,10 @@ static void pump_input_and_render(struct w2c_env *env) {
                              env->vblank_pumped_this_frame == 0);
     int want_start_sub_cards = (g_web_single_mode && !g_web_single_swapped &&
                                 g_web_gamestate == 1 && g_web_frontend_ui.hud_id >= 2 &&
-                                g_web_frontend_ui.hud_id != 14 && g_web_frontend_ui.hud_id != 15);
+                                g_web_frontend_ui.hud_id != 14 && g_web_frontend_ui.hud_id != 15 &&
+                                g_web_frontend_ui.hud_id != 19);
     int need_eng1 = (!g_web_single_mode || g_web_single_swapped ||
-                     (g_web_gamestate == 1 && g_web_frontend_ui.hud_id >= 2) ||
+                     (g_web_gamestate == 1 && g_web_frontend_ui.hud_id >= 2 && g_web_frontend_ui.hud_id != 19) ||
                      g_web_gamestate == 4 || g_web_gamestate == 5 || g_web_gamestate == 6 ||
                      want_hud0_widgets);
     if (need_eng1) {

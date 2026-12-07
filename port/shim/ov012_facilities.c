@@ -1957,17 +1957,20 @@ enum {
     INLINE_SHOP_ROOT     = 2,
     INLINE_SHOP_BUY      = 3,
     INLINE_SHOP_SELL     = 4,
-    INLINE_SHOP_EXITING  = 5
+    INLINE_SHOP_EXITING  = 5,
+    INLINE_SHOP_PRE_GS8  = 6
 };
 
 typedef struct {
     int  phase;
-    int  mode;           /* 3=Weapon, 7=Armor, 8=Item, 9=Photon Collector */
+    int  mode;           /* 2=Weapon/Armor/Unit, 3=Item, 7/8=Rare, 9=Photon Collector; 0/1/4/5/6=pre-GS8 */
     u32 *trigger_self;   /* FUN_02076d20 city facility interactable */
     int  exit_cooldown;  /* frames before trigger_self[18] unlocks */
     int  catalog_ready;  /* 0=loading, 1=loaded, 2=failed */
     int  load_ticks;
+    int  pre_gs8_hold;   /* frames held at blend=4096 before handing off to GS==8 */
     int  root_cursor;    /* 0=Buy, 1=Sell */
+    int  buy_tab;        /* 0=Weapons, 1=Armor, 2=Units (used by mode==2) */
     int  buy_sel;
     int  buy_top;
     int  sell_tab;       /* 0..3 */
@@ -2018,9 +2021,10 @@ static s32 ishop_dist_xz(s32 ax, s32 az, s32 bx, s32 bz) {
 }
 
 static const char *ishop_greeting(int mode) {
-    if (mode == 3) return "Welcome to the Weapon Shop! Looking for firepower?";
-    if (mode == 7) return "Welcome to the Armor Shop! Need stronger defenses?";
-    if (mode == 8) return "Welcome to the Item Shop! Stock up before heading out.";
+    if (mode == 2) return "Welcome to the Weapon & Armor Shop! Browse Weapons, Armor, or Units.";
+    if (mode == 3) return "Welcome to the Item Shop! Stock up before heading out.";
+    if (mode == 7) return "Welcome! Take a look at our special weapons.";
+    if (mode == 8) return "Welcome! Take a look at our special armor.";
     if (mode == 9) return "Bring me Photon Drops and I will trade you rare goods.";
     return "Welcome! How can I help you?";
 }
@@ -2074,11 +2078,12 @@ static void ishop_lock_camera(void) {
                     if (!(ox == 0 && oy == 0 && oz == 0)) {
                         s32 d = ishop_dist_xz(ox, oz, px, pz);
                         s32 dy = ishop_abs32(oy - py);
-                        if (d >= 3000 && d <= 24576 && dy < 8192) {
+                        if (d >= 1600 && d <= 32768 && dy < 8192 && b != 2) {
                             int has_anm = (*(void **)(p + 204) != (void *)0) ? 1 : 0;
                             s64 dot = ((s64)(ox - px) * (s64)cam_fwd_x + (s64)(oz - pz) * (s64)cam_fwd_z) >> 12;
                             s32 score = d;
-                            if (has_anm) score = (score * 55) / 100;
+                            if (b == 4) score = (score * 65) / 100;
+                            if (has_anm) score = (score * 80) / 100;
                             if (dot > 0) score = (score * 75) / 100;
                             if (score < best_score) {
                                 best_score = score;
@@ -2096,20 +2101,38 @@ static void ishop_lock_camera(void) {
     }
 
     if (best_npc) {
+        s32 p_dx = px - nx;
+        s32 p_dz = pz - nz;
+        s32 p_len = ishop_dist_xz(p_dx, p_dz, 0, 0);
+        /* Use the NPC's own world-space +Z facing vector (NNS_G3d row-major MtxFx33 row 2)
+         * so the shop camera always locks to the EXACT fixed front-of-NPC portrait spot
+         * regardless of what angle the player walked up from! */
+        s32 f_x = *(s32 *)(best_npc + 144 + 6 * 4);
+        s32 f_z = *(s32 *)(best_npc + 144 + 8 * 4);
+        s32 f_len = ishop_dist_xz(f_x, f_z, 0, 0);
         g_inline_shop.npc_obj = best_npc;
         g_inline_shop.npc_pos[0] = nx;
         g_inline_shop.npc_pos[1] = ny;
         g_inline_shop.npc_pos[2] = nz;
-        dir_x = px - nx;
-        dir_z = pz - nz;
-        dir_len = ishop_dist_xz(dir_x, dir_z, 0, 0);
-        if (dir_len < 256) {
+        if (f_len > 1024 && p_len > 256) {
+            s64 dp = (s64)f_x * (s64)p_dx + (s64)f_z * (s64)p_dz;
+            if (dp >= 0) {
+                dir_x = (s32)(((s64)f_x * 4096) / f_len);
+                dir_z = (s32)(((s64)f_z * 4096) / f_len);
+                dir_len = p_len;
+            } else {
+                dir_x = (s32)(((s64)p_dx * 4096) / p_len);
+                dir_z = (s32)(((s64)p_dz * 4096) / p_len);
+                dir_len = p_len;
+            }
+        } else if (p_len >= 256) {
+            dir_x = (s32)(((s64)p_dx * 4096) / p_len);
+            dir_z = (s32)(((s64)p_dz * 4096) / p_len);
+            dir_len = p_len;
+        } else {
             dir_x = -cam_fwd_x;
             dir_z = -cam_fwd_z;
             dir_len = 4096;
-        } else {
-            dir_x = (s32)(((s64)dir_x * 4096) / dir_len);
-            dir_z = (s32)(((s64)dir_z * 4096) / dir_len);
         }
         g_inline_shop.hide_radius = (dir_len * 58) / 100;
         if (g_inline_shop.hide_radius > 5400) g_inline_shop.hide_radius = 5400;
@@ -2133,15 +2156,15 @@ static void ishop_lock_camera(void) {
     right_x = dir_z;
     right_z = -dir_x;
 
-    /* Frame Shopkeeper NPC cleanly on the right ~38% of the viewport so translucent
+    /* Frame Shopkeeper NPC cleanly on the right ~36% of the viewport so translucent
      * ShopColumns glass panels (LIST + DETAIL) sit over the left ~60% without covering the NPC */
-    g_inline_shop.shop_tgt[0] = nx - (s32)(((s64)right_x * 3400) >> 12);
-    g_inline_shop.shop_tgt[1] = ny + 4300;
-    g_inline_shop.shop_tgt[2] = nz - (s32)(((s64)right_z * 3400) >> 12);
+    g_inline_shop.shop_tgt[0] = nx - (s32)(((s64)right_x * 3200) >> 12);
+    g_inline_shop.shop_tgt[1] = ny + 5000;
+    g_inline_shop.shop_tgt[2] = nz - (s32)(((s64)right_z * 3200) >> 12);
 
-    g_inline_shop.shop_eye[0] = nx + (s32)(((s64)dir_x * 11800) >> 12) - (s32)(((s64)right_x * 2600) >> 12);
-    g_inline_shop.shop_eye[1] = ny + 5900;
-    g_inline_shop.shop_eye[2] = nz + (s32)(((s64)dir_z * 11800) >> 12) - (s32)(((s64)right_z * 2600) >> 12);
+    g_inline_shop.shop_eye[0] = nx + (s32)(((s64)dir_x * 13200) >> 12) - (s32)(((s64)right_x * 2000) >> 12);
+    g_inline_shop.shop_eye[1] = ny + 6400;
+    g_inline_shop.shop_eye[2] = nz + (s32)(((s64)dir_z * 13200) >> 12) - (s32)(((s64)right_z * 2000) >> 12);
 
     g_inline_shop.shop_up[0] = 0;
     g_inline_shop.shop_up[1] = 4096;
@@ -2204,18 +2227,28 @@ int psz_inline_shop_cam_active(void) {
     return (g_inline_shop.phase != INLINE_SHOP_CLOSED) ? 1 : 0;
 }
 
-static void psz_inline_shop_open(int mode, u32 *trigger_self) {
-    u32 catalog_kind = 6u;
-    if (mode == 3) catalog_kind = 3u;       /* Weapon Shop */
-    else if (mode == 7) catalog_kind = 5u;  /* Armor Shop */
-    else if (mode == 8) catalog_kind = 6u;  /* Item Shop */
-    else if (mode == 9) catalog_kind = 4u;  /* Photon Collector */
+static void ishop_start_catalog(u32 catalog_kind) {
+    FUN_overlay_12__02134810();
+    g_inline_shop.catalog_ready = 0;
+    g_inline_shop.load_ticks = 0;
+    g_inline_shop.buy_sel = 0;
+    g_inline_shop.buy_top = 0;
+    FUN_overlay_12__02134784(catalog_kind);
+}
+
+static void psz_inline_shop_open(int mode, u32 *trigger_self, int is_pre_gs8) {
+    u32 catalog_kind = 3u;
+    if (mode == 2) catalog_kind = 0u;       /* Weapon & Armor Shop: tab 0 = Weapons (shop1.narc) */
+    else if (mode == 3) catalog_kind = 3u;  /* Item Shop (shop4.narc) */
+    else if (mode == 7) catalog_kind = 5u;  /* Rare Weapon Shop (shop6.narc) */
+    else if (mode == 8) catalog_kind = 6u;  /* Rare Armor Shop (shop7.narc) */
+    else if (mode == 9) catalog_kind = 4u;  /* Photon Collector (shop5.narc) */
 
     /* Ensure any stale catalog singleton is freed before loading the new shop */
     FUN_overlay_12__02134810();
     shop_zero_bytes(&g_inline_shop, (u32)sizeof(g_inline_shop));
 
-    g_inline_shop.phase = INLINE_SHOP_ENTERING;
+    g_inline_shop.phase = is_pre_gs8 ? INLINE_SHOP_PRE_GS8 : INLINE_SHOP_ENTERING;
     g_inline_shop.mode = mode;
     g_inline_shop.trigger_self = trigger_self;
     g_inline_shop.blend_prev = 0;
@@ -2228,8 +2261,10 @@ static void psz_inline_shop_open(int mode, u32 *trigger_self) {
     }
 
     ishop_lock_camera();
-    FUN_overlay_12__02134784(catalog_kind);
-    FUN_020c193c(0u, 0u, 0, 0u, -1);
+    if (!is_pre_gs8) {
+        FUN_overlay_12__02134784(catalog_kind);
+        FUN_020c193c(0u, 0u, 0, 0u, -1);
+    }
 }
 
 static void ishop_begin_exit(void) {
@@ -2389,6 +2424,21 @@ void psz_inline_shop_tick(void) {
     }
 
     g_inline_shop.blend_prev = g_inline_shop.blend_curr;
+
+    /* Phase 6: Smooth camera glide + invisible player BEFORE entering GS == 8
+     * (Guild Quest Counter 0, Storage 1, Custom Shop 4, Title Collector 5, Password 6) */
+    if (g_inline_shop.phase == INLINE_SHOP_PRE_GS8) {
+        g_inline_shop.blend_curr += 380;
+        if (g_inline_shop.blend_curr >= 4096) {
+            g_inline_shop.blend_curr = 4096;
+            g_inline_shop.pre_gs8_hold++;
+            if (g_inline_shop.pre_gs8_hold == 3) {
+                /* Camera is now cleanly in front of NPC with player invisible -> hand off to GS == 8! */
+                FUN_02033418(DAT_02108c68, 3, g_inline_shop.mode);
+            }
+        }
+        return;
+    }
 
     /* Phase 1: Smooth camera glide in front of Shopkeeper NPC */
     if (g_inline_shop.phase == INLINE_SHOP_ENTERING) {
@@ -2569,6 +2619,20 @@ void psz_inline_shop_tick(void) {
     /* Phase 3: Buy / Photon Collector Catalog List */
     if (g_inline_shop.phase == INLINE_SHOP_BUY) {
         int cnt = (g_inline_shop.catalog_ready == 1) ? FUN_overlay_12__021344e4() : 0;
+        if (g_inline_shop.mode == 2) {
+            if (FUN_020bbf6c(512u) || FUN_020bbf6c(32u)) {
+                g_inline_shop.buy_tab = (g_inline_shop.buy_tab + 2) % 3;
+                ishop_start_catalog((u32)g_inline_shop.buy_tab);
+                FUN_020c193c(0u, 2u, 0, 0u, -1);
+                return;
+            }
+            if (FUN_020bbf6c(256u) || FUN_020bbf6c(16u)) {
+                g_inline_shop.buy_tab = (g_inline_shop.buy_tab + 1) % 3;
+                ishop_start_catalog((u32)g_inline_shop.buy_tab);
+                FUN_020c193c(0u, 2u, 0, 0u, -1);
+                return;
+            }
+        }
         if (cnt > 0) {
             if (FUN_020bbf94(64u)) {
                 g_inline_shop.buy_sel = (g_inline_shop.buy_sel > 0) ? (g_inline_shop.buy_sel - 1) : (cnt - 1);
@@ -2712,9 +2776,10 @@ void psz_inline_shop_query_ui(PszShopUiState *out) {
     out->active = 1;
     out->fac_mode = fm;
     out->currency_type = (fm == 9) ? 1 : 0;
-    if (fm == 3) shop_copy_clean(out->title, (int)sizeof(out->title), "WEAPON SHOP");
-    else if (fm == 7) shop_copy_clean(out->title, (int)sizeof(out->title), "ARMOR SHOP");
-    else if (fm == 8) shop_copy_clean(out->title, (int)sizeof(out->title), "ITEM SHOP");
+    if (fm == 2) shop_copy_clean(out->title, (int)sizeof(out->title), "WEAPON & ARMOR SHOP");
+    else if (fm == 3) shop_copy_clean(out->title, (int)sizeof(out->title), "ITEM SHOP");
+    else if (fm == 7) shop_copy_clean(out->title, (int)sizeof(out->title), "RARE WEAPON SHOP");
+    else if (fm == 8) shop_copy_clean(out->title, (int)sizeof(out->title), "RARE ARMOR SHOP");
     else if (fm == 9) shop_copy_clean(out->title, (int)sizeof(out->title), "PHOTON COLLECTOR");
     else shop_copy_clean(out->title, (int)sizeof(out->title), "SHOP");
 
@@ -2726,8 +2791,10 @@ void psz_inline_shop_query_ui(PszShopUiState *out) {
     }
     out->photon_drops = FUN_overlay_12__0213220c();
 
-    /* During camera glide-in or glide-out, view_mode = 3 shows pure unobstructed live 3D! */
-    if (g_inline_shop.phase == INLINE_SHOP_ENTERING || g_inline_shop.phase == INLINE_SHOP_EXITING) {
+    /* During camera glide-in, glide-out, or pre-GS8 handoff, view_mode = 3 shows pure unobstructed live 3D! */
+    if (g_inline_shop.phase == INLINE_SHOP_ENTERING ||
+        g_inline_shop.phase == INLINE_SHOP_EXITING ||
+        g_inline_shop.phase == INLINE_SHOP_PRE_GS8) {
         out->view_mode = 3;
         return;
     }
@@ -2762,10 +2829,18 @@ void psz_inline_shop_query_ui(PszShopUiState *out) {
 
         out->view_mode = 2;
         out->list_has_focus = (g_inline_shop.dlg_mode == 0) ? 1 : 0;
-        out->tab_count = 1;
-        out->active_tab = 0;
-        shop_copy_clean(out->tab_labels[0], (int)sizeof(out->tab_labels[0]),
-                        fm == 3 ? "Weapons" : (fm == 7 ? "Armor" : (fm == 9 ? "Exchange" : "Items")));
+        if (fm == 2) {
+            out->tab_count = 3;
+            out->active_tab = g_inline_shop.buy_tab;
+            shop_copy_clean(out->tab_labels[0], (int)sizeof(out->tab_labels[0]), "Weapons");
+            shop_copy_clean(out->tab_labels[1], (int)sizeof(out->tab_labels[1]), "Armor");
+            shop_copy_clean(out->tab_labels[2], (int)sizeof(out->tab_labels[2]), "Units");
+        } else {
+            out->tab_count = 1;
+            out->active_tab = 0;
+            shop_copy_clean(out->tab_labels[0], (int)sizeof(out->tab_labels[0]),
+                            fm == 3 ? "Items" : (fm == 7 ? "Weapons" : (fm == 8 ? "Armor" : (fm == 9 ? "Exchange" : "Items"))));
+        }
         shop_copy_clean(out->action_label, (int)sizeof(out->action_label),
                         fm == 9 ? "Exchange" : "Buy");
         out->item_count = cnt;
@@ -2901,8 +2976,8 @@ void psz_inline_shop_render_3d(u8 *s, int is_midpoint) {
         FUN_02034600(cam);
     }
 
-    /* Turn player + Mag invisible once camera moves in front of the NPC */
-    if (t > 900) {
+    /* Turn player (bucket 2) + Mag invisible as camera moves in front of the NPC */
+    if (t > 600) {
         int b;
         s32 px = g_inline_shop.player_pos[0];
         s32 py = g_inline_shop.player_pos[1];
@@ -2918,9 +2993,11 @@ void psz_inline_shop_render_3d(u8 *s, int is_midpoint) {
                     s32 ox = *(s32 *)(p + 108);
                     s32 oy = *(s32 *)(p + 112);
                     s32 oz = *(s32 *)(p + 116);
-                    if (!(ox == 0 && oy == 0 && oz == 0) &&
-                        ishop_dist_xz(ox, oz, px, pz) < hr &&
-                        ishop_abs32(oy - py) < 9000) {
+                    int is_player_bucket = (b == 2 && !(ox == 0 && oy == 0 && oz == 0));
+                    int is_near_player = (!(ox == 0 && oy == 0 && oz == 0) &&
+                                          ishop_dist_xz(ox, oz, px, pz) < hr &&
+                                          ishop_abs32(oy - py) < 9000);
+                    if (is_player_bucket || is_near_player) {
                         *(u32 *)(p + 24) &= ~1u;
                         hidden[hidden_n++] = p;
                     }
@@ -2946,18 +3023,28 @@ void psz_inline_shop_render_3d(u8 *s, int is_midpoint) {
 }
 
 /* Override 0x02076d20: City Facility Counter/NPC interactable callback.
- * Weapon Shop (3), Armor Shop (7), Item Shop (8), and Photon Collector (9) open
- * seamlessly IN-GAME in Dairon City with live 3D camera + invisible player instead of
- * switching out to GameState 8! (--verify facilities calls FUN_02093dfc directly.) */
+ * - Weapon & Armor Shop (2), Item Shop (3), Rare Shops (7, 8), and Photon Collector (9)
+ *   run 100% seamlessly IN-GAME inside Dairon City (GS == 1) with live 3D camera glide,
+ *   invisible player, and live 60 FPS animated 3D NPC!
+ * - Guild Counter (0), Storage (1), Custom Shop (4), Title Collector (5), and Password (6)
+ *   smoothly glide the camera in front of the NPC + hide the player first before handing off
+ *   to GS == 8 so even those counters frame the NPC cleanly with zero flash! */
 void FUN_02076d20(u32 *self) {
     if (!self || self[18] != 0u) return;
     {
         s8 *child = (s8 *)(unsigned long)self[17];
         int mode = child ? (int)child[4] : -1;
-        if (mode == 3 || mode == 7 || mode == 8 || mode == 9) {
+        if (mode == 2 || mode == 3 || mode == 7 || mode == 8 || mode == 9) {
             if (!psz_inline_shop_cam_active()) {
                 self[18] = 1u;
-                psz_inline_shop_open(mode, self);
+                psz_inline_shop_open(mode, self, 0);
+            }
+            return;
+        }
+        if (mode >= 0 && mode <= 9) {
+            if (!psz_inline_shop_cam_active()) {
+                self[18] = 1u;
+                psz_inline_shop_open(mode, self, 1);
             }
             return;
         }
