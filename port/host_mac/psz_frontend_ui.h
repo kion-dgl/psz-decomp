@@ -13,7 +13,9 @@
 #include <SDL.h>
 #include <stdio.h>
 #include <string.h>
+#include <math.h>
 #include "psz_frontend_state.h"
+#include "psz_field_map.h"
 #include "psz_prompts.h"
 
 /* Forward declarations from psz_setup_ui.h (included before this header) */
@@ -737,6 +739,404 @@ static void psz_draw_desktop_palette_badges(SDL_Renderer *ren, SDL_Rect vp, SDL_
         fe_draw_rect(ren, bx - 2, by - 2, sz + 4, sz + 4,
                      pal_page == 1 ? 248 : 108, pal_page == 1 ? 184 : 204, pal_page == 1 ? 48 : 255, 235);
         psz_draw_prompt_icon(ren, prompts, plat, k_slot_icons[i], bx, by, sz);
+    }
+}
+
+/* Native Party Member HP Bars (Kai, Sarisa, Ogi, Reve, Online Co-op allies)
+ * Drawn cleanly below the Top-Left Player Status HUD in Single-Screen mode. */
+static void psz_draw_desktop_party_hud(SDL_Renderer *ren, SDL_Rect vp, const PszFrontendUiState *fe) {
+    if (!fe || fe->party_count <= 0) return;
+    int cnt = fe->party_count;
+    if (cnt > 3) cnt = 3;
+    int pad = (vp.w * 12) / 960;
+    if (pad < 8) pad = 8;
+    int bw_w = (vp.w * 256) / 960;
+    int bw_h = (bw_w * 58) / 128;
+    int card_w = (vp.w * 212) / 960;
+    if (card_w < 164) card_w = 164;
+    int ts = (vp.w >= 1400) ? 2 : 1;
+    int row_h = (ts == 2) ? 40 : 28;
+    int row_gap = (ts == 2) ? 6 : 4;
+    int x0 = vp.x + pad;
+    int y0 = vp.y + pad + bw_h + ((vp.h * 8) / 544);
+
+    static const uint8_t k_ally_acc[3][3] = {
+        { 255, 120, 184 }, /* P2 pink */
+        { 255, 214,  88 }, /* P3 gold */
+        {  96, 242, 148 }  /* P4 mint */
+    };
+
+    SDL_SetRenderDrawBlendMode(ren, SDL_BLENDMODE_BLEND);
+    for (int i = 0; i < cnt; i++) {
+        const PszPartyMember *pm = &fe->party[i];
+        int ry = y0 + i * (row_h + row_gap);
+        int hp = pm->hp < 0 ? 0 : pm->hp;
+        int mhp = pm->max_hp > 0 ? pm->max_hp : 1;
+        if (hp > mhp) hp = mhp;
+        int pct = (hp * 100) / mhp;
+        int is_ko = (hp == 0 && pm->max_hp > 0);
+        int is_away = (pm->flags != 0 && !is_ko);
+        const char *nm = pm->name[0] ? pm->name : "ALLY";
+
+        /* PSO translucent navy card + left party-color accent bar */
+        fe_fill_rect(ren, x0, ry, card_w, row_h, 12, 26, 52, is_away ? 168 : 212);
+        fe_draw_rect(ren, x0, ry, card_w, row_h,
+                     is_ko ? 220 : 104, is_ko ? 72 : 178, is_ko ? 82 : 232, 200);
+        fe_fill_rect(ren, x0 + 1, ry + 1, 4, row_h - 2,
+                     k_ally_acc[i][0], k_ally_acc[i][1], k_ally_acc[i][2], is_away ? 140 : 240);
+
+        /* Ally Name + numeric HP / KO / AWAY tag */
+        int tx = x0 + 9;
+        int ty = ry + ((ts == 2) ? 5 : 4);
+        psz_ui_draw_text(ren, tx, ty, ts,
+                         is_ko ? 255 : (is_away ? 176 : 238),
+                         is_ko ? 148 : (is_away ? 202 : 248),
+                         is_ko ? 148 : (is_away ? 228 : 255), 255, nm);
+
+        char val[24];
+        if (is_ko) snprintf(val, sizeof(val), "KO");
+        else if (is_away) snprintf(val, sizeof(val), "AWAY");
+        else snprintf(val, sizeof(val), "%d/%d", hp, pm->max_hp);
+        int vw = psz_ui_text_width(val, 1);
+        psz_ui_draw_text(ren, x0 + card_w - vw - 7, ry + ((ts == 2) ? 9 : 4), 1,
+                         is_ko ? 255 : (pct <= 25 ? 255 : 204),
+                         is_ko ? 110 : (pct <= 25 ? 128 : 232),
+                         is_ko ? 110 : (pct <= 25 ? 118 : 255), 245, val);
+
+        /* Crisp HP bar along lower edge of card */
+        int bx = x0 + 9;
+        int bw = card_w - 16;
+        int bh = (ts == 2) ? 8 : 6;
+        int by = ry + row_h - bh - ((ts == 2) ? 6 : 4);
+        fe_fill_rect(ren, bx, by, bw, bh, 8, 16, 30, 235);
+        int fw = (bw * pct) / 100;
+        if (fw > 0) {
+            uint8_t hr = (pct <= 25) ? 245 : (pct <= 50 ? 248 : 68);
+            uint8_t hg = (pct <= 25) ? 74  : (pct <= 50 ? 196 : 232);
+            uint8_t hb = (pct <= 25) ? 82  : (pct <= 50 ? 64  : 132);
+            fe_fill_rect(ren, bx, by, fw, bh, hr, hg, hb, is_away ? 150 : 245);
+        }
+        fe_draw_rect(ren, bx, by, bw, bh, 84, 146, 198, 180);
+    }
+}
+
+/* Native Target / Enemy / Dropped Item / Object / NPC Info HUD Card
+ * Drawn directly from live RAM (never sliced from Engine B VRAM, immune to Start Menu!). */
+static void psz_draw_desktop_target_hud(SDL_Renderer *ren, SDL_Rect vp, const PszFrontendUiState *fe) {
+    if (!fe || fe->target_mode <= 0 || !fe->target_name[0]) return;
+    int mode = fe->target_mode;
+    int pad = (vp.w * 12) / 960;
+    if (pad < 8) pad = 8;
+    int ts = (vp.w >= 1400) ? 2 : 1;
+    int card_w = (vp.w * 308) / 960;
+    if (card_w < 240) card_w = 240;
+    int has_desc = (fe->target_desc[0] != '\0');
+    int hdr_h = (ts == 2) ? 24 : 18;
+    int body_h = (ts == 2) ? (has_desc ? 66 : 36) : (has_desc ? 50 : 28);
+    int card_h = hdr_h + body_h;
+    int x0 = vp.x + pad;
+    int y0 = vp.y + vp.h - card_h - pad;
+
+    /* Mode-specific accent colors & header badge */
+    uint8_t ar = 96, ag = 204, ab = 255;
+    const char *tag = "TARGET";
+    const char *sub_pill = NULL;
+    uint8_t pr = 110, pg = 200, pb = 255;
+    char extra_pill[20];
+    extra_pill[0] = '\0';
+
+    if (mode == 1) {
+        ar = 248; ag = 92; ab = 92;
+        tag = "ENEMY";
+        if (fe->target_attr == 0)      { sub_pill = "NATIVE";  pr = 96;  pg = 232; pb = 132; }
+        else if (fe->target_attr == 1) { sub_pill = "BEAST";   pr = 255; pg = 188; pb = 72; }
+        else if (fe->target_attr == 2) { sub_pill = "MACHINE"; pr = 96;  pg = 216; pb = 255; }
+        else if (fe->target_attr == 3) { sub_pill = "DARK";    pr = 196; pg = 120; pb = 255; }
+    } else if (mode == 3) {
+        if (fe->target_attr == 4) {
+            ar = 255; ag = 212; ab = 72;
+            tag = "MESETA";
+        } else {
+            ar = 84; ag = 232; ab = 168;
+            if (fe->target_attr == 0)      { tag = "WEAPON"; ar = 255; ag = 144; ab = 76; }
+            else if (fe->target_attr == 1) { tag = "ARMOR";  ar = 104; ag = 184; ab = 255; }
+            else if (fe->target_attr == 2) { tag = "UNIT";   ar = 188; ag = 136; ab = 255; }
+            else                           { tag = "ITEM";   ar = 84;  ag = 232; ab = 168; }
+            if (fe->target_extra > 1) {
+                snprintf(extra_pill, sizeof(extra_pill), "x%d", fe->target_extra);
+                sub_pill = extra_pill;
+                pr = ar; pg = ag; pb = ab;
+            }
+        }
+    } else if (mode == 2) {
+        ar = 92; ag = 214; ab = 255;
+        tag = "OBJECT";
+    } else if (mode == 4) {
+        ar = 112; ag = 242; ab = 182;
+        tag = "INTERACT";
+    }
+
+    SDL_SetRenderDrawBlendMode(ren, SDL_BLENDMODE_BLEND);
+    fe_fill_rect(ren, x0, y0, card_w, card_h, 10, 22, 46, 224);
+    fe_fill_rect(ren, x0 + 1, y0 + 1, card_w - 2, hdr_h, 18, 40, 78, 232);
+    fe_draw_rect(ren, x0, y0, card_w, card_h, ar, ag, ab, 225);
+    fe_fill_rect(ren, x0 + 1, y0 + 1, 4, card_h - 2, ar, ag, ab, 250);
+
+    /* Header tag + right-aligned species/qty pill */
+    psz_ui_draw_text(ren, x0 + 10, y0 + (hdr_h - 7) / 2, 1, ar, ag, ab, 255, tag);
+    if (sub_pill && sub_pill[0]) {
+        int pw = psz_ui_text_width(sub_pill, 1) + 10;
+        int px = x0 + card_w - pw - 6;
+        int py = y0 + 3;
+        int ph = hdr_h - 6;
+        fe_fill_rect(ren, px, py, pw, ph, 14, 28, 54, 230);
+        fe_draw_rect(ren, px, py, pw, ph, pr, pg, pb, 220);
+        psz_ui_draw_text(ren, px + 5, py + (ph - 7) / 2, 1, pr, pg, pb, 255, sub_pill);
+    }
+
+    /* Target Name */
+    int nx = x0 + 10;
+    int ny = y0 + hdr_h + ((ts == 2) ? 8 : 6);
+    psz_ui_draw_text(ren, nx, ny, ts, 246, 250, 255, 255, fe->target_name);
+
+    /* Wrapped 1-2 line item description */
+    if (has_desc) {
+        int dy = ny + 7 * ts + ((ts == 2) ? 8 : 5);
+        int max_chars = (card_w - 20) / 6;
+        if (max_chars < 20) max_chars = 20;
+        char l1[64], l2[64];
+        const char *src = fe->target_desc;
+        int len = (int)strlen(src);
+        l1[0] = '\0'; l2[0] = '\0';
+        if (len <= max_chars) {
+            snprintf(l1, sizeof(l1), "%s", src);
+        } else {
+            int brk = max_chars;
+            while (brk > 8 && src[brk] != ' ') brk--;
+            if (brk <= 8) brk = max_chars;
+            if (brk > 62) brk = 62;
+            memcpy(l1, src, (size_t)brk);
+            l1[brk] = '\0';
+            const char *rest = src + brk;
+            while (*rest == ' ') rest++;
+            int rlen = (int)strlen(rest);
+            if (rlen > max_chars) {
+                int cut = max_chars - 3;
+                if (cut < 1) cut = 1;
+                if (cut > 58) cut = 58;
+                memcpy(l2, rest, (size_t)cut);
+                l2[cut] = '.'; l2[cut + 1] = '.'; l2[cut + 2] = '.'; l2[cut + 3] = '\0';
+            } else {
+                snprintf(l2, sizeof(l2), "%s", rest);
+            }
+        }
+        psz_ui_draw_text(ren, nx, dy, 1, 186, 224, 252, 245, l1);
+        if (l2[0]) {
+            psz_ui_draw_text(ren, nx, dy + 11, 1, 186, 224, 252, 240, l2);
+        }
+    }
+}
+
+/* Adapted SELECT Map Overlay:
+ * - In Single-Screen mode, replaces the compact corner radar cleanly when toggled ON
+ * - Multi-room dungeons: connected PSO holographic room grid + live side-by-side Room Radar inset
+ * - Single-zone areas (Dairon City / Boss Arena): 2.1x enlarged live Room Radar in a sleek PSO frame */
+static void psz_draw_desktop_field_map(SDL_Renderer *ren, SDL_Rect area, const PszFieldMapState *fm,
+                                       SDL_Texture *tex_eng1_alpha, int in_single_mode) {
+    if (!fm || !fm->visible || area.w <= 0 || area.h <= 0) return;
+
+    int pad = (area.w * 12) / 960;
+    if (pad < 8) pad = 8;
+    int hdr_h = (area.h * 26) / 544; if (hdr_h < 20) hdr_h = 20;
+    int ftr_h = (area.h * 20) / 544; if (ftr_h < 16) ftr_h = 16;
+    int ts = (area.h >= 480) ? 2 : 1;
+
+    SDL_SetRenderDrawBlendMode(ren, SDL_BLENDMODE_BLEND);
+
+    if (!fm->is_grid && in_single_mode && tex_eng1_alpha) {
+        /* Single-zone (Dairon City / Boss Arena): sleek 2.1x enlarged live Room Radar docked top-right */
+        int rw = (area.w * 200) / 960;
+        int rh = (rw * 94) / 91;
+        int inner = (area.w * 10) / 960; if (inner < 6) inner = 6;
+        int pw = rw + inner * 2;
+        int ph = hdr_h + rh + ftr_h + inner * 2;
+        int px = area.x + area.w - pw - pad;
+        int py = area.y + pad;
+
+        fe_fill_rect(ren, px, py, pw, ph, 8, 22, 48, 178);
+        fe_fill_rect(ren, px + 1, py + 1, pw - 2, hdr_h, 16, 44, 88, 205);
+        fe_draw_rect(ren, px, py, pw, ph, 108, 208, 255, 220);
+        fe_fill_rect(ren, px + 1, py + 1, pw - 2, 2, 132, 226, 255, 220);
+
+        psz_ui_draw_text(ren, px + 8, py + (hdr_h - 7) / 2, 1, 228, 246, 255, 250, "ZONE RADAR");
+        psz_ui_draw_text(ren, px + pw - 16, py + (hdr_h - 7) / 2, 1, 255, 224, 112, 245, "N");
+
+        SDL_Rect src_rad = { 128, 98, 91, 94 };
+        SDL_Rect dst_rad = { px + inner, py + hdr_h + inner, rw, rh };
+        SDL_RenderCopy(ren, tex_eng1_alpha, &src_rad, &dst_rad);
+
+        const char *hint = "SELECT: COMPACT";
+        int hw = psz_ui_text_width(hint, 1);
+        psz_ui_draw_text(ren, px + pw - hw - 8, py + ph - ftr_h + (ftr_h - 7) / 2, 1,
+                         178, 224, 255, 235, hint);
+        return;
+    }
+
+    /* Multi-room dungeon grid (with live side-by-side Room Radar inset in Single-Screen mode) */
+    int cols = fm->is_grid ? (fm->max_col - fm->min_col + 1) : 1;
+    int rows = fm->is_grid ? (fm->max_row - fm->min_row + 1) : 1;
+    if (cols < 1) cols = 1;
+    if (rows < 1) rows = 1;
+
+    int show_radar = (in_single_mode && tex_eng1_alpha != NULL);
+    int rad_w = show_radar ? ((area.w * 150) / 960) : 0;
+    int rad_h = show_radar ? ((rad_w * 94) / 91) : 0;
+    int pad_x = (area.w * 14) / 960; if (pad_x < 8) pad_x = 8;
+    int div_gap = show_radar ? pad_x : 0;
+
+    int max_gw = (area.w * (show_radar ? 42 : 52)) / 100;
+    int max_gh = (area.h * 56) / 100;
+    int cell = (area.h * 38) / 544; if (cell < 18) cell = 18;
+    int gap  = (cell * 28) / 100;   if (gap < 5) gap = 5;
+    while (cell > 14) {
+        int gw = cols * cell + (cols - 1) * gap;
+        int gh = rows * cell + (rows - 1) * gap;
+        if (gw <= max_gw && gh <= max_gh) break;
+        cell -= 2;
+        gap = (cell * 28) / 100; if (gap < 4) gap = 4;
+    }
+
+    int grid_w = cols * cell + (cols - 1) * gap;
+    int grid_h = rows * cell + (rows - 1) * gap;
+    int content_h = (grid_h > rad_h) ? grid_h : rad_h;
+    int min_gw = (area.w * 156) / 960; if (min_gw < 120) min_gw = 120;
+    int pane_gw = (grid_w > min_gw) ? grid_w : min_gw;
+    int pw = pad_x + pane_gw + (show_radar ? (div_gap + rad_w) : 0) + pad_x;
+    int ph = hdr_h + pad_x + content_h + pad_x + ftr_h;
+
+    /* Dock cleanly top-right in Single-Screen (replaces corner radar without blocking player!) */
+    int px = in_single_mode ? (area.x + area.w - pw - pad) : (area.x + (area.w - pw) / 2);
+    int py = in_single_mode ? (area.y + pad) : (area.y + (area.h - ph) / 2);
+    int gx0 = px + pad_x + (pane_gw - grid_w) / 2;
+    int gy0 = py + hdr_h + pad_x + (content_h - grid_h) / 2;
+
+    fe_fill_rect(ren, px, py, pw, ph, 8, 20, 44, 172);
+    fe_fill_rect(ren, px + 1, py + 1, pw - 2, hdr_h, 16, 42, 84, 202);
+    fe_draw_rect(ren, px, py, pw, ph, 108, 208, 255, 215);
+    fe_fill_rect(ren, px + 1, py + 1, pw - 2, 2, 132, 226, 255, 220);
+
+    char hdr_buf[48];
+    if (fm->is_grid) snprintf(hdr_buf, sizeof(hdr_buf), "AREA MAP (%d)", fm->room_count);
+    else             snprintf(hdr_buf, sizeof(hdr_buf), "ZONE MAP");
+    psz_ui_draw_text(ren, px + 8, py + (hdr_h - 7 * (ts > 1 ? 1 : 1)) / 2, 1, 228, 246, 255, 250, hdr_buf);
+
+    /* Legend & SELECT hint in footer */
+    int fy = py + ph - ftr_h + (ftr_h - 7) / 2;
+    int lx = px + 8;
+    fe_fill_rect(ren, lx, fy + 1, 5, 5, 72, 245, 168, 235);
+    psz_ui_draw_text(ren, lx + 7, fy, 1, 178, 224, 255, 220, "OPEN");
+    lx += 38;
+    fe_fill_rect(ren, lx, fy + 1, 5, 5, 255, 76, 92, 240);
+    psz_ui_draw_text(ren, lx + 7, fy, 1, 178, 224, 255, 220, "LOCK");
+    lx += 38;
+    fe_fill_rect(ren, lx, fy + 1, 5, 5, 255, 210, 76, 240);
+    psz_ui_draw_text(ren, lx + 7, fy, 1, 178, 224, 255, 220, "KEY");
+
+    const char *hint = "SELECT: COMPACT";
+    int hw = psz_ui_text_width(hint, 1);
+    if (px + pw - hw - 8 > lx + 30) {
+        psz_ui_draw_text(ren, px + pw - hw - 8, fy, 1, 178, 224, 255, 235, hint);
+    }
+
+    /* Draw corridor connectors & rooms */
+    static const uint8_t kPartyCol[4][3] = {
+        { 255, 255, 255 }, { 255, 120, 184 }, { 255, 228, 94 }, { 92, 255, 141 }
+    };
+    int dw = (cell * 30) / 100; if (dw < 4) dw = 4;
+    int bridge = gap + 2;
+
+    for (int ri = 0; ri < fm->room_count && ri < PSZ_MAP_MAX_ROOMS; ri++) {
+        const PszMapRoom *rm = &fm->rooms[ri];
+        int rx = gx0 + (rm->col - fm->min_col) * (cell + gap);
+        int ry = gy0 + (rm->row - fm->min_row) * (cell + gap);
+        int is_cur = (rm->flags & PSZ_MAP_FLAG_CURRENT) != 0;
+
+        /* Corridor bridges spanning the full gap cleanly */
+        for (int d = 0; d < 4; d++) {
+            uint8_t ds = (rm->doors >> (d * 2)) & 3u;
+            if (ds == PSZ_MAP_DOOR_NONE) continue;
+            uint8_t cr = 72, cg = 245, cb = 168;
+            if (ds == PSZ_MAP_DOOR_LOCKED)   { cr = 255; cg = 76;  cb = 92; }
+            else if (ds == PSZ_MAP_DOOR_KEY) { cr = 255; cg = 210; cb = 76; }
+            int bhalf = (bridge / 2) + 1;
+            if (d == 0)      fe_fill_rect(ren, rx + (cell - dw) / 2, ry - bhalf, dw, bhalf + 1, cr, cg, cb, 235);
+            else if (d == 1) fe_fill_rect(ren, rx + cell - 1, ry + (cell - dw) / 2, bhalf + 1, dw, cr, cg, cb, 235);
+            else if (d == 2) fe_fill_rect(ren, rx + (cell - dw) / 2, ry + cell - 1, dw, bhalf + 1, cr, cg, cb, 235);
+            else             fe_fill_rect(ren, rx - bhalf, ry + (cell - dw) / 2, bhalf + 1, dw, cr, cg, cb, 235);
+        }
+
+        if (is_cur) {
+            fe_fill_rect(ren, rx, ry, cell, cell, 56, 178, 255, 205);
+            fe_draw_rect(ren, rx, ry, cell, cell, 240, 252, 255, 250);
+            if (cell >= 16) fe_draw_rect(ren, rx + 1, ry + 1, cell - 2, cell - 2, 160, 236, 255, 230);
+        } else {
+            fe_fill_rect(ren, rx, ry, cell, cell, 26, 94, 168, 152);
+            fe_draw_rect(ren, rx, ry, cell, cell, 114, 208, 255, 215);
+        }
+
+        int mk = (cell * 26) / 100; if (mk < 4) mk = 4;
+        if (rm->flags & PSZ_MAP_FLAG_WARP_NEXT) {
+            fe_fill_rect(ren, rx + cell - mk - 3, ry + 3, mk, mk, 255, 186, 66, 245);
+        }
+        if (rm->flags & PSZ_MAP_FLAG_WARP_BACK) {
+            fe_draw_rect(ren, rx + 3, ry + 3, mk, mk, 88, 255, 178, 240);
+        }
+        if (rm->flags & (PSZ_MAP_FLAG_ARROW_BOSS | PSZ_MAP_FLAG_ARROW_EXIT)) {
+            uint8_t cr = (rm->flags & PSZ_MAP_FLAG_ARROW_BOSS) ? 255 : 96;
+            uint8_t cg = (rm->flags & PSZ_MAP_FLAG_ARROW_BOSS) ? 118 : 242;
+            uint8_t cb = (rm->flags & PSZ_MAP_FLAG_ARROW_BOSS) ? 56  : 255;
+            int aw = mk + 2;
+            if (rm->arrow_dir == 0)      fe_fill_rect(ren, rx + (cell - aw) / 2, ry + 2, aw, 4, cr, cg, cb, 250);
+            else if (rm->arrow_dir == 1) fe_fill_rect(ren, rx + cell - 6, ry + (cell - aw) / 2, 4, aw, cr, cg, cb, 250);
+            else if (rm->arrow_dir == 2) fe_fill_rect(ren, rx + (cell - aw) / 2, ry + cell - 6, aw, 4, cr, cg, cb, 250);
+            else                         fe_fill_rect(ren, rx + 2, ry + (cell - aw) / 2, 4, aw, cr, cg, cb, 250);
+        }
+        if (rm->flags & PSZ_MAP_FLAG_STATE_HEAL) {
+            fe_fill_rect(ren, rx + 3, ry + cell - mk - 2, mk, mk, 96, 255, 148, 245);
+        }
+
+        int dot = (cell * 20) / 100; if (dot < 4) dot = 4;
+        if (is_cur) {
+            int cx = rx + cell / 2, cy = ry + cell / 2;
+            double rad = (double)(fm->player_yaw & 0xffff) * (6.28318530718 / 65536.0);
+            double sx = sin(rad), sy = -cos(rad);
+            /* Directional player heading pointer (nose + core) */
+            int tipx = cx + (int)(sx * (double)(dot + 4));
+            int tipy = cy + (int)(sy * (double)(dot + 4));
+            int midx = cx + (int)(sx * (double)(dot));
+            int midy = cy + (int)(sy * (double)(dot));
+            fe_fill_rect(ren, cx - dot / 2, cy - dot / 2, dot, dot, 255, 255, 255, 255);
+            fe_fill_rect(ren, midx - 2, midy - 2, 4, 4, 255, 234, 96, 255);
+            fe_fill_rect(ren, tipx - 1, tipy - 1, 3, 3, 255, 210, 64, 255);
+        }
+        int pslot = 0;
+        for (int p = 1; p < 4; p++) {
+            if (!(rm->party_mask & (1u << p))) continue;
+            fe_fill_rect(ren, rx + 4 + pslot * (dot + 2), ry + cell - dot - 3, dot, dot,
+                         kPartyCol[p][0], kPartyCol[p][1], kPartyCol[p][2], 250);
+            pslot++;
+        }
+    }
+
+    /* Side-by-side live Room Radar inset inside the unified SELECT Map Overlay */
+    if (show_radar) {
+        int rx0 = px + pad_x + pane_gw + div_gap;
+        int ry0 = py + hdr_h + pad_x + (content_h - rad_h) / 2;
+        fe_fill_rect(ren, rx0 - div_gap / 2, py + hdr_h + 6, 1, content_h + pad_x * 2 - 12, 92, 178, 232, 140);
+        SDL_Rect src_rad = { 128, 98, 91, 94 };
+        SDL_Rect dst_rad = { rx0, ry0, rad_w, rad_h };
+        SDL_RenderCopy(ren, tex_eng1_alpha, &src_rad, &dst_rad);
+        psz_ui_draw_text(ren, rx0 + rad_w - 10, ry0 + 2, 1, 255, 224, 112, 245, "N");
     }
 }
 

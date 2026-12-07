@@ -1387,7 +1387,9 @@
     if (keysDown.has("KeyS"))       keyxy    &= ~(1 << 10); // X
     if (keysDown.has("KeyA"))       keyxy    &= ~(1 << 11); // Y
 
-    let alx = 0, aly = 0, arx = 0;
+    let alx = 0, aly = 0, arx = 0, extraBtns = 0;
+    const inFreeRoamNow = !!(lastFeSnap && lastFeSnap.gs === 1 && lastFeSnap.hud_id <= 0 && !singleSwapped);
+    if (inFreeRoamNow && !inGameOptions && keysDown.has("ShiftLeft")) extraBtns |= 1;
     webSampleTick++;
     const pads = navigator.getGamepads ? navigator.getGamepads() : [];
     let activePad = null;
@@ -1447,6 +1449,7 @@
         if (b[4]?.pressed)  keyinput &= ~(1 << 9); // LB -> L
         if (b[3]?.pressed)  keyxy    &= ~(1 << 10); // North -> DS X
         if (b[2]?.pressed)  keyxy    &= ~(1 << 11); // West -> DS Y
+        if (inFreeRoam && (b[6]?.pressed || (b[6]?.value || 0) > 0.4)) extraBtns |= 1; // L2 / LT -> Direct Dodge Roll
         let lx = Math.max(-127, Math.min(127, Math.round((activePad.axes[0] || 0) * 127)));
         let ly = Math.max(-127, Math.min(127, Math.round((activePad.axes[1] || 0) * 127)));
         const rx = Math.max(-127, Math.min(127, Math.round((activePad.axes[2] || 0) * 127)));
@@ -1479,7 +1482,7 @@
       prevPadPressed = [];
     }
     if (inGameOptions) {
-      return [0x03ff, 0x2c00, 0, 0, 0];
+      return [0x03ff, 0x2c00, 0, 0, 0, 0];
     }
     if (skipIntro && !skipIntroDone && wasmInst) {
       const liveGs = lastFeSnap ? lastFeSnap.gs : wasmInst.exports.psz_web_gamestate();
@@ -1489,7 +1492,7 @@
         skipIntroDone = true;
       }
     }
-    return [keyinput, keyxy, alx, aly, arx];
+    return [keyinput, keyxy, alx, aly, arx, extraBtns];
   }
 
   function toggleLayout() {
@@ -2022,8 +2025,8 @@
     }
     function readFrontendUi() {
       if (!feUiPtr) return null;
-      const dv = new DataView(wasmMem.buffer, feUiPtr, 380);
-      const u8 = new Uint8Array(wasmMem.buffer, feUiPtr, 380);
+      const dv = new DataView(wasmMem.buffer, feUiPtr, 588);
+      const u8 = new Uint8Array(wasmMem.buffer, feUiPtr, 588);
       const slots = [];
       for (let i = 0; i < 3; i++) {
         const o = 80 + i * 36;
@@ -2044,6 +2047,18 @@
       for (let i = 0; i < 9; i++) {
         sm_ids.push(dv.getInt32(304 + i * 4, true));
         sm_enabled.push(dv.getInt32(340 + i * 4, true));
+      }
+      const party_count = Math.max(0, Math.min(3, dv.getInt32(488, true)));
+      const party = [];
+      for (let i = 0; i < party_count; i++) {
+        const po = 492 + i * 32;
+        party.push({
+          hp: dv.getInt32(po + 0, true),
+          max_hp: dv.getInt32(po + 4, true),
+          flags: dv.getInt32(po + 8, true),
+          status: dv.getInt32(po + 12, true),
+          name: readCstr(u8, po + 16, 16),
+        });
       }
       return {
         gs: dv.getInt32(0, true),
@@ -2089,6 +2104,13 @@
         sm_ids,
         sm_enabled,
         target_active: dv.getInt32(376, true),
+        target_mode: dv.getInt32(380, true),
+        target_attr: dv.getInt32(384, true),
+        target_extra: dv.getInt32(388, true),
+        target_name: readCstr(u8, 392, 32),
+        target_desc: readCstr(u8, 424, 64),
+        party_count,
+        party,
       };
     }
 
@@ -2192,91 +2214,266 @@
       }
       return { visible, is_grid, room_count, cur_col, cur_row, min_col, max_col, min_row, max_row, player_yaw, rooms };
     }
-    function drawFieldMapOverlay(ctx, w, h, fm) {
+    function drawPartyHudWeb(ctx, fe) {
+      if (!fe || !fe.party || !fe.party.length) return;
+      const allyCols = ["#ff78b8", "#ffd658", "#60f294"];
+      const x0 = 12, y0 = 134, cw = 212, rh = 30, rgap = 5;
+      ctx.save();
+      for (let i = 0; i < fe.party.length && i < 3; i++) {
+        const pm = fe.party[i];
+        const ry = y0 + i * (rh + rgap);
+        const mhp = Math.max(1, pm.max_hp || 1);
+        const hp = Math.max(0, Math.min(pm.hp || 0, mhp));
+        const pct = Math.round((hp * 100) / mhp);
+        const isKo = (hp === 0 && pm.max_hp > 0);
+        const isAway = (pm.flags !== 0 && !isKo);
+        ctx.fillStyle = isAway ? "rgba(12, 26, 52, 0.68)" : "rgba(12, 26, 52, 0.85)";
+        ctx.fillRect(x0, ry, cw, rh);
+        ctx.strokeStyle = isKo ? "rgba(220, 72, 82, 0.85)" : "rgba(104, 178, 232, 0.82)";
+        ctx.lineWidth = 1.25;
+        ctx.strokeRect(x0 + 0.5, ry + 0.5, cw - 1, rh - 1);
+        ctx.fillStyle = allyCols[i];
+        ctx.globalAlpha = isAway ? 0.55 : 0.95;
+        ctx.fillRect(x0 + 1, ry + 1, 4, rh - 2);
+        ctx.globalAlpha = 1;
+
+        ctx.font = "700 11px ui-monospace, SFMono-Regular, Menlo, monospace";
+        ctx.textBaseline = "middle";
+        ctx.textAlign = "left";
+        ctx.fillStyle = isKo ? "#ff9494" : (isAway ? "#b0cae4" : "#eef8ff");
+        ctx.fillText(pm.name || "ALLY", x0 + 10, ry + 10);
+
+        const valStr = isKo ? "KO" : (isAway ? "AWAY" : `${hp}/${pm.max_hp}`);
+        ctx.font = "700 10px ui-monospace, SFMono-Regular, Menlo, monospace";
+        ctx.textAlign = "right";
+        ctx.fillStyle = isKo ? "#ff6e6e" : (pct <= 25 ? "#ff8076" : "#cce8ff");
+        ctx.fillText(valStr, x0 + cw - 7, ry + 10);
+
+        const bx = x0 + 10, bw = cw - 17, bh = 6, by = ry + rh - 10;
+        ctx.fillStyle = "rgba(8, 16, 30, 0.92)";
+        ctx.fillRect(bx, by, bw, bh);
+        const fw = Math.round((bw * pct) / 100);
+        if (fw > 0) {
+          ctx.fillStyle = pct <= 25 ? "#f54a52" : (pct <= 50 ? "#f8c440" : "#44e884");
+          ctx.globalAlpha = isAway ? 0.6 : 0.96;
+          ctx.fillRect(bx, by, fw, bh);
+          ctx.globalAlpha = 1;
+        }
+        ctx.strokeStyle = "rgba(84, 146, 198, 0.72)";
+        ctx.lineWidth = 1;
+        ctx.strokeRect(bx + 0.5, by + 0.5, bw - 1, bh - 1);
+      }
+      ctx.restore();
+    }
+
+    function drawTargetHudWeb(ctx, fe) {
+      if (!fe || !fe.target_mode || !fe.target_name) return;
+      const mode = fe.target_mode;
+      const hasDesc = !!(fe.target_desc && fe.target_desc.length);
+      const cw = 314, hdrH = 20, ch = hdrH + (hasDesc ? 52 : 30);
+      const x0 = 12, y0 = 544 - ch - 12;
+
+      let acc = "#60ccff", tag = "TARGET", pill = "", pCol = "#6ec8ff";
+      if (mode === 1) {
+        acc = "#f85c5c"; tag = "ENEMY";
+        if (fe.target_attr === 0)      { pill = "NATIVE";  pCol = "#60e884"; }
+        else if (fe.target_attr === 1) { pill = "BEAST";   pCol = "#ffbc48"; }
+        else if (fe.target_attr === 2) { pill = "MACHINE"; pCol = "#60d8ff"; }
+        else if (fe.target_attr === 3) { pill = "DARK";    pCol = "#c478ff"; }
+      } else if (mode === 3) {
+        if (fe.target_attr === 4) { acc = "#ffd448"; tag = "MESETA"; }
+        else {
+          if (fe.target_attr === 0)      { tag = "WEAPON"; acc = "#ff904c"; }
+          else if (fe.target_attr === 1) { tag = "ARMOR";  acc = "#68b8ff"; }
+          else if (fe.target_attr === 2) { tag = "UNIT";   acc = "#bc88ff"; }
+          else                           { tag = "ITEM";   acc = "#54e8a8"; }
+          if (fe.target_extra > 1) { pill = `x${fe.target_extra}`; pCol = acc; }
+        }
+      } else if (mode === 2) { acc = "#5cd6ff"; tag = "OBJECT"; }
+      else if (mode === 4)   { acc = "#70f2b6"; tag = "INTERACT"; }
+
+      ctx.save();
+      ctx.fillStyle = "rgba(10, 22, 46, 0.88)";
+      ctx.fillRect(x0, y0, cw, ch);
+      ctx.fillStyle = "rgba(18, 40, 78, 0.92)";
+      ctx.fillRect(x0 + 1, y0 + 1, cw - 2, hdrH);
+      ctx.strokeStyle = acc;
+      ctx.lineWidth = 1.5;
+      ctx.strokeRect(x0 + 0.5, y0 + 0.5, cw - 1, ch - 1);
+      ctx.fillStyle = acc;
+      ctx.fillRect(x0 + 1, y0 + 1, 4, ch - 2);
+
+      ctx.font = "700 10.5px ui-monospace, SFMono-Regular, Menlo, monospace";
+      ctx.textBaseline = "middle";
+      ctx.textAlign = "left";
+      ctx.fillStyle = acc;
+      ctx.fillText(tag, x0 + 11, y0 + 1 + hdrH / 2);
+
+      if (pill) {
+        const pw = ctx.measureText(pill).width + 12;
+        const px = x0 + cw - pw - 6, py = y0 + 3, ph = hdrH - 6;
+        ctx.fillStyle = "rgba(14, 28, 54, 0.9)";
+        ctx.fillRect(px, py, pw, ph);
+        ctx.strokeStyle = pCol;
+        ctx.lineWidth = 1;
+        ctx.strokeRect(px + 0.5, py + 0.5, pw - 1, ph - 1);
+        ctx.fillStyle = pCol;
+        ctx.textAlign = "center";
+        ctx.fillText(pill, px + pw / 2, py + ph / 2);
+      }
+
+      ctx.font = "700 13.5px ui-monospace, SFMono-Regular, Menlo, monospace";
+      ctx.textAlign = "left";
+      ctx.fillStyle = "#f6faff";
+      ctx.fillText(fe.target_name, x0 + 11, y0 + hdrH + 14);
+
+      if (hasDesc) {
+        ctx.font = "500 10.5px ui-monospace, SFMono-Regular, Menlo, monospace";
+        ctx.fillStyle = "#bae0fc";
+        const maxC = 44;
+        const s = fe.target_desc;
+        let l1 = s, l2 = "";
+        if (s.length > maxC) {
+          let brk = maxC;
+          while (brk > 8 && s[brk] !== " ") brk--;
+          if (brk <= 8) brk = maxC;
+          l1 = s.slice(0, brk).trim();
+          l2 = s.slice(brk).trim();
+          if (l2.length > maxC) l2 = l2.slice(0, maxC - 3) + "...";
+        }
+        ctx.fillText(l1, x0 + 11, y0 + hdrH + 31);
+        if (l2) ctx.fillText(l2, x0 + 11, y0 + hdrH + 44);
+      }
+      ctx.restore();
+    }
+
+    function drawFieldMapOverlay(ctx, w, h, fm, radarCanvas) {
       if (!fm || !fm.visible) return;
+      const pad = Math.max(8, Math.floor((w * 12) / 960));
+      const hdrH = Math.max(20, Math.floor((h * 24) / 544));
+      const ftrH = Math.max(16, Math.floor((h * 18) / 544));
+
+      ctx.save();
+      if (!fm.is_grid && radarCanvas) {
+        // Single-zone (Dairon City / Boss Arena): sleek 2.1x enlarged live Zone Radar docked top-right
+        const rw = Math.floor((w * 200) / 960);
+        const rh = Math.floor((rw * 94) / 91);
+        const inner = 10;
+        const pw = rw + inner * 2, ph = hdrH + rh + ftrH + inner * 2;
+        const px = w - pw - pad, py = pad;
+        ctx.fillStyle = "rgba(8, 22, 48, 0.72)";
+        ctx.fillRect(px, py, pw, ph);
+        ctx.fillStyle = "rgba(16, 44, 88, 0.82)";
+        ctx.fillRect(px + 1, py + 1, pw - 2, hdrH);
+        ctx.strokeStyle = "rgba(108, 208, 255, 0.86)";
+        ctx.lineWidth = 1.5;
+        ctx.strokeRect(px + 0.5, py + 0.5, pw - 1, ph - 1);
+        ctx.font = "700 11px ui-monospace, SFMono-Regular, Menlo, monospace";
+        ctx.textBaseline = "middle";
+        ctx.textAlign = "left";
+        ctx.fillStyle = "#e4f6ff";
+        ctx.fillText("ZONE RADAR", px + 9, py + 1 + hdrH / 2);
+        ctx.textAlign = "right";
+        ctx.fillStyle = "#ffe070";
+        ctx.fillText("N", px + pw - 9, py + 1 + hdrH / 2);
+        ctx.imageSmoothingEnabled = false;
+        ctx.drawImage(radarCanvas, 128, 98, 91, 94, px + inner, py + hdrH + inner, rw, rh);
+        ctx.font = "600 9.5px ui-monospace, SFMono-Regular, Menlo, monospace";
+        ctx.fillStyle = "rgba(178, 224, 255, 0.92)";
+        ctx.fillText("SELECT: COMPACT", px + pw - 9, py + ph - ftrH / 2);
+        ctx.restore();
+        return;
+      }
+
       const cols = Math.max(1, fm.is_grid ? (fm.max_col - fm.min_col + 1) : 1);
       const rows = Math.max(1, fm.is_grid ? (fm.max_row - fm.min_row + 1) : 1);
-      const maxPw = Math.floor(w * 0.52);
-      const maxPh = Math.floor(h * 0.66);
-      const padX  = Math.max(10, Math.floor((w * 18) / 960));
-      const hdrH  = Math.max(18, Math.floor((h * 26) / 544));
-      const ftrH  = Math.max(14, Math.floor((h * 18) / 544));
-      let cell    = Math.max(16, Math.floor((h * 42) / 544));
-      let gap     = Math.max(4, Math.floor(cell * 0.24));
-      while (cell > 12) {
-        const gw = cols * cell + (cols - 1) * gap + padX * 2;
-        const gh = rows * cell + (rows - 1) * gap + hdrH + ftrH + padX;
-        if (gw <= maxPw && gh <= maxPh) break;
+      const showRadar = !!radarCanvas;
+      const radW = showRadar ? Math.floor((w * 150) / 960) : 0;
+      const radH = showRadar ? Math.floor((radW * 94) / 91) : 0;
+      const padX = Math.max(8, Math.floor((w * 14) / 960));
+      const divGap = showRadar ? padX : 0;
+      const maxGw = Math.floor(w * (showRadar ? 0.42 : 0.52));
+      const maxGh = Math.floor(h * 0.56);
+      let cell = Math.max(18, Math.floor((h * 38) / 544));
+      let gap = Math.max(5, Math.floor(cell * 0.28));
+      while (cell > 14) {
+        const gw = cols * cell + (cols - 1) * gap;
+        const gh = rows * cell + (rows - 1) * gap;
+        if (gw <= maxGw && gh <= maxGh) break;
         cell -= 2;
-        gap = Math.max(3, Math.floor(cell * 0.24));
+        gap = Math.max(4, Math.floor(cell * 0.28));
       }
       const gridW = cols * cell + (cols - 1) * gap;
       const gridH = rows * cell + (rows - 1) * gap;
-      const pw = Math.max(Math.floor((w * 210) / 960), gridW + padX * 2);
-      const ph = gridH + hdrH + ftrH + padX;
-      const px = Math.floor((w - pw) / 2);
-      const py = Math.floor((h - ph) / 2);
-      const gx0 = px + Math.floor((pw - gridW) / 2);
-      const gy0 = py + hdrH + Math.floor(padX / 2);
+      const paneGw = Math.max(Math.floor((w * 156) / 960), gridW);
+      const contentH = Math.max(gridH, radH);
+      const pw = padX + paneGw + (showRadar ? (divGap + radW) : 0) + padX;
+      const ph = hdrH + padX + contentH + padX + ftrH;
+      const px = showRadar ? (w - pw - pad) : Math.floor((w - pw) / 2);
+      const py = showRadar ? pad : Math.floor((h - ph) / 2);
+      const gx0 = px + padX + Math.floor((paneGw - gridW) / 2);
+      const gy0 = py + hdrH + padX + Math.floor((contentH - gridH) / 2);
 
-      ctx.save();
-      ctx.fillStyle = "rgba(8, 20, 44, 0.52)";
+      ctx.fillStyle = "rgba(8, 20, 44, 0.70)";
       ctx.fillRect(px, py, pw, ph);
-      ctx.strokeStyle = "rgba(110, 205, 255, 0.72)";
+      ctx.strokeStyle = "rgba(108, 208, 255, 0.85)";
       ctx.lineWidth = 1.5;
       ctx.strokeRect(px + 0.5, py + 0.5, pw - 1, ph - 1);
-      ctx.fillStyle = "rgba(18, 44, 86, 0.62)";
+      ctx.fillStyle = "rgba(16, 42, 84, 0.82)";
       ctx.fillRect(px + 1, py + 1, pw - 2, hdrH);
 
-      const fontSz = Math.max(9, Math.floor((h * 12) / 544));
-      ctx.font = `700 ${fontSz}px ui-monospace, SFMono-Regular, Menlo, monospace`;
+      ctx.font = "700 11px ui-monospace, SFMono-Regular, Menlo, monospace";
       ctx.textBaseline = "middle";
-      ctx.fillStyle = "rgba(224, 244, 255, 0.95)";
+      ctx.fillStyle = "#e4f6ff";
       ctx.textAlign = "left";
-      ctx.fillText(fm.is_grid ? "AREA MAP" : "SINGLE ZONE", px + 10, py + 1 + hdrH / 2);
-      ctx.font = `600 ${Math.max(8, fontSz - 2)}px ui-monospace, SFMono-Regular, Menlo, monospace`;
-      ctx.fillStyle = "rgba(178, 222, 255, 0.88)";
+      ctx.fillText(fm.is_grid ? `AREA MAP (${fm.room_count})` : "ZONE MAP", px + 9, py + 1 + hdrH / 2);
+
+      // Legend + SELECT hint in footer
+      const fy = py + ph - ftrH / 2;
+      ctx.font = "600 9.5px ui-monospace, SFMono-Regular, Menlo, monospace";
+      const leg = [["#48f5a8", "OPEN"], ["#ff4c5c", "LOCK"], ["#ffd24c", "KEY"]];
+      let lx = px + 9;
+      for (const [col, lbl] of leg) {
+        ctx.fillStyle = col;
+        ctx.fillRect(lx, fy - 3, 6, 6);
+        ctx.fillStyle = "rgba(178, 224, 255, 0.88)";
+        ctx.textAlign = "left";
+        ctx.fillText(lbl, lx + 8, fy);
+        lx += 42;
+      }
+      ctx.fillStyle = "rgba(178, 224, 255, 0.92)";
       ctx.textAlign = "right";
-      ctx.fillText("SELECT: HIDE", px + pw - 10, py + ph - ftrH / 2);
+      ctx.fillText("SELECT: COMPACT", px + pw - 9, fy);
 
       const partyCols = ["#ffffff", "#ff78b8", "#ffe45e", "#5cff8d"];
+      const dw = Math.max(4, Math.floor(cell * 0.30));
+      const bhalf = Math.floor((gap + 2) / 2) + 1;
       for (const rm of fm.rooms) {
         const rx = gx0 + (rm.col - fm.min_col) * (cell + gap);
         const ry = gy0 + (rm.row - fm.min_row) * (cell + gap);
         const isCur = (rm.flags & 0x01) !== 0;
 
-        ctx.fillStyle = isCur ? "rgba(64, 184, 255, 0.74)" : "rgba(34, 108, 184, 0.52)";
-        ctx.fillRect(rx, ry, cell, cell);
-        ctx.strokeStyle = isCur ? "rgba(235, 250, 255, 0.96)" : "rgba(120, 214, 255, 0.82)";
-        ctx.lineWidth = isCur ? 2 : 1.25;
-        ctx.strokeRect(rx + 0.5, ry + 0.5, cell - 1, cell - 1);
-
-        // Doors (N=0, E=1, S=2, W=3)
-        const dw = Math.max(4, Math.floor(cell * 0.30));
-        const dh = Math.max(3, Math.floor(gap / 2) + 2);
         for (let d = 0; d < 4; d++) {
           const ds = (rm.doors >> (d * 2)) & 3;
           if (ds === 0) continue;
-          ctx.fillStyle = ds === 1 ? "rgba(72, 245, 168, 0.92)"
-                        : ds === 2 ? "rgba(255, 76, 92, 0.95)"
-                        : "rgba(255, 210, 76, 0.95)";
-          if (d === 0)      ctx.fillRect(rx + (cell - dw) / 2, ry - dh + 1, dw, dh);
-          else if (d === 1) ctx.fillRect(rx + cell - 1, ry + (cell - dw) / 2, dh, dw);
-          else if (d === 2) ctx.fillRect(rx + (cell - dw) / 2, ry + cell - 1, dw, dh);
-          else              ctx.fillRect(rx - dh + 1, ry + (cell - dw) / 2, dh, dw);
+          ctx.fillStyle = ds === 1 ? "rgba(72, 245, 168, 0.94)"
+                        : ds === 2 ? "rgba(255, 76, 92, 0.96)"
+                        : "rgba(255, 210, 76, 0.96)";
+          if (d === 0)      ctx.fillRect(rx + (cell - dw) / 2, ry - bhalf, dw, bhalf + 1);
+          else if (d === 1) ctx.fillRect(rx + cell - 1, ry + (cell - dw) / 2, bhalf + 1, dw);
+          else if (d === 2) ctx.fillRect(rx + (cell - dw) / 2, ry + cell - 1, dw, bhalf + 1);
+          else              ctx.fillRect(rx - bhalf, ry + (cell - dw) / 2, bhalf + 1, dw);
         }
 
-        // Warp / Boss / Exit / Heal markers
+        ctx.fillStyle = isCur ? "rgba(56, 178, 255, 0.82)" : "rgba(26, 94, 168, 0.62)";
+        ctx.fillRect(rx, ry, cell, cell);
+        ctx.strokeStyle = isCur ? "rgba(240, 252, 255, 0.98)" : "rgba(114, 208, 255, 0.85)";
+        ctx.lineWidth = isCur ? 2 : 1.25;
+        ctx.strokeRect(rx + 0.5, ry + 0.5, cell - 1, cell - 1);
+
         const mk = Math.max(4, Math.floor(cell * 0.26));
-        if (rm.flags & 0x02) {
-          ctx.fillStyle = "rgba(255, 186, 66, 0.96)";
-          ctx.fillRect(rx + cell - mk - 3, ry + 3, mk, mk);
-        }
-        if (rm.flags & 0x04) {
-          ctx.strokeStyle = "rgba(88, 255, 178, 0.95)";
-          ctx.lineWidth = 1.5;
-          ctx.strokeRect(rx + 3, ry + 3, mk, mk);
-        }
+        if (rm.flags & 0x02) { ctx.fillStyle = "rgba(255, 186, 66, 0.96)"; ctx.fillRect(rx + cell - mk - 3, ry + 3, mk, mk); }
+        if (rm.flags & 0x04) { ctx.strokeStyle = "rgba(88, 255, 178, 0.95)"; ctx.lineWidth = 1.5; ctx.strokeRect(rx + 3, ry + 3, mk, mk); }
         if (rm.flags & 0x18) {
           ctx.fillStyle = (rm.flags & 0x08) ? "rgba(255, 118, 56, 0.98)" : "rgba(96, 242, 255, 0.96)";
           const aw = mk + 2;
@@ -2285,19 +2482,19 @@
           else if (rm.arrow_dir === 2) ctx.fillRect(rx + (cell - aw) / 2, ry + cell - 6, aw, 4);
           else                         ctx.fillRect(rx + 2, ry + (cell - aw) / 2, 4, aw);
         }
-        if (rm.flags & 0x20) {
-          ctx.fillStyle = "rgba(96, 255, 148, 0.95)";
-          ctx.fillRect(rx + 3, ry + cell - mk - 2, mk, mk);
-        }
+        if (rm.flags & 0x20) { ctx.fillStyle = "rgba(96, 255, 148, 0.95)"; ctx.fillRect(rx + 3, ry + cell - mk - 2, mk, mk); }
 
         const dot = Math.max(4, Math.floor(cell * 0.20));
         if (isCur) {
           const cx = rx + cell / 2, cy = ry + cell / 2;
           const rad = (fm.player_yaw & 0xffff) * (Math.PI * 2 / 65536);
+          const sx = Math.sin(rad), sy = -Math.cos(rad);
           ctx.fillStyle = "#ffffff";
           ctx.fillRect(cx - dot / 2, cy - dot / 2, dot, dot);
-          ctx.fillStyle = "#ffe85c";
-          ctx.fillRect(cx + Math.sin(rad) * (dot + 2) - 2, cy - Math.cos(rad) * (dot + 2) - 2, 4, 4);
+          ctx.fillStyle = "#ffea60";
+          ctx.fillRect(cx + sx * dot - 2, cy + sy * dot - 2, 4, 4);
+          ctx.fillStyle = "#ffd240";
+          ctx.fillRect(cx + sx * (dot + 4) - 1.5, cy + sy * (dot + 4) - 1.5, 3, 3);
         }
         let pslot = 0;
         for (let p = 1; p < 4; p++) {
@@ -2307,24 +2504,40 @@
           pslot++;
         }
       }
+
+      if (showRadar) {
+        const rx0 = px + padX + paneGw + divGap;
+        const ry0 = py + hdrH + padX + Math.floor((contentH - radH) / 2);
+        ctx.fillStyle = "rgba(92, 178, 232, 0.55)";
+        ctx.fillRect(rx0 - Math.floor(divGap / 2), py + hdrH + 6, 1, contentH + padX * 2 - 12);
+        ctx.imageSmoothingEnabled = false;
+        ctx.drawImage(radarCanvas, 128, 98, 91, 94, rx0, ry0, radW, radH);
+        ctx.font = "700 10px ui-monospace, SFMono-Regular, Menlo, monospace";
+        ctx.fillStyle = "#ffe070";
+        ctx.textAlign = "right";
+        ctx.fillText("N", rx0 + radW - 3, ry0 + 7);
+      }
       ctx.restore();
     }
     function blitNativeHudCanvas(fe) {
       hudSrcCtx.putImageData(eng1AlphaImg, 0, 0);
       hudCtx.clearRect(0, 0, 960, 544);
       hudCtx.imageSmoothingEnabled = false;
+      const fm = readFieldMap();
       // Top-Left: Official PSZ HP/PP/Lv/PB notched bezel (128x58 @ 2x -> 256x116)
       hudCtx.drawImage(hudSrcCanvas, 0, 2, 128, 58, 12, 10, 256, 116);
-      // Top-Right: Official PSZ Live Minimap Radar (91x94 @ 1.5x -> 136x141)
-      hudCtx.drawImage(hudSrcCanvas, 128, 98, 91, 94, 960 - 136 - 12, 10, 136, 141);
+      // Top-Right: Compact Live Minimap Radar (hidden when SELECT Map Overlay is expanded!)
+      if (!fm || !fm.visible) {
+        hudCtx.drawImage(hudSrcCanvas, 128, 98, 91, 94, 960 - 136 - 12, 10, 136, 141);
+      }
       // Bottom-Right: Official PSZ 3-Slot Octagonal Action Palette + R tab (128x58 @ 2x -> 256x116)
       hudCtx.drawImage(hudSrcCanvas, 128, 2, 128, 58, 960 - 256 - 12, 544 - 116 - 12, 256, 116);
-      // Bottom-Left: Official PSZ Target Enemy/Object/Item Info panel (ONLY when targeted!)
-      if (fe && fe.target_active) {
-        hudCtx.drawImage(hudSrcCanvas, 0, 97, 128, 65, 12, 544 - 130 - 12, 256, 130);
-      }
-      const fm = readFieldMap();
-      if (fm) drawFieldMapOverlay(hudCtx, 960, 544, fm);
+      // Native Party Member HP Bars (Kai, Sarisa, Ogi, Reve, Co-op allies)
+      drawPartyHudWeb(hudCtx, fe);
+      // Native Target / Enemy / Dropped Item / Object / NPC Info HUD (never sliced from VRAM!)
+      drawTargetHudWeb(hudCtx, fe);
+      // Adapted SELECT Map Overlay (Zone Radar in City/Boss; Area Grid + Live Room Radar in Dungeons)
+      if (fm) drawFieldMapOverlay(hudCtx, 960, 544, fm, hudSrcCanvas);
     }
     function blitStartSubmenuCanvas(hudId) {
       hudSrcCtx.putImageData(eng1AlphaImg, 0, 0);
@@ -3104,9 +3317,12 @@
         } else if (!pendingMidFrame && acc >= (fpsMode === 60 && stepVblanks === 2 ? VBLANK_MS : stepVblanks * VBLANK_MS) - 0.5) {
           const stepCost = (fpsMode === 60 && stepVblanks === 2) ? VBLANK_MS : stepVblanks * VBLANK_MS;
           acc -= stepCost;
-          const [klo, kxy, alx, aly, arx] = sampleInputs();
+          const [klo, kxy, alx, aly, arx, extraBtns] = sampleInputs();
           if (wasmInst.exports.psz_web_set_analog) {
             wasmInst.exports.psz_web_set_analog(alx, aly, arx);
+          }
+          if (wasmInst.exports.psz_web_set_extra_btns) {
+            wasmInst.exports.psz_web_set_extra_btns(extraBtns || 0);
           }
           const vblanks = wasmInst.exports.psz_web_step_frame(klo, kxy, touchX, touchY, touchDown);
           if (wasmInst.exports.psz_web_consume_options_request && wasmInst.exports.psz_web_consume_options_request()) {

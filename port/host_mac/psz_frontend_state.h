@@ -30,6 +30,14 @@ typedef struct {
 } PszFrontendSlot;           /* 36 bytes */
 
 typedef struct {
+    psz_i32_t hp;            /* Live current HP */
+    psz_i32_t max_hp;        /* Live max HP */
+    psz_i32_t flags;         /* 0=active in room, non-zero=KO/away/other room */
+    psz_i32_t status;        /* Active status icon id (0 if none) */
+    char      name[16];      /* Decoded ASCII/UTF-8 party member name */
+} PszPartyMember;            /* 32 bytes */
+
+typedef struct {
     psz_i32_t gs;            /* Live GameState: 0=Title, 1=City/Field, 3=ov014, 9=ov011, 12=Event, 14=Logos */
     psz_i32_t page_id;       /* ov014: 0=SelectFile, 1=DeleteConfirm, 2=SelectMode; ov011: 0=Race/Class, 1=Customize, 2=Name, 3=Confirm */
     psz_i32_t cursor;        /* Primary list cursor (ov014 row 0..4, ov011 Page 0 sel, Page 1 row 0..6, Page 3 choice) */
@@ -77,9 +85,17 @@ typedef struct {
     psz_i32_t sm_count;      /* Visible menu entry count (0..9) */
     psz_i32_t sm_ids[9];     /* Live StartMenuEntry.id values */
     psz_i32_t sm_enabled[9]; /* 1=enabled, 0=disabled */
-    /* Live Field Target Info banner state (GS == 1 HUD[0]) — offset 376 */
+    /* Live Field Target Info banner state (GS == 1 HUD[0]) — offsets 376..487 */
     psz_i32_t target_active; /* 1 when an enemy/object/item/NPC is currently targeted */
-} PszFrontendUiState;        /* 380 bytes */
+    psz_i32_t target_mode;   /* 0=none, 1=Enemy, 2=Field Object, 3=Dropped Item, 4=NPC/Interact */
+    psz_i32_t target_attr;   /* Enemy: 0=Native,1=Beast,2=Machine,3=Dark (-1=none); Item: category 0..4 */
+    psz_i32_t target_extra;  /* Item: Meseta amount or rarity/qty; Enemy: status_cnt | (s0<<8) | (s1<<16) */
+    char      target_name[32]; /* Live enemy, dropped item, field object, or NPC prompt name */
+    char      target_desc[64]; /* Live item description / Meseta note / enemy subtitle */
+    /* Live Party Member HP Bars (Kai, Sarisa, Ogi, Reve, Co-op) — offsets 488..587 */
+    psz_i32_t      party_count; /* 0..3 */
+    PszPartyMember party[3];    /* 3 * 32 = 96 bytes */
+} PszFrontendUiState;        /* 588 bytes */
 
 /* Class ID 0..13 metadata (exact NTR-C24E retail ROM ordering) */
 static const char *const k_psz_class_names[14] = {

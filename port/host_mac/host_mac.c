@@ -2045,6 +2045,17 @@ static void pump_input_and_render(struct w2c_env *env) {
             }
         }
         w2c_psz__game_psz_port_set_analog(env->game, (u32)alx, (u32)aly, (u32)arx);
+        {
+            u32 extra_btns = 0u;
+            int free_roam_dodge = (env->last_fe_gs == 1 && env->last_fe_hud_id <= 0 && !env->single_swap);
+            if (free_roam_dodge) {
+                if (ks[SDL_SCANCODE_LSHIFT]) extra_btns |= 1u;
+                if (env->pad && SDL_GameControllerGetAxis(env->pad, SDL_CONTROLLER_AXIS_TRIGGERLEFT) > 12000) {
+                    extra_btns |= 1u;
+                }
+            }
+            w2c_psz__game_psz_port_set_extra_btns(env->game, extra_btns);
+        }
     }
 
     /* Optional Skip Intro Logos (GS 14 -> Title GS 0) once on startup */
@@ -2303,15 +2314,24 @@ static void pump_input_and_render(struct w2c_env *env) {
                             int rh = (rw * 94) / 91;
                             SDL_Rect src_rad = { 128, 98, 91, 94 };
                             SDL_Rect dst_rad = { r_main.x + r_main.w - rw - pad, r_main.y + pad, rw, rh };
+                            /* Query live SELECT Map overlay state so we can hide the redundant corner radar when expanded */
+                            PszFieldMapState fm_hud;
+                            memset(&fm_hud, 0, sizeof(fm_hud));
+                            if (env->game && !env->single_swap) {
+                                u32 fm_p = w2c_psz__game_psz_port_query_field_map(env->game);
+                                if (fm_p && (size_t)fm_p + sizeof(PszFieldMapState) <= m->size) {
+                                    memcpy(&fm_hud, m->data + fm_p, sizeof(fm_hud));
+                                }
+                            }
                             SDL_RenderCopy(env->ren, env->tex_eng1_alpha, &src_hp,  &dst_hp);
                             SDL_RenderCopy(env->ren, env->tex_eng1_alpha, &src_pal, &dst_pal);
-                            SDL_RenderCopy(env->ren, env->tex_eng1_alpha, &src_rad, &dst_rad);
-                            if (fe.target_active) {
-                                int tgt_h = (bw_w * 65) / 128;
-                                SDL_Rect src_tgt = { 0, 97, 128, 65 };
-                                SDL_Rect dst_tgt = { r_main.x + pad, r_main.y + r_main.h - tgt_h - pad, bw_w, tgt_h };
-                                SDL_RenderCopy(env->ren, env->tex_eng1_alpha, &src_tgt, &dst_tgt);
+                            if (!fm_hud.visible) {
+                                SDL_RenderCopy(env->ren, env->tex_eng1_alpha, &src_rad, &dst_rad);
                             }
+                            /* Native Party Member HP Bars (Kai, Sarisa, Ogi, Reve, Co-op allies) */
+                            psz_draw_desktop_party_hud(env->ren, r_main, &fe);
+                            /* Native Target / Enemy / Dropped Item / Object / NPC Info HUD (never sliced from VRAM!) */
+                            psz_draw_desktop_target_hud(env->ren, r_main, &fe);
                             if (fe.play_max_hp > 0) {
                                 const char *pname = (fe.active_slot >= 0 && fe.active_slot < 3 && fe.slots[fe.active_slot].name[0])
                                                   ? fe.slots[fe.active_slot].name : "HUNTER";
@@ -2349,7 +2369,7 @@ static void pump_input_and_render(struct w2c_env *env) {
                 SDL_RenderCopy(env->ren, top_tex, NULL, &env->rect_top);
                 SDL_RenderCopy(env->ren, bot_tex, NULL, &env->rect_bot);
             }
-            /* Live non-blocking PSO Field Grid Map overlay (toggled via SELECT during gameplay) */
+            /* Live non-blocking PSO Field Map overlay (toggled via SELECT during gameplay) */
             if (env->game && !env->single_swap) {
                 u32 fm_ptr = w2c_psz__game_psz_port_query_field_map(env->game);
                 if (fm_ptr && (size_t)fm_ptr + sizeof(PszFieldMapState) <= m->size) {
@@ -2357,150 +2377,9 @@ static void pump_input_and_render(struct w2c_env *env) {
                     memcpy(&fm, m->data + fm_ptr, sizeof(fm));
                     if (fm.visible) {
                         SDL_Rect area = env->rect_top;
-                        if (area.w > 0 && area.h > 0) {
-                            int cols = fm.is_grid ? (fm.max_col - fm.min_col + 1) : 1;
-                            int rows = fm.is_grid ? (fm.max_row - fm.min_row + 1) : 1;
-                            if (cols < 1) cols = 1;
-                            if (rows < 1) rows = 1;
-                            int max_pw = (area.w * 52) / 100;
-                            int max_ph = (area.h * 66) / 100;
-                            int pad_x = (area.w * 18) / 960; if (pad_x < 10) pad_x = 10;
-                            int hdr_h = (area.h * 26) / 544; if (hdr_h < 18) hdr_h = 18;
-                            int ftr_h = (area.h * 18) / 544; if (ftr_h < 14) ftr_h = 14;
-                            int cell = (area.h * 42) / 544;  if (cell < 18) cell = 18;
-                            int gap  = (cell * 24) / 100;    if (gap < 4) gap = 4;
-                            while (cell > 14) {
-                                int gw = cols * cell + (cols - 1) * gap + pad_x * 2;
-                                int gh = rows * cell + (rows - 1) * gap + hdr_h + ftr_h + pad_x;
-                                if (gw <= max_pw && gh <= max_ph) break;
-                                cell -= 2;
-                                gap = (cell * 24) / 100; if (gap < 3) gap = 3;
-                            }
-                            int grid_w = cols * cell + (cols - 1) * gap;
-                            int grid_h = rows * cell + (rows - 1) * gap;
-                            int min_pw = (area.w * 210) / 960; if (min_pw < 150) min_pw = 150;
-                            int pw = grid_w + pad_x * 2;
-                            if (pw < min_pw) pw = min_pw;
-                            int ph = grid_h + hdr_h + ftr_h + pad_x;
-                            int px = area.x + (area.w - pw) / 2;
-                            int py = area.y + (area.h - ph) / 2;
-                            int gx0 = px + (pw - grid_w) / 2;
-                            int gy0 = py + hdr_h + pad_x / 2;
-
-                            SDL_SetRenderDrawBlendMode(env->ren, SDL_BLENDMODE_BLEND);
-                            SDL_SetRenderDrawColor(env->ren, 8, 20, 44, 128);
-                            SDL_Rect bg = { px, py, pw, ph };
-                            SDL_RenderFillRect(env->ren, &bg);
-                            SDL_SetRenderDrawColor(env->ren, 110, 205, 255, 175);
-                            SDL_RenderDrawRect(env->ren, &bg);
-                            SDL_SetRenderDrawColor(env->ren, 18, 44, 86, 155);
-                            SDL_Rect hdr = { px + 1, py + 1, pw - 2, hdr_h };
-                            SDL_RenderFillRect(env->ren, &hdr);
-
-                            int ts = (area.h >= 480) ? 2 : 1;
-                            const char *title = fm.is_grid ? "AREA MAP" : "SINGLE ZONE";
-                            psz_ui_draw_text(env->ren, px + 8, py + (hdr_h - 7 * ts) / 2, ts,
-                                             224, 244, 255, 240, title);
-                            const char *hint = "SELECT: HIDE";
-                            int hw = psz_ui_text_width(hint, 1);
-                            psz_ui_draw_text(env->ren, px + pw - hw - 8, py + ph - ftr_h + (ftr_h - 7) / 2, 1,
-                                             178, 222, 255, 220, hint);
-
-                            static const uint8_t kPartyCol[4][3] = {
-                                { 255, 255, 255 }, { 255, 120, 184 }, { 255, 228, 94 }, { 92, 255, 141 }
-                            };
-                            for (int ri = 0; ri < fm.room_count && ri < PSZ_MAP_MAX_ROOMS; ri++) {
-                                const PszMapRoom *rm = &fm.rooms[ri];
-                                int rx = gx0 + (rm->col - fm.min_col) * (cell + gap);
-                                int ry = gy0 + (rm->row - fm.min_row) * (cell + gap);
-                                int is_cur = (rm->flags & PSZ_MAP_FLAG_CURRENT) != 0;
-                                SDL_Rect cr = { rx, ry, cell, cell };
-
-                                if (is_cur) SDL_SetRenderDrawColor(env->ren, 64, 184, 255, 185);
-                                else        SDL_SetRenderDrawColor(env->ren, 34, 108, 184, 130);
-                                SDL_RenderFillRect(env->ren, &cr);
-
-                                if (is_cur) SDL_SetRenderDrawColor(env->ren, 235, 250, 255, 245);
-                                else        SDL_SetRenderDrawColor(env->ren, 120, 214, 255, 205);
-                                SDL_RenderDrawRect(env->ren, &cr);
-                                if (is_cur && cell >= 16) {
-                                    SDL_Rect cr2 = { rx + 1, ry + 1, cell - 2, cell - 2 };
-                                    SDL_RenderDrawRect(env->ren, &cr2);
-                                }
-
-                                /* Doors (N=0, E=1, S=2, W=3) */
-                                int dw = (cell * 30) / 100; if (dw < 4) dw = 4;
-                                int dh = gap / 2 + 2;       if (dh < 3) dh = 3;
-                                for (int d = 0; d < 4; d++) {
-                                    uint8_t ds = (rm->doors >> (d * 2)) & 3u;
-                                    if (ds == PSZ_MAP_DOOR_NONE) continue;
-                                    if (ds == PSZ_MAP_DOOR_OPEN)        SDL_SetRenderDrawColor(env->ren, 72, 245, 168, 230);
-                                    else if (ds == PSZ_MAP_DOOR_LOCKED) SDL_SetRenderDrawColor(env->ren, 255, 76, 92, 240);
-                                    else                                SDL_SetRenderDrawColor(env->ren, 255, 210, 76, 240);
-                                    SDL_Rect dr;
-                                    if (d == 0)      dr = (SDL_Rect){ rx + (cell - dw) / 2, ry - dh + 1, dw, dh };
-                                    else if (d == 1) dr = (SDL_Rect){ rx + cell - 1, ry + (cell - dw) / 2, dh, dw };
-                                    else if (d == 2) dr = (SDL_Rect){ rx + (cell - dw) / 2, ry + cell - 1, dw, dh };
-                                    else             dr = (SDL_Rect){ rx - dh + 1, ry + (cell - dw) / 2, dh, dw };
-                                    SDL_RenderFillRect(env->ren, &dr);
-                                }
-
-                                /* Warp / Boss / Exit / Heal markers */
-                                int mk = (cell * 28) / 100; if (mk < 4) mk = 4;
-                                if (rm->flags & PSZ_MAP_FLAG_WARP_NEXT) {
-                                    SDL_SetRenderDrawColor(env->ren, 255, 186, 66, 245);
-                                    SDL_Rect mr = { rx + cell - mk - 3, ry + 3, mk, mk };
-                                    SDL_RenderFillRect(env->ren, &mr);
-                                }
-                                if (rm->flags & PSZ_MAP_FLAG_WARP_BACK) {
-                                    SDL_SetRenderDrawColor(env->ren, 88, 255, 178, 235);
-                                    SDL_Rect mr = { rx + 3, ry + 3, mk, mk };
-                                    SDL_RenderDrawRect(env->ren, &mr);
-                                }
-                                if (rm->flags & (PSZ_MAP_FLAG_ARROW_BOSS | PSZ_MAP_FLAG_ARROW_EXIT)) {
-                                    if (rm->flags & PSZ_MAP_FLAG_ARROW_BOSS) SDL_SetRenderDrawColor(env->ren, 255, 118, 56, 250);
-                                    else                                     SDL_SetRenderDrawColor(env->ren, 96, 242, 255, 245);
-                                    SDL_Rect ar;
-                                    int aw = mk + 2;
-                                    if (rm->arrow_dir == 0)      ar = (SDL_Rect){ rx + (cell - aw) / 2, ry + 2, aw, 4 };
-                                    else if (rm->arrow_dir == 1) ar = (SDL_Rect){ rx + cell - 6, ry + (cell - aw) / 2, 4, aw };
-                                    else if (rm->arrow_dir == 2) ar = (SDL_Rect){ rx + (cell - aw) / 2, ry + cell - 6, aw, 4 };
-                                    else                         ar = (SDL_Rect){ rx + 2, ry + (cell - aw) / 2, 4, aw };
-                                    SDL_RenderFillRect(env->ren, &ar);
-                                }
-                                if (rm->flags & PSZ_MAP_FLAG_STATE_HEAL) {
-                                    SDL_SetRenderDrawColor(env->ren, 96, 255, 148, 240);
-                                    SDL_Rect hr = { rx + 3, ry + cell - mk - 2, mk, mk };
-                                    SDL_RenderFillRect(env->ren, &hr);
-                                }
-
-                                /* Party dots + current player center indicator */
-                                int dot = (cell * 20) / 100; if (dot < 4) dot = 4;
-                                if (is_cur) {
-                                    int cx = rx + cell / 2, cy = ry + cell / 2;
-                                    SDL_SetRenderDrawColor(env->ren, 255, 255, 255, 255);
-                                    SDL_Rect pr = { cx - dot / 2, cy - dot / 2, dot, dot };
-                                    SDL_RenderFillRect(env->ren, &pr);
-                                    /* Small heading pip showing facing direction */
-                                    double rad = (double)(fm.player_yaw & 0xffff) * (6.28318530718 / 65536.0);
-                                    int fx = cx + (int)(sin(rad) * (double)(dot + 2));
-                                    int fy = cy - (int)(cos(rad) * (double)(dot + 2));
-                                    SDL_SetRenderDrawColor(env->ren, 255, 232, 92, 255);
-                                    SDL_Rect fr = { fx - 2, fy - 2, 4, 4 };
-                                    SDL_RenderFillRect(env->ren, &fr);
-                                }
-                                int pslot = 0;
-                                for (int p = 1; p < 4; p++) {
-                                    if (!(rm->party_mask & (1u << p))) continue;
-                                    SDL_SetRenderDrawColor(env->ren, kPartyCol[p][0], kPartyCol[p][1], kPartyCol[p][2], 250);
-                                    int dx = rx + 4 + pslot * (dot + 2);
-                                    int dy = ry + cell - dot - 3;
-                                    SDL_Rect pr = { dx, dy, dot, dot };
-                                    SDL_RenderFillRect(env->ren, &pr);
-                                    pslot++;
-                                }
-                            }
-                        }
+                        int is_single = (env->screen_mode == PSZ_LAYOUT_SINGLE && !env->single_swap);
+                        psz_draw_desktop_field_map(env->ren, area, &fm,
+                                                   is_single ? env->tex_eng1_alpha : NULL, is_single);
                     }
                 }
             }

@@ -1708,9 +1708,9 @@ JNIEXPORT jint JNICALL
 Java_com_dashgl_psz_MainActivity_nativeGetFrontendUi(JNIEnv *jenv, jobject thiz, jintArray jOutInts, jbyteArray jOutNames) {
     (void)thiz;
     if (!g_booted || !jOutInts || !jOutNames) return 0;
-    if ((*jenv)->GetArrayLength(jenv, jOutInts) < 79 || (*jenv)->GetArrayLength(jenv, jOutNames) < 64) return 0;
+    if ((*jenv)->GetArrayLength(jenv, jOutInts) < 95 || (*jenv)->GetArrayLength(jenv, jOutNames) < 208) return 0;
     const PszFrontendUiState *fe = &g_env.cur_fe;
-    jint v[79];
+    jint v[95];
     v[0]  = fe->gs;
     v[1]  = fe->page_id;
     v[2]  = fe->cursor;
@@ -1760,14 +1760,30 @@ Java_com_dashgl_psz_MainActivity_nativeGetFrontendUi(JNIEnv *jenv, jobject thiz,
     for (int i = 0; i < 9; i++) v[60 + i] = fe->sm_ids[i];
     for (int i = 0; i < 9; i++) v[69 + i] = fe->sm_enabled[i];
     v[78] = fe->target_active;
-    (*jenv)->SetIntArrayRegion(jenv, jOutInts, 0, 79, v);
+    v[79] = fe->target_mode;
+    v[80] = fe->target_attr;
+    v[81] = fe->target_extra;
+    v[82] = fe->party_count;
+    for (int i = 0; i < 3; i++) {
+        int b = 83 + i * 4;
+        v[b + 0] = fe->party[i].hp;
+        v[b + 1] = fe->party[i].max_hp;
+        v[b + 2] = fe->party[i].flags;
+        v[b + 3] = fe->party[i].status;
+    }
+    (*jenv)->SetIntArrayRegion(jenv, jOutInts, 0, 95, v);
 
-    jbyte names[64];
-    memcpy(names +  0, fe->cc_name, 16);
-    memcpy(names + 16, fe->slots[0].name, 16);
-    memcpy(names + 32, fe->slots[1].name, 16);
-    memcpy(names + 48, fe->slots[2].name, 16);
-    (*jenv)->SetByteArrayRegion(jenv, jOutNames, 0, 64, names);
+    jbyte names[208];
+    memcpy(names +   0, fe->cc_name, 16);
+    memcpy(names +  16, fe->slots[0].name, 16);
+    memcpy(names +  32, fe->slots[1].name, 16);
+    memcpy(names +  48, fe->slots[2].name, 16);
+    memcpy(names +  64, fe->target_name, 32);
+    memcpy(names +  96, fe->target_desc, 64);
+    memcpy(names + 160, fe->party[0].name, 16);
+    memcpy(names + 176, fe->party[1].name, 16);
+    memcpy(names + 192, fe->party[2].name, 16);
+    (*jenv)->SetByteArrayRegion(jenv, jOutNames, 0, 208, names);
     return 1;
 }
 
@@ -1818,6 +1834,13 @@ Java_com_dashgl_psz_MainActivity_nativeSetCameraOpts(JNIEnv *jenv, jobject thiz,
     (void)jenv; (void)thiz;
     if (!g_booted || !g_game) return;
     w2c_psz__game_psz_port_set_camera_opts(g_game, (u32)(autoFollow ? 1 : 0), (u32)rstickSens);
+}
+
+JNIEXPORT void JNICALL
+Java_com_dashgl_psz_MainActivity_nativeSetExtraBtns(JNIEnv *jenv, jobject thiz, jint mask) {
+    (void)jenv; (void)thiz;
+    if (!g_booted || !g_game) return;
+    w2c_psz__game_psz_port_set_extra_btns(g_game, (u32)mask);
 }
 
 JNIEXPORT jint JNICALL

@@ -839,6 +839,7 @@ def _run_w2c_frontend(args, t_total):
         "--export=psz_port_query_frontend_ui",
         "--export=psz_port_set_analog",
         "--export=psz_port_set_camera_opts",
+        "--export=psz_port_set_extra_btns",
         "--export=psz_port_consume_options_request",
         "--export=psz_port_arena_count",
         "--export=psz_port_arena_ptr",

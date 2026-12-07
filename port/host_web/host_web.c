@@ -2004,6 +2004,12 @@ void psz_web_set_camera_opts(int32_t auto_follow, int32_t rstick_sens) {
     w2c_psz__game_psz_port_set_camera_opts(&g_game_inst, (u32)auto_follow, (u32)rstick_sens);
 }
 
+__attribute__((export_name("psz_web_set_extra_btns")))
+void psz_web_set_extra_btns(uint32_t mask) {
+    if (!g_booted) return;
+    w2c_psz__game_psz_port_set_extra_btns(&g_game_inst, (u32)mask);
+}
+
 __attribute__((export_name("psz_web_consume_options_request")))
 uint32_t psz_web_consume_options_request(void) {
     if (!g_booted) return 0u;
