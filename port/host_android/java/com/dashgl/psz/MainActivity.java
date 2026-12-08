@@ -405,6 +405,7 @@ public class MainActivity extends Activity {
     @Override
     protected void onResume() {
         super.onResume();
+        if (gameView != null) gameView.setAudioPaused(false);
         syncSecondaryDisplay();
     }
 
@@ -414,6 +415,7 @@ public class MainActivity extends Activity {
             try { secondaryPres.dismiss(); } catch (Exception ignored) {}
             secondaryPres = null;
         }
+        if (gameView != null) gameView.setAudioPaused(true);
         super.onPause();
     }
 
@@ -623,18 +625,6 @@ public class MainActivity extends Activity {
     private void startGame() {
         gameView = new GameView(this);
         setContentView(gameView);
-    }
-
-    @Override
-    protected void onPause() {
-        super.onPause();
-        if (gameView != null) gameView.setAudioPaused(true);
-    }
-
-    @Override
-    protected void onResume() {
-        super.onResume();
-        if (gameView != null) gameView.setAudioPaused(false);
     }
 
     @Override
