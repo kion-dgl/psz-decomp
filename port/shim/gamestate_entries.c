@@ -803,6 +803,20 @@ void FUN_overlay_14__02121484(void) {
 
     void *page = *(void **)(g + 16);
     if (page) {
+        /* 15 Character Save Slots (5 pages x 3 slots): L / R switches pages on Select File (pid==0) */
+        if (*(s32 *)(g + 12) == 0 && ov14_can_accept_input(DAT_overlay_14__02122198)) {
+            extern s32 psz_ov14_poll_save_page_switch(void);
+            if (psz_ov14_poll_save_page_switch()) {
+                void (**vt_old)(void *) = *(void (***)(void *))page;
+                void *cv = FUN_overlay_14__02120078();
+                if (cv) FUN_overlay_14__02120574(cv);
+                if (vt_old && vt_old[5]) vt_old[5](page);
+                *(void **)(g + 16) = ov14_create_page(0, 0);
+                *(s32 *)(g + 12) = 0;
+                FUN_020c193c(0, 2, 0, 0, -1);
+                page = *(void **)(g + 16);
+            }
+        }
         if (ov14_can_accept_input(DAT_overlay_14__02122198)) {
             typedef int (*BtnFn)(void *, void *);
             typedef int (*DirFn)(void *, void *, int);
@@ -1684,6 +1698,10 @@ u32 psz_port_query_frontend_ui(void) {
             st->party[pi].name[0] = '\0';
         }
     }
+    {
+        extern s32 psz_port_get_save_page(void);
+        st->save_page = psz_port_get_save_page();
+    }
     st->frame_tick++;
 
     if (sm && FUN_02087138(sm) != 0) {
@@ -1994,12 +2012,161 @@ static int g_cam_rstick_sens = 100;/* right-stick orbit sensitivity % (50..200, 
 static int g_port_options_request = 0;
 static u32 g_extra_btns = 0u;
 static u32 g_extra_btns_prev = 0u;
-static int g_dodge_pending = 0; /* >0 countdown frames after L2/Shift rising edge */
+static int g_dodge_pending = 0;    /* >0 countdown frames after L2/Shift rising edge */
+static int g_interact_pending = 0; /* >0 countdown frames after PC 'E' interact rising edge */
+static int g_confirm_south = 1;    /* 1 = Western Standard (South=Confirm+Interact), 0 = JP/Nintendo (East) */
+static int g_live_menu_walk = 0;   /* 1 = PSO/PSU-style analog walk while navigating open menus with D-Pad */
+static int g_ctx_slot = -1;        /* Action Palette slot currently holding contextual icon 0 (-1=none, 0=East, 1=South) */
+
+/* ============================================================================
+ * 15 Character Save Slots (5 Pages x 3 Slots, 100% Retail 64 KiB Compatible)
+ * Page 0 (Slots 1-3) uses exact retail EEPROM blocks 4..9 inside 0x00000..0x0FFFF.
+ * Pages 1-4 (Slots 4-15) use blocks 13..36 starting at exact offset 0x10000
+ * (routed by hosts into sidecar psz_save_ext.sav while keeping psz_save.sav 64 KiB).
+ * Shared Joint Trunk, Catalog, Play Record, Visual Chat & System stay unified!
+ * ============================================================================ */
+static s32 g_save_page = 0;         /* Active character bank page 0..4 */
+static s32 g_pending_save_page = -1;
+
+__attribute__((export_name("psz_port_get_save_page")))
+s32 psz_port_get_save_page(void) {
+    return g_save_page;
+}
+
+__attribute__((export_name("psz_port_set_save_page")))
+void psz_port_set_save_page(s32 page) {
+    if (page >= 0 && page < 5 && page != g_save_page) {
+        g_pending_save_page = page;
+    }
+}
+
+s32 psz_ov14_poll_save_page_switch(void) {
+    s32 target = -1;
+    if (g_pending_save_page >= 0 && g_pending_save_page < 5) {
+        target = g_pending_save_page;
+        g_pending_save_page = -1;
+    } else if (FUN_020bbf6c(512u)) { /* L shoulder -> previous page */
+        target = (g_save_page + 4) % 5;
+    } else if (FUN_020bbf6c(256u)) { /* R shoulder -> next page */
+        target = (g_save_page + 1) % 5;
+    }
+    if (target >= 0 && target != g_save_page) {
+        g_save_page = target;
+        return 1;
+    }
+    return 0;
+}
+
+extern int   DAT_020fa984;
+extern void *DAT_0211a530;
+extern void *FUN_020873a8(void *);
+extern void  FUN_02087604(int);
+extern void  FUN_020c47ec(int, int, const void *, int, int, void (*)(int));
+extern int   FUN_020c4848(void);
+extern int   FUN_020c49e8(int, void *);
+extern int   FUN_020c4ec8(void);
+extern void  FUN_020a0e1c(void);
+extern void  FUN_02086ecc(void *, int);
+extern void  FUN_02086edc(void *);
+extern void  FUN_02086f80(void *);
+extern void  FUN_02086ff0(void *);
+extern void *FUN_020ba8bc(u32, int);
+extern void  FUN_020ba8c4(void *);
+extern void  FUN_020655d8(void *, void *, u32);
+extern int   FUN_020c4870(int, void *, int);
+
+static const u32 k_psz_ext_save_sizes[35] = {
+    /* Retail blocks 2..11 (exact offsets 0x028d0..0x0e233) */
+    0x0b78u, 0x0b78u,
+    0x0d74u, 0x0d74u, 0x0d74u,
+    0x0d74u, 0x0d74u, 0x0d74u,
+    0x3c50u, 0x151cu,
+    /* Block 12: exact pad so block 13 begins at 0x10000 (keeps 0..64 KiB pure retail!) */
+    0x1dc4u,
+    /* Blocks 13..36: Pages 1..4 (Slots 4..15), 3 primary + 3 backup per page */
+    0x0d74u, 0x0d74u, 0x0d74u, 0x0d74u, 0x0d74u, 0x0d74u,
+    0x0d74u, 0x0d74u, 0x0d74u, 0x0d74u, 0x0d74u, 0x0d74u,
+    0x0d74u, 0x0d74u, 0x0d74u, 0x0d74u, 0x0d74u, 0x0d74u,
+    0x0d74u, 0x0d74u, 0x0d74u, 0x0d74u, 0x0d74u, 0x0d74u
+};
+
+static int psz_char_save_block(int base, int slot) {
+    if (g_save_page <= 0) return base + slot;
+    return ((base == 7) ? 16 : 13) + (g_save_page - 1) * 6 + slot;
+}
+
+void FUN_02086db4(void) {
+    DAT_020fa984 = -1;
+    if (!DAT_0211a530) {
+        void *p = FUN_020ba894(0x1938u);
+        if (p) p = FUN_020873a8(p);
+        DAT_0211a530 = p;
+    }
+    FUN_020c47ec(0x1e, 0x1001, k_psz_ext_save_sizes, 35, 0x30000, FUN_02087604);
+}
+
+int FUN_02086e48(char *s, int slot) {
+    if (slot >= 0 && slot < 3 && *(int *)(s + 52) == 0 && FUN_020c4848()) {
+        int pri = psz_char_save_block(4, slot);
+        int bak = psz_char_save_block(7, slot);
+        if (FUN_020c49e8(pri, s + 60)) {
+            *(int *)(s + 56) = slot;
+            FUN_020a0e1c();
+            FUN_02086ecc(s, *(short *)(s + 24));
+        } else if (FUN_020c4ec8() == 102 && FUN_020c49e8(bak, s + 60)) {
+            *(int *)(s + 56) = slot;
+            FUN_020a0e1c();
+            FUN_02086ecc(s, *(short *)(s + 24));
+        } else {
+            FUN_0206557c(0, s + 60, 3444u);
+            FUN_02086edc(s + 60);
+            *(int *)(s + 56) = slot;
+        }
+        return 1;
+    }
+    return 0;
+}
+
+int FUN_0208703c(char *s, int base) {
+    int slot = *(int *)(s + 56);
+    if (slot >= 0 && slot < 3 && FUN_020c4848()) {
+        void *p;
+        int blk = psz_char_save_block(base, slot);
+        FUN_02086f80(s + 168);
+        FUN_02086ff0(s);
+        p = *(void **)(s + 6440);
+        if (p) {
+            FUN_020ba8c4(p);
+            *(void **)(s + 6440) = (void *)0;
+        }
+        *(void **)(s + 6440) = FUN_020ba8bc(3444u, 16);
+        p = *(void **)(s + 6440);
+        if (p) {
+            FUN_020655d8(s + 60, p, 3444u);
+            if (FUN_020c4870(blk, *(void **)(s + 6440), 0)) return 1;
+            p = *(void **)(s + 6440);
+            if (p) {
+                FUN_020ba8c4(p);
+                *(void **)(s + 6440) = (void *)0;
+            }
+        }
+    }
+    return 0;
+}
+
+__attribute__((export_name("psz_port_set_control_opts")))
+void psz_port_set_control_opts(s32 confirm_south, s32 live_menu_walk) {
+    g_confirm_south = confirm_south ? 1 : 0;
+    g_live_menu_walk = live_menu_walk ? 1 : 0;
+}
 
 __attribute__((export_name("psz_port_set_extra_btns")))
 void psz_port_set_extra_btns(u32 mask) {
     if ((mask & 1u) != 0u && (g_extra_btns_prev & 1u) == 0u) {
-        g_dodge_pending = 6; /* buffer tap across 30/60Hz tick boundary */
+        g_dodge_pending = 6; /* buffer L2/Shift tap across 30/60Hz tick boundary */
+    }
+    if ((mask & 2u) != 0u && (g_extra_btns_prev & 2u) == 0u) {
+        g_interact_pending = 6; /* dedicated PC 'E' interact/pickup pulse */
     }
     g_extra_btns = mask;
     g_extra_btns_prev = mask;
@@ -2279,6 +2446,322 @@ extern void FUN_020ad660(void *);
 extern void FUN_02049138(void *, int);
 extern void FUN_02049228(void *);
 extern int  FUN_0208f690(void *, int, int, int);
+extern void FUN_02077cd8(void *, u32, int, int);
+extern int  FUN_02077d50(void *);
+extern void *FUN_0204f3b8(void);
+extern int  FUN_0204f464(void *);
+extern void FUN_0204f4d4(void *);
+extern int  FUN_020b491c(void);
+extern void FUN_02033400(void *, int);
+extern int  FUN_0208f2f8(void *);
+extern int  FUN_020ad974(void *, int);
+extern int  FUN_020ac93c(void *, int, int);
+extern void *FUN_020ac3b4(void *, int);
+extern void *FUN_02052630(void *, int);
+extern void *FUN_020335fc(void *);
+extern u8   *FUN_020384a4(void *, int);
+extern int  FUN_020bbf80(u32);
+extern void FUN_020acd18(void *);
+extern void FUN_020acc34(void *, int);
+extern void FUN_020accb8(void *, int, int);
+extern void FUN_020accf8(void *);
+extern void FUN_020947a0(void *);
+extern void FUN_020947f4(void *);
+extern void FUN_020946a0(void *);
+extern void FUN_020aca34(void *, int, int);
+extern void *DAT_02108c68;
+
+/* Override 0x02077bcc / 0x02077bec: Sync contextual Talk/PickUp/Check icon
+ * on the Action Palette to South (slot 1, Xbox A / PS X) when Western Standard
+ * (g_confirm_south == 1) is active, or East (slot 0, DS A) in Japanese/Nintendo mode! */
+void FUN_02077bcc(char *self) {
+    int target = g_confirm_south ? 1 : 0;
+    u32 cur;
+    if (g_ctx_slot >= 0 && g_ctx_slot != target) {
+        u32 saved = *(u32 *)(self + 0x108);
+        if (saved && *(u32 *)(self + 0xd8 + g_ctx_slot * 8 + 4) == 0u) {
+            FUN_02077cd8(self, saved, 0, g_ctx_slot);
+            *(u32 *)(self + 0x108) = 0u;
+        }
+        g_ctx_slot = -1;
+    }
+    cur = *(u32 *)(self + 0xd8 + target * 8 + 4);
+    if (cur != 0u) *(u32 *)(self + 0x108) = cur;
+    FUN_02077cd8(self, 0u, 0, target);
+    g_ctx_slot = target;
+}
+
+void FUN_02077bec(char *self) {
+    int slot = (g_ctx_slot >= 0) ? g_ctx_slot : 0;
+    u32 saved = *(u32 *)(self + 0x108);
+    if (saved != 0u && *(u32 *)(self + 0xd8 + slot * 8 + 4) == 0u) {
+        FUN_02077cd8(self, saved, 0, slot);
+        *(u32 *)(self + 0x108) = 0u;
+    }
+    g_ctx_slot = -1;
+}
+
+/* Helper: try contextual interact (NPC Talk / Facility / Item Pickup) for South or PC 'E'. */
+static int psz_try_contextual_interact(u8 *s, int blocked) {
+    u8 *sub = (u8 *)FUN_020ac3b4(s, 3);
+    int v = FUN_02077d50(FUN_02077930());
+    if ((s8)s[0xd8f] == 0 && *(u32 *)(s + 0x264) > 15u &&
+        ((sub != (u8 *)0 && sub[0x110] != 0) || FUN_0204f464(FUN_0204f3b8()) != 0 || FUN_020b491c() != 0)) {
+        if (v == 0) {
+            if (FUN_0204f464(FUN_0204f3b8()) != 0) {
+                FUN_0204f4d4(FUN_0204f3b8());
+                *(u32 *)(s + 0x250) |= 2u;
+                *(u32 *)(s + 0x264) = 0u;
+                return 1;
+            }
+            if (FUN_020b491c() != 0) {
+                FUN_02033400(DAT_02108c68, 8);
+                return 1;
+            }
+            if (FUN_0208f2f8(s) != 0) {
+                void (**vt)(void *) = *(void (***)(void *))s;
+                if (vt && vt[50]) vt[50](s);
+                *(u32 *)(s + 0x264) = 0u;
+                return 1;
+            }
+        }
+    }
+    (void)blocked;
+    return 0;
+}
+
+/* Override 0x020acdcc: Player field combat/movement/interact dispatch.
+ * - Supports Western Standard (g_confirm_south == 1): South (DS B / Xbox A / PS X)
+ *   performs contextual NPC Talk / Item Pickup / Object Check (synced to South palette icon),
+ *   falling back to Palette Slot 1 when no contextual target is in range, while East (DS A)
+ *   performs Palette Slot 0.
+ * - Supports dedicated PC 'E' interact/pickup button (g_interact_pending, extra_btns bit 1).
+ * - Supports Japanese / Nintendo Standard (g_confirm_south == 0) 100% identically to retail. */
+void FUN_020acdcc(void *s_ptr) {
+    u8 *S = (u8 *)s_ptr;
+    void *slot;
+    void *entry;
+    void *object;
+    u8 *info;
+    int flag;
+    int alternate;
+    int blocked;
+    int idle;
+    int (*query_fn)(void *) = ((int (**)(void *))(*(void ***)S))[49];
+    int qval = query_fn ? query_fn(S) : 0;
+
+    FUN_02077d50(FUN_02077930());
+    slot = FUN_020ac3b4(S, 3);
+    flag = ((*(u32 *)(S + 248)) & 2048u) != 0u;
+    alternate = 0;
+    if (qval) {
+        if (S[385] == 8u || S[385] == 11u) alternate = 1;
+    }
+    blocked = (flag || alternate) ? 1 : 0;
+    idle = 0;
+
+    /* Dedicated PC 'E' Interact/Pickup pulse (never triggers combat attack if nothing nearby) */
+    if (!flag && g_interact_pending > 0) {
+        g_interact_pending--;
+        if (FUN_0204f464(FUN_0204f3b8())) {
+            FUN_0204f4d4(FUN_0204f3b8());
+            *(u32 *)(S + 612) = 0u;
+            g_interact_pending = 0;
+            return;
+        }
+        if (FUN_020b491c()) {
+            FUN_02033400(DAT_02108c68, 8);
+            g_interact_pending = 0;
+            return;
+        }
+        if (FUN_0208f2f8(S)) {
+            g_interact_pending = 0;
+            return;
+        }
+    } else if (flag) {
+        g_interact_pending = 0;
+    }
+
+    /* Native DS X (1024) secondary contextual interact */
+    if (!flag && FUN_020bbf6c(1024u)) {
+        if (FUN_0204f464(FUN_0204f3b8())) {
+            FUN_0204f4d4(FUN_0204f3b8());
+            *(u32 *)(S + 612) = 0u;
+            return;
+        }
+        if (FUN_020b491c()) {
+            FUN_02033400(DAT_02108c68, 8);
+            return;
+        }
+        if (FUN_0208f2f8(S)) {
+            return;
+        }
+    } else if (!flag && FUN_020bbfa8(1024u)) {
+        if (FUN_0204f464(FUN_0204f3b8())) {
+            if (*(u32 *)(S + 612) > 8u) {
+                FUN_0204f4d4(FUN_0204f3b8());
+                *(u32 *)(S + 612) = 0u;
+                return;
+            }
+        } else {
+            if (slot) {
+                entry = FUN_02052630(slot, 0);
+                if (entry) {
+                    object = FUN_020335fc(*(void **)((u8 *)entry + 64));
+                    if (object && *(s32 *)((u8 *)object + 12) == 1 && FUN_0208f2f8(S)) {
+                        return;
+                    }
+                }
+                *(u32 *)(S + 612) = 6u;
+            } else {
+                *(u32 *)(S + 612) = 6u;
+            }
+        }
+    }
+
+    if (S[658] < 15u && !qval) {
+        u16 v = *(u16 *)(S + 192);
+        *(u16 *)(S + 318) = v;
+        *(u16 *)(S + 194) = v;
+        *(u16 *)(S + 316) = v;
+    } else {
+        int handled = 0;
+        if (g_confirm_south) {
+            /* Western Standard: South (bit 2, slot 1) = Contextual Interact first, else Slot 1;
+             * East (bit 1, slot 0) = Slot 0 directly! */
+            if (!blocked && FUN_020bbf6c(2u) && psz_try_contextual_interact(S, blocked)) {
+                handled = 1;
+            } else if (!blocked && FUN_020bbf6c(1u) && FUN_020ac93c(S, 0, 0)) {
+                handled = 1;
+            } else if (!blocked && FUN_020bbf80(1u) && *(u32 *)(S + 612) > 15u && FUN_020ac93c(S, 0, 1)) {
+                handled = 1;
+            } else if (*(u16 *)(S + 598) > 9u && !blocked && FUN_020bbf6c(2u) && FUN_020ac93c(S, 1, 0)) {
+                handled = 1;
+            } else if (*(u16 *)(S + 598) > 9u && !FUN_020bbfa8(1024u) && !blocked && FUN_020bbf80(2u) && FUN_020ac93c(S, 1, 1)) {
+                handled = 1;
+            } else if (!blocked && FUN_020bbf6c(2048u) && FUN_020ac93c(S, 2, 0)) {
+                handled = 1;
+            } else if (!blocked && FUN_020bbf80(2048u) && !FUN_020bbfa8(1024u) && FUN_020ac93c(S, 2, 1)) {
+                handled = 1;
+            }
+        } else {
+            /* Japanese / Nintendo Standard: 100% vanilla retail DS A (bit 1) = Contextual Interact + Slot 0 */
+            if ((!blocked && FUN_020bbf6c(1u) && FUN_020ad974(S, blocked)) ||
+                (!blocked && FUN_020bbf80(1u) && *(u32 *)(S + 612) > 15u && FUN_020ac93c(S, 0, 1)) ||
+                (*(u16 *)(S + 598) > 9u && !blocked && FUN_020bbf6c(2u) && FUN_020ac93c(S, 1, 0)) ||
+                (*(u16 *)(S + 598) > 9u && !FUN_020bbfa8(1024u) && !blocked && FUN_020bbf80(2u) && FUN_020ac93c(S, 1, 1)) ||
+                (!blocked && FUN_020bbf6c(2048u) && FUN_020ac93c(S, 2, 0)) ||
+                (!blocked && FUN_020bbf80(2048u) && !FUN_020bbfa8(1024u) && FUN_020ac93c(S, 2, 1))) {
+                handled = 1;
+            }
+        }
+
+        if (!handled) {
+            if ((s8)S[3613]) {
+                FUN_020acd18(S);
+            } else if (FUN_020bbf6c(16u)) {
+                FUN_020acc34(S, 16);
+            } else if (FUN_020bbfa8(16u)) {
+                FUN_020accb8(S, 16, 2);
+            } else if (FUN_020bbf80(16u)) {
+                FUN_020accf8(S);
+            } else if (FUN_020bbf6c(32u)) {
+                FUN_020acc34(S, 32);
+            } else if (FUN_020bbfa8(32u)) {
+                FUN_020accb8(S, 32, 2);
+            } else if (FUN_020bbf80(32u)) {
+                FUN_020accf8(S);
+            } else if (FUN_020bbf6c(64u)) {
+                FUN_020acc34(S, 64);
+            } else if (FUN_020bbfa8(64u)) {
+                FUN_020accb8(S, 64, 1);
+            } else if (FUN_020bbf80(64u)) {
+                FUN_020accf8(S);
+            } else if (FUN_020bbf6c(128u)) {
+                FUN_020acc34(S, 128);
+            } else if (FUN_020bbfa8(128u)) {
+                FUN_020accb8(S, 128, 1);
+            } else if (FUN_020bbf80(128u)) {
+                FUN_020accf8(S);
+            } else if (g_analog_lx * g_analog_lx + g_analog_ly * g_analog_ly >= 26 * 26) {
+                FUN_020accb8(S, 0, 2);
+            } else {
+                if (*(u16 *)(S + 636) && !FUN_0203b6c4(S)) {
+                    FUN_020947a0(S);
+                } else if ((S[385] == 6u || S[385] == 10u) && qval == 1) {
+                    FUN_020947f4(S);
+                } else {
+                    FUN_020946a0(S);
+                }
+                {
+                    u16 v = *(u16 *)(S + 192);
+                    *(u16 *)(S + 318) = v;
+                    *(u16 *)(S + 194) = v;
+                    *(u16 *)(S + 316) = v;
+                }
+                idle = 1;
+            }
+        }
+    }
+
+    if (alternate && (info = FUN_020384a4(S, 14)) != (u8 *)0) {
+        u32 talk_btn = g_confirm_south ? 2u : 1u;
+        if (FUN_020bbf6c(talk_btn) && FUN_0204f464(FUN_0204f3b8())) {
+            FUN_0204f4d4(FUN_0204f3b8());
+            *(u32 *)(S + 592) |= 2u;
+            *(u32 *)(S + 612) = 0u;
+        } else if ((info[0] < S[658] || idle == 1) && FUN_020bbf6c(1u)) {
+            FUN_020aca34(S, 0, 0);
+            S[658] = 0u;
+        } else if (FUN_020bbf80(1u)) {
+            FUN_020aca34(S, 0, 1);
+        } else if ((info[0] < S[658] || idle == 1) && *(u16 *)(S + 598) > 9u && FUN_020bbf6c(2u)) {
+            FUN_020aca34(S, 1, 0);
+            S[658] = 0u;
+        } else if (*(u16 *)(S + 598) > 9u && FUN_020bbf80(2u)) {
+            FUN_020aca34(S, 1, 1);
+        } else if ((info[0] < S[658] || idle == 1) && FUN_020bbf6c(2048u)) {
+            FUN_020aca34(S, 2, 0);
+            S[658] = 0u;
+        } else if (FUN_020bbf80(2048u)) {
+            FUN_020aca34(S, 2, 1);
+        }
+    }
+
+    if (S[658] < 255u) S[658]++;
+    (*(u32 *)(S + 612))++;
+}
+
+/* Helper for #69 (Live Menu Movement): returns 1 if current open HUD is a non-modal
+ * gameplay menu where PSO/PSU-style left-analog locomotion is allowed while D-Pad
+ * navigates the menu. Modal screens (Save 12, NPC Dialog 14/15, Death 16, Shop 19) stay locked. */
+static int psz_hud_allows_live_walk(void) {
+    u8 *gsm;
+    s32 *hm;
+    s32 hud_id;
+    if (!g_live_menu_walk) return 0;
+    if (psz_inline_shop_cam_active()) return 0;
+    gsm = (u8 *)FUN_0200d16c();
+    if (!gsm || *(s32 *)(gsm + 12) != 1) return 0;
+    hm = (s32 *)FUN_02072af0();
+    if (!hm) return 0;
+    hud_id = hm[2];
+    switch (hud_id) {
+    case 1:  /* Start Menu */
+    case 3:  /* Action Palette */
+    case 4:  /* Items */
+    case 5:  /* Equip */
+    case 6:  /* Mags */
+    case 8:  /* Quest Info */
+    case 9:  /* Quest */
+    case 11: /* Techs */
+    case 13: /* System */
+    case 17: /* Party */
+        return 1;
+    default:
+        return 0;
+    }
+}
 
 static int psz_try_direct_dodge(u8 *s) {
     u32 state;
@@ -2393,6 +2876,17 @@ void FUN_020adb08(char *self) {
             if (*(void **)(self + 660)) FUN_02049138(*(void **)(self + 660), 0);
         }
     } else {
+        /* #69 Live Menu Walk (PSO/PSU-style): allow analog stick locomotion while non-modal
+         * gameplay menus are open, keeping D-Pad & face buttons strictly on menu navigation! */
+        if (psz_hud_allows_live_walk() && self == (char *)DAT_02108d04 &&
+            ((*(u32 *)(self + 0x250)) & 8u) == 0u &&
+            ((int (**)(void *))(*(void ***)self))[39](self) &&
+            ((*(u16 *)((u8 *)DAT_02108c64 + 4) & 1024u) != 0u) &&
+            !FUN_0203b41c(self) && !FUN_020390f4(self) && !FUN_0203b6c4(self) &&
+            (g_analog_lx * g_analog_lx + g_analog_ly * g_analog_ly >= 26 * 26)) {
+            FUN_020accb8(self, 0, 2);
+            return;
+        }
         ((void (**)(void *))(*(void ***)self))[50](self);
     }
 }

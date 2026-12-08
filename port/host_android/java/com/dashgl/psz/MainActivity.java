@@ -120,6 +120,8 @@ public class MainActivity extends Activity {
     private native void nativeSetAnalog(int lx, int ly, int rx);
     private native void nativeSetExtraBtns(int mask);
     private native void nativeSetCameraOpts(int autoFollow, int rstickSens);
+    private native void nativeSetControlOpts(int confirmSouth, int liveMenuWalk);
+    private native void nativeSetSavePage(int page);
     private native int nativeConsumeOptionsRequest();
     private native int nativeStepFrame(int keyLo, int keyXy, int touchX, int touchY, int touchDown,
                                        Bitmap eng0Bmp, Bitmap eng1Bmp);
@@ -162,7 +164,8 @@ public class MainActivity extends Activity {
     private volatile SecondaryScreenPresentation secondaryPres = null;
     private volatile boolean singleSwapped = false;
     private volatile int controllerStyle = 0; // 0=Auto, 1=Xbox, 2=PlayStation, 3=Switch, 4=Positional (N/S/E/W)
-    private volatile boolean confirmSouth = true; // true = South confirms in menus, false = East confirms in menus (combat stays positional!)
+    private volatile boolean confirmSouth = true; // true = Western (South = Confirm + Interact), false = Japanese (East = Confirm + Interact)
+    private volatile boolean liveMenuWalk = false; // true = PSO/PSU-style analog walk while navigating open menus with D-Pad
     private volatile boolean camAutoFollow = true; // true = classic auto-follow behind movement, false = free manual camera
     private volatile int camRstickSens = 100;      // 50..200% right-stick horizontal camera orbit speed
     private volatile boolean skipIntro = false;
@@ -243,6 +246,7 @@ public class MainActivity extends Activity {
         } else {
             confirmSouth = (detectedStyle != 3); // Switch -> East confirm; Xbox/PS/Touch -> South confirm
         }
+        liveMenuWalk = prefs.getBoolean("live_menu_walk", false);
         camAutoFollow = prefs.getBoolean("cam_auto_follow", true);
         camRstickSens = prefs.getInt("cam_rstick_sens", 100);
         if (camRstickSens < 50 || camRstickSens > 200) camRstickSens = 100;
@@ -282,6 +286,7 @@ public class MainActivity extends Activity {
                 .putInt("aspect_mode", aspectMode)
                 .putInt("controller_style", controllerStyle)
                 .putBoolean("confirm_south", confirmSouth)
+                .putBoolean("live_menu_walk", liveMenuWalk)
                 .putBoolean("cam_auto_follow", camAutoFollow)
                 .putInt("cam_rstick_sens", camRstickSens)
                 .putBoolean("skip_intro", skipIntro)
@@ -652,7 +657,7 @@ public class MainActivity extends Activity {
         return "CPU";
     }
 
-    private static final int OPT_ROW_COUNT = 11;
+    private static final int OPT_ROW_COUNT = 12;
 
     private void triggerOptionRow(int row, boolean isAccept) {
         if (row == 0) {
@@ -672,30 +677,38 @@ public class MainActivity extends Activity {
             controllerStyle = (controllerStyle + 1) % 5;
             if (controllerStyle == 3) confirmSouth = false;
             else if (controllerStyle == 1 || controllerStyle == 2) confirmSouth = true;
+            nativeSetControlOpts(confirmSouth ? 1 : 0, liveMenuWalk ? 1 : 0);
             savePrefs();
         } else if (row == 4) {
             confirmSouth = !confirmSouth;
+            nativeSetControlOpts(confirmSouth ? 1 : 0, liveMenuWalk ? 1 : 0);
             savePrefs();
         } else if (row == 5) {
-            camAutoFollow = !camAutoFollow;
-            nativeSetCameraOpts(camAutoFollow ? 1 : 0, camRstickSens);
+            liveMenuWalk = !liveMenuWalk;
+            nativeSetControlOpts(confirmSouth ? 1 : 0, liveMenuWalk ? 1 : 0);
             savePrefs();
         } else if (row == 6) {
+            camAutoFollow = !camAutoFollow;
+            nativeSetCameraOpts(camAutoFollow ? 1 : 0, camRstickSens);
+            nativeSetControlOpts(confirmSouth ? 1 : 0, liveMenuWalk ? 1 : 0);
+            savePrefs();
+        } else if (row == 7) {
             final int[] speeds = {50, 75, 100, 125, 150, 200};
             int idx = 2;
             for (int i = 0; i < speeds.length; i++) if (speeds[i] == camRstickSens) { idx = i; break; }
             camRstickSens = speeds[(idx + 1) % speeds.length];
             nativeSetCameraOpts(camAutoFollow ? 1 : 0, camRstickSens);
-            savePrefs();
-        } else if (row == 7) {
-            skipIntro = !skipIntro;
+            nativeSetControlOpts(confirmSouth ? 1 : 0, liveMenuWalk ? 1 : 0);
             savePrefs();
         } else if (row == 8) {
-            showFps = !showFps;
+            skipIntro = !skipIntro;
             savePrefs();
         } else if (row == 9) {
+            showFps = !showFps;
+            savePrefs();
+        } else if (row == 10) {
             showOverlay = !showOverlay;
-        } else if (row == 10 && isAccept) {
+        } else if (row == 11 && isAccept) {
             if (inGameOptions) {
                 inGameOptions = false;
             } else {
@@ -864,6 +877,9 @@ public class MainActivity extends Activity {
             int irx = Math.max(-127, Math.min(127, Math.round(rx * 127.0f)));
             boolean hatActive = (Math.abs(hx) > 0.5f || Math.abs(hy) > 0.5f);
             boolean inFreeRoam = (curGs == 1 && curHudId <= 0 && !singleSwapped);
+            boolean liveWalkMenu = (liveMenuWalk && !singleSwapped && curGs == 1 &&
+                    (curHudId == 1 || curHudId == 3 || curHudId == 4 || curHudId == 5 || curHudId == 6 ||
+                     curHudId == 8 || curHudId == 9 || curHudId == 11 || curHudId == 13 || curHudId == 17));
             if (inFreeRoam) {
                 if (!hatActive && (ilx * ilx + ily * ily) >= 26 * 26) {
                     analogLx = ilx;
@@ -879,6 +895,22 @@ public class MainActivity extends Activity {
                 if (hy < -0.5f) dpad |= (1 << 6);
                 if (hy >  0.5f) dpad |= (1 << 7);
                 if (dpad == 0 && (analogLx != 0 || analogLy != 0)) dpad = (1 << 6);
+                padLoMask = (padLoMask & ~0x00f0) | dpad;
+            } else if (liveWalkMenu) {
+                // #69 PSO/PSU-style Live Menu Walk: Left Stick walks character, D-Pad navigates open menu!
+                if ((ilx * ilx + ily * ily) >= 26 * 26) {
+                    analogLx = ilx;
+                    analogLy = ily;
+                } else {
+                    analogLx = 0;
+                    analogLy = 0;
+                }
+                analogRx = (Math.abs(irx) >= 24) ? irx : 0;
+                int dpad = 0;
+                if (hx >  0.5f) dpad |= (1 << 4);
+                if (hx < -0.5f) dpad |= (1 << 5);
+                if (hy < -0.5f) dpad |= (1 << 6);
+                if (hy >  0.5f) dpad |= (1 << 7);
                 padLoMask = (padLoMask & ~0x00f0) | dpad;
             } else {
                 analogLx = 0; analogLy = 0; analogRx = 0;
@@ -1302,8 +1334,15 @@ public class MainActivity extends Activity {
                             return true;
                         }
                     }
-                    if ((gs == 10 || inGameOptions) && vx >= 28f && vx <= 452f && vy >= 74f && vy <= 492f) {
-                        int row = (int) ((vy - 74f) / 38f);
+                    if (gs == 3 && feInts[1] == 0 && vx >= 40f && vx <= 412f && vy >= 78f && vy <= 108f) {
+                        int pgTab = (int) ((vx - 40f) / 74.4f);
+                        if (pgTab >= 0 && pgTab < 5) {
+                            nativeSetSavePage(pgTab);
+                            return true;
+                        }
+                    }
+                    if ((gs == 10 || inGameOptions) && vx >= 28f && vx <= 452f && vy >= 68f && vy <= 496f) {
+                        int row = (int) ((vy - 68f) / 35.5f);
                         if (row >= 0 && row < OPT_ROW_COUNT) {
                             optCursor = row;
                             triggerOptionRow(row, true);
@@ -1712,30 +1751,41 @@ public class MainActivity extends Activity {
                         VW * 0.5f, VH - 28f, 11.5f, Color.argb(180, 188, 216, 246), Paint.Align.CENTER);
             } else if (gs == 3) {
                 if (pg == 0) {
-                    drawGlassWindow(c, 28f, 42f, 392f, 442f, "SELECT FILE");
+                    int spg = (feInts[95] >= 0 && feInts[95] < 5) ? feInts[95] : 0;
+                    drawGlassWindow(c, 28f, 36f, 392f, 456f, "SELECT FILE  ·  PAGE " + (spg + 1) + " / 5");
+                    for (int pi = 0; pi < 5; pi++) {
+                        float tx = 40f + pi * 74.4f;
+                        boolean act = (pi == spg);
+                        drawRoundBox(c, tx, 82f, 70f, 22f, 5f,
+                                act ? Color.argb(245, 42, 132, 210) : Color.argb(215, 214, 228, 244),
+                                act ? Color.argb(245, 148, 224, 255) : Color.argb(220, 136, 166, 198), 1.4f);
+                        drawTxt(c, (pi * 3 + 1) + "-" + (pi * 3 + 3), tx + 35f, 97f, 11.5f,
+                                act ? Color.WHITE : Color.rgb(38, 62, 92), Paint.Align.CENTER);
+                    }
                     int cur = feInts[2];
                     for (int i = 0; i < 3; i++) {
                         int b = 16 + i * 5;
                         boolean occ = feInts[b] != 0;
                         int cid = feInts[b + 1];
                         int lv = Math.max(1, feInts[b + 2]);
+                        int snum = spg * 3 + i + 1;
                         String sname = readCstr(feNames, 16 + i * 16, 16);
                         if (sname.isEmpty()) sname = "HUNTER";
                         String cn = (cid >= 0 && cid < CLASS_NAMES.length) ? CLASS_NAMES[cid] : "Hunter";
                         String cr = (cid >= 0 && cid < CLASS_RACE.length) ? CLASS_RACE[cid] : "Human";
                         String ca = (cid >= 0 && cid < CLASS_ARCH.length) ? CLASS_ARCH[cid] : "Hunter";
-                        float ry = 94f + i * 68f;
+                        float ry = 112f + i * 64f;
                         if (occ) {
-                            drawGlassPill(c, 40f, ry, 368f, 60f, cur == i,
-                                    (i + 1) + ". " + sname, "LV " + lv, cn + " (" + cr + " " + ca + ")");
+                            drawGlassPill(c, 40f, ry, 368f, 56f, cur == i,
+                                    snum + ". " + sname, "LV " + lv, cn + " (" + cr + " " + ca + ")");
                         } else {
-                            drawGlassPill(c, 40f, ry, 368f, 60f, cur == i,
-                                    (i + 1) + ". NEW CHARACTER", "", "Empty Save Slot — Create a new Hunter");
+                            drawGlassPill(c, 40f, ry, 368f, 56f, cur == i,
+                                    snum + ". NEW CHARACTER", "", "Empty Save Slot " + snum + " of 15 — Create a new Hunter");
                         }
                     }
-                    drawGlassPill(c, 40f, 304f, 368f, 52f, cur == 3, "OPTIONS / SETTINGS", "", "");
-                    drawGlassPill(c, 40f, 366f, 368f, 52f, cur == 4, "RETURN TO TITLE", "", "");
-                    drawHintBar(c, okLbl + ": SELECT   ·   " + backLbl + ": TITLE   ·   L / R: ROTATE CHARACTER");
+                    drawGlassPill(c, 40f, 308f, 368f, 48f, cur == 3, "OPTIONS / SETTINGS", "", "");
+                    drawGlassPill(c, 40f, 364f, 368f, 48f, cur == 4, "RETURN TO TITLE", "", "");
+                    drawHintBar(c, okLbl + ": SELECT   ·   " + backLbl + ": TITLE   ·   L / R: PAGE 1-5");
                 } else if (pg == 2) {
                     int as = (feInts[5] >= 0 && feInts[5] < 3) ? feInts[5] : 0;
                     int b = 16 + as * 5;
@@ -1846,13 +1896,14 @@ public class MainActivity extends Activity {
                     drawHintBar(c, okLbl + ": CONFIRM   ·   " + backLbl + ": BACK");
                 }
             } else if (gs == 10 || inGameOptions) {
-                drawGlassWindow(c, 28f, 24f, 424f, 474f, inGameOptions ? "PORT SETTINGS · CAMERA & CONTROLS" : "OPTIONS · ANDROID");
+                drawGlassWindow(c, 28f, 20f, 424f, 482f, inGameOptions ? "PORT SETTINGS · CAMERA & CONTROLS" : "OPTIONS · ANDROID");
                 String[][] rows = {
                         {"3D Resolution", resScale > 1 ? (resScale + "x HD") : "1x DS", "Shops always render >=2x crisp"},
                         {"Frame Rate", fpsMode + " FPS", "60 FPS interpolated or 30 FPS native"},
                         {"Graphics API", gpuBackendLabel(gpuBackend), "Active: " + gpuActiveTag(activeGpuBackend)},
                         {"Button Prompts", ctrlStyleLabel(controllerStyle), "Positional (N/S/E/W) for generic pads"},
-                        {"Menu Confirm", confirmSouth ? ("South (" + southLbl + ")") : ("East (" + eastLbl + ")"), "Menus only — combat stays positional"},
+                        {"Confirm & Interact", confirmSouth ? ("Western (" + southLbl + ")") : ("Japanese (" + eastLbl + ")"), "Syncs OK, Talk & Pick Up"},
+                        {"Live Menu Walk", liveMenuWalk ? "ON (PSO/PSU)" : "OFF (Classic)", "Analog walk + D-Pad menus"},
                         {"Camera Auto-Follow", camAutoFollow ? "ON (Classic)" : "OFF (Free)", "Decouple camera from movement"},
                         {"Right-Stick Camera", camRstickSens + "% Speed", "Right-stick horizontal orbit speed"},
                         {"Skip Intro Logos", skipIntro ? "ON" : "OFF", "Boot straight to Title Screen"},
@@ -1861,7 +1912,7 @@ public class MainActivity extends Activity {
                         {inGameOptions ? "Close Settings" : "Return to Select File", inGameOptions ? "RESUME" : "BACK", "Save preferences and continue"}
                 };
                 for (int i = 0; i < rows.length; i++) {
-                    drawGlassPill(c, 40f, 74f + i * 38f, 400f, 35f, optCursor == i, rows[i][0], rows[i][1], "");
+                    drawGlassPill(c, 40f, 68f + i * 35.5f, 400f, 32.5f, optCursor == i, rows[i][0], rows[i][1], "");
                 }
                 // Right-side Live Controller Alignment Diamond Card
                 drawGlassWindow(c, 472f, 28f, 460f, 468f, "CONTROLLER ALIGNMENT CHECK");
@@ -2667,6 +2718,7 @@ public class MainActivity extends Activity {
             nativeSetSingleMode(singleScreen ? 1 : 0, singleSwapped ? 1 : 0);
             nativeSetFpsMode(fpsMode);
             nativeSetCameraOpts(camAutoFollow ? 1 : 0, camRstickSens);
+            nativeSetControlOpts(confirmSouth ? 1 : 0, liveMenuWalk ? 1 : 0);
             int appliedGpu = pendingGpuBackend;
             activeGpuBackend = nativeSetRenderer(appliedGpu);
             startAudioThread();

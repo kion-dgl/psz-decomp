@@ -1929,6 +1929,12 @@ static int g_bm_boss_ground_ticks = 0;
 static int g_bm_pp_spent = 0;
 static int g_bm_seq9_started = 0;
 static int g_bm_seq9_finished = 0;
+static int g_bm_mag_ok = 0;
+
+extern int  FUN_020a8298(void *, void *, int);
+extern int  FUN_020a8b1c(void *);
+extern u32  FUN_020a8f68(void);
+extern int  FUN_0208a094(const void *);
 
 static u32 tick_verify_bossmagic(void) {
     int gs = get_cur_gs();
@@ -1996,6 +2002,32 @@ static u32 tick_verify_bossmagic(void) {
             g_bm_techs_cast++;
             vlogf_ii("[BOSSMAGIC] Cast Technique id=%d (count=%d)", (int)tid, g_bm_techs_cast);
         }
+        if (pl && g_bm_timer == 200 && !g_bm_mag_ok) {
+            /* #66 Mag Feeding + RTC hunger timer verification */
+            u8 mag[16];
+            u8 mate[16];
+            int fi, feeds_ok = 0;
+            u32 w1_before, w1_after, rtc_now;
+            for (fi = 0; fi < 16; fi++) { mag[fi] = 0; mate[fi] = 0; }
+            mag[0] = 0; mag[1] = 17; mag[2] = 0; mag[3] = 0;   /* Lv0 Mag */
+            mate[0] = 3; mate[1] = 0; mate[2] = 0; mate[3] = 0; /* Monomate */
+            w1_before = *(u32 *)(mag + 4);
+            rtc_now = FUN_020a8f68();
+            for (fi = 0; fi < 5; fi++) {
+                if (FUN_020a8298(mag, mate, -1) == 1) feeds_ok++;
+            }
+            w1_after = *(u32 *)(mag + 4);
+            {
+                int hungry_after_5 = FUN_020a8b1c(mag);
+                int feed6 = FUN_020a8298(mag, mate, -1);
+                int lv_after = FUN_0208a094(mag);
+                vlogf_iii("[BOSSMAGIC] MAG FEED CHECK: feeds_ok=%d/5 lv=%d rtc=%d", feeds_ok, lv_after, (int)rtc_now);
+                vlogf_iii("[BOSSMAGIC] MAG FEED CHECK: w1=0x%x->0x%x hungry5=%d", (int)w1_before, (int)w1_after, hungry_after_5);
+                if (feeds_ok == 5 && w1_after != w1_before && hungry_after_5 == 0 && feed6 == 0 && rtc_now >= 86400u) {
+                    g_bm_mag_ok = 1;
+                }
+            }
+        }
         if (pl && g_bm_timer == 760) {
             extern u32 g_psz_tech_exec_count;
             g_bm_pp_spent = (int)g_psz_tech_exec_count;
@@ -2057,7 +2089,8 @@ static u32 tick_verify_bossmagic(void) {
         if (g_bm_timer >= 1650) {
             vlogf_iii("[BOSSMAGIC] SUMMARY: seen=%d flew=%d landed=%d", g_bm_seen_boss, g_bm_boss_flew, g_bm_boss_landed);
             vlogf_iii("[BOSSMAGIC] SUMMARY: seq9_start=%d seq9_done=%d tech_exec=%d", g_bm_seq9_started, g_bm_seq9_finished, g_bm_pp_spent);
-            return (g_bm_seen_boss && g_bm_boss_landed && g_bm_seq9_started && g_bm_seq9_finished && g_bm_techs_cast >= 4 && g_bm_pp_spent >= 4)
+            vlogf_ii("[BOSSMAGIC] SUMMARY: mag_feed_ok=%d tech_cast=%d", g_bm_mag_ok, g_bm_techs_cast);
+            return (g_bm_seen_boss && g_bm_boss_landed && g_bm_seq9_started && g_bm_seq9_finished && g_bm_techs_cast >= 4 && g_bm_pp_spent >= 4 && g_bm_mag_ok)
                    ? VERIFY_DONE_PASS : VERIFY_DONE_FAIL;
         }
         /* Walk forward slightly at start to trigger Reyburn arena fight */

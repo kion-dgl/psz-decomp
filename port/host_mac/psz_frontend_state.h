@@ -95,7 +95,9 @@ typedef struct {
     /* Live Party Member HP Bars (Kai, Sarisa, Ogi, Reve, Co-op) — offsets 488..587 */
     psz_i32_t      party_count; /* 0..3 */
     PszPartyMember party[3];    /* 3 * 32 = 96 bytes */
-} PszFrontendUiState;        /* 588 bytes */
+    /* Extended Save Bank Page (0..4 = 5 pages x 3 slots = 15 character slots) — offset 588 */
+    psz_i32_t      save_page;
+} PszFrontendUiState;        /* 592 bytes */
 
 /* Class ID 0..13 metadata (exact NTR-C24E retail ROM ordering) */
 static const char *const k_psz_class_names[14] = {

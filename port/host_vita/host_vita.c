@@ -60,13 +60,15 @@ void psz_vita_log(const char *msg);
 #define MAX_FNT_BYTES (256u * 1024u)
 #define MAX_FAT_BYTES (256u * 1024u)
 #define MAX_OPEN_FILES 64
-#define SAVE_BYTES    65536u
+#define SAVE_BYTES      65536u
+#define SAVE_EXT_BYTES  131072u
 #define AUDIO_SAMPLES 1024
 
-#define PSZ_DATA_DIR  "ux0:data/psz"
-#define PSZ_SAVE_PATH "ux0:data/psz/psz_save.sav"
-#define PSZ_LOG_PATH  "ux0:data/psz/psz_vita.log"
-#define PSZ_CFG_PATH  "ux0:data/psz/psz_vita.cfg"
+#define PSZ_DATA_DIR      "ux0:data/psz"
+#define PSZ_SAVE_PATH     "ux0:data/psz/psz_save.sav"
+#define PSZ_SAVE_EXT_PATH "ux0:data/psz/psz_save_ext.sav"
+#define PSZ_LOG_PATH      "ux0:data/psz/psz_vita.log"
+#define PSZ_CFG_PATH      "ux0:data/psz/psz_vita.cfg"
 
 typedef struct {
     int in_use;
@@ -95,7 +97,9 @@ static w2c_psz__game  g_game_inst;
 static uint8_t  g_fnt_buf[MAX_FNT_BYTES];
 static uint8_t  g_fat_buf[MAX_FAT_BYTES];
 static uint8_t  g_save_buf[SAVE_BYTES];
+static uint8_t  g_save_ext_buf[SAVE_EXT_BYTES];
 static int      g_save_dirty = 0;
+static int      g_save_ext_dirty = 0;
 
 static uint32_t g_fb_eng1_rgba[DS_W * DS_H];
 static uint32_t g_tmp_behind[DS_W * DS_H];
@@ -128,7 +132,8 @@ static uint64_t  g_fps_win_t0      = 0;
 static uint32_t  g_fps_win_frames  = 0;
 static uint32_t  g_fps_tenths      = 0;
 static int       g_show_fps        = 1;
-static int       g_swap_xo         = 0; /* 0: X=Accept O=Cancel in menus, 1: O=Accept X=Cancel in menus */
+static int       g_swap_xo         = 0; /* 0: Western (X=Confirm+Interact, O=Cancel), 1: Japanese (O=Confirm+Interact, X=Cancel) */
+static int       g_live_menu_walk  = 0; /* 1: PSO/PSU-style left-stick walk while navigating open menus with D-Pad */
 static int       g_cam_auto_follow = 1; /* 1: classic auto-follow behind movement, 0: free manual camera */
 static int       g_cam_rstick_sens = 100; /* 50..200% right-stick orbit speed */
 static int       g_skip_intro      = 0; /* 1: auto-skip GS 14 boot logos straight to Title Screen */
@@ -154,6 +159,9 @@ static void vita_cfg_load(void) {
     if ((p = strstr(buf, "swap_xo=")) != NULL && sscanf(p + 8, "%d", &v) == 1) {
         g_swap_xo = v ? 1 : 0;
     }
+    if ((p = strstr(buf, "live_menu_walk=")) != NULL && sscanf(p + 15, "%d", &v) == 1) {
+        g_live_menu_walk = v ? 1 : 0;
+    }
     if ((p = strstr(buf, "show_fps=")) != NULL && sscanf(p + 9, "%d", &v) == 1) {
         g_show_fps = v ? 1 : 0;
     }
@@ -171,9 +179,9 @@ static void vita_cfg_load(void) {
 static void vita_cfg_save(void) {
     SceUID fd = sceIoOpen(PSZ_CFG_PATH, SCE_O_WRONLY | SCE_O_CREAT | SCE_O_TRUNC, 0777);
     if (fd < 0) return;
-    char buf[224];
-    int n = snprintf(buf, sizeof(buf), "swap_xo=%d\nshow_fps=%d\nskip_intro=%d\ncam_auto_follow=%d\ncam_rstick_sens=%d\n",
-                     g_swap_xo, g_show_fps, g_skip_intro, g_cam_auto_follow, g_cam_rstick_sens);
+    char buf[256];
+    int n = snprintf(buf, sizeof(buf), "swap_xo=%d\nlive_menu_walk=%d\nshow_fps=%d\nskip_intro=%d\ncam_auto_follow=%d\ncam_rstick_sens=%d\n",
+                     g_swap_xo, g_live_menu_walk, g_show_fps, g_skip_intro, g_cam_auto_follow, g_cam_rstick_sens);
     if (n > 0) sceIoWrite(fd, buf, (SceSize)n);
     sceIoClose(fd);
 }
@@ -289,20 +297,35 @@ static int vita_rom_read(struct w2c_env *env, uint32_t off, void *dst, uint32_t 
 
 static void vita_save_load(void) {
     memset(g_save_buf, 0xff, sizeof(g_save_buf));
+    memset(g_save_ext_buf, 0xff, sizeof(g_save_ext_buf));
     SceUID fd = sceIoOpen(PSZ_SAVE_PATH, SCE_O_RDONLY, 0);
     if (fd >= 0) {
         sceIoRead(fd, g_save_buf, sizeof(g_save_buf));
         sceIoClose(fd);
     }
+    fd = sceIoOpen(PSZ_SAVE_EXT_PATH, SCE_O_RDONLY, 0);
+    if (fd >= 0) {
+        sceIoRead(fd, g_save_ext_buf, sizeof(g_save_ext_buf));
+        sceIoClose(fd);
+    }
 }
 
 static void vita_save_flush(void) {
-    if (!g_save_dirty) return;
-    SceUID fd = sceIoOpen(PSZ_SAVE_PATH, SCE_O_WRONLY | SCE_O_CREAT | SCE_O_TRUNC, 0777);
-    if (fd >= 0) {
-        sceIoWrite(fd, g_save_buf, sizeof(g_save_buf));
-        sceIoClose(fd);
-        g_save_dirty = 0;
+    if (g_save_dirty) {
+        SceUID fd = sceIoOpen(PSZ_SAVE_PATH, SCE_O_WRONLY | SCE_O_CREAT | SCE_O_TRUNC, 0777);
+        if (fd >= 0) {
+            sceIoWrite(fd, g_save_buf, sizeof(g_save_buf));
+            sceIoClose(fd);
+            g_save_dirty = 0;
+        }
+    }
+    if (g_save_ext_dirty) {
+        SceUID fd = sceIoOpen(PSZ_SAVE_EXT_PATH, SCE_O_WRONLY | SCE_O_CREAT | SCE_O_TRUNC, 0777);
+        if (fd >= 0) {
+            sceIoWrite(fd, g_save_ext_buf, sizeof(g_save_ext_buf));
+            sceIoClose(fd);
+            g_save_ext_dirty = 0;
+        }
     }
 }
 
@@ -1349,23 +1372,40 @@ static void render_vita_overlays(uint32_t *fb, const PszFrontendUiState *fe, uin
 
     if (fe->gs == 3) {
         if (fe->page_id == 0) {
-            draw_psz_win(fb, 24, 28, 412, 376, "SELECT FILE");
+            int spg = (fe->save_page >= 0 && fe->save_page < 5) ? fe->save_page : 0;
+            char sf_hdr[48];
+            snprintf(sf_hdr, sizeof(sf_hdr), "SELECT FILE - PAGE %d / 5", spg + 1);
+            draw_psz_win(fb, 24, 24, 412, 392, sf_hdr);
+            /* 5-page (15-slot) bank bar */
+            for (int pi = 0; pi < 5; pi++) {
+                int tx = 34 + pi * 79;
+                int act = (pi == spg);
+                fb_fill_rect(fb, tx, 64, 75, 18, act ? 42 : 216, act ? 132 : 228, act ? 210 : 242, act ? 245 : 220);
+                fb_draw_rect(fb, tx, 64, 75, 18, act ? 148 : 140, act ? 220 : 168, act ? 255 : 196, 235);
+                char tl[12];
+                snprintf(tl, sizeof(tl), "%d-%d", pi * 3 + 1, pi * 3 + 3);
+                int tw = fb_text_width(tl, 1);
+                fb_draw_text(fb, tx + (75 - tw) / 2, 70, 1,
+                             act ? 255 : 40, act ? 255 : 60, act ? 255 : 90, 255, tl);
+            }
             for (int i = 0; i < 3; i++) {
                 char l[48], r[24], s[48];
+                int snum = spg * 3 + i + 1;
                 if (fe->slots[i].occupied) {
                     const char *cn = (fe->slots[i].class_id >= 0 && fe->slots[i].class_id < 14) ? kClassNames[fe->slots[i].class_id] : "HUNTER";
-                    snprintf(l, sizeof(l), "%d. %s", i + 1, fe->slots[i].name[0] ? fe->slots[i].name : "HUNTER");
+                    snprintf(l, sizeof(l), "%d. %s", snum, fe->slots[i].name[0] ? fe->slots[i].name : "HUNTER");
                     snprintf(r, sizeof(r), "LV %d", fe->slots[i].level > 0 ? fe->slots[i].level : 1);
                     snprintf(s, sizeof(s), "%s  %d MST", cn, fe->slots[i].meseta);
-                    draw_psz_pill(fb, 34, 74 + i * 58, 392, 50, fe->cursor == i, l, r, s);
+                    draw_psz_pill(fb, 34, 88 + i * 56, 392, 48, fe->cursor == i, l, r, s);
                 } else {
-                    snprintf(l, sizeof(l), "%d. NEW CHARACTER", i + 1);
-                    draw_psz_pill(fb, 34, 74 + i * 58, 392, 50, fe->cursor == i, l, "", "EMPTY SAVE SLOT");
+                    snprintf(l, sizeof(l), "%d. NEW CHARACTER", snum);
+                    snprintf(s, sizeof(s), "EMPTY SAVE SLOT %d OF 15", snum);
+                    draw_psz_pill(fb, 34, 88 + i * 56, 392, 48, fe->cursor == i, l, "", s);
                 }
             }
-            draw_psz_pill(fb, 34, 252, 392, 42, fe->cursor == 3, "OPTIONS", "", "");
-            draw_psz_pill(fb, 34, 302, 392, 42, fe->cursor == 4, "RETURN TO TITLE", "", "");
-            draw_hint_bar(fb, "X: SELECT   O: TITLE   L/R: ROTATE");
+            draw_psz_pill(fb, 34, 260, 392, 40, fe->cursor == 3, "OPTIONS", "", "");
+            draw_psz_pill(fb, 34, 308, 392, 40, fe->cursor == 4, "RETURN TO TITLE", "", "");
+            draw_hint_bar(fb, "X: SELECT   O: TITLE   L/R: PAGE 1-5");
             return;
         }
         if (fe->page_id == 2) {
@@ -1496,20 +1536,22 @@ static void render_vita_overlays(uint32_t *fb, const PszFrontendUiState *fe, uin
     }
 
     if (fe->gs == 10 || g_vita_in_game_opt) {
-        draw_psz_win(fb, 24, 20, 500, 412, g_vita_in_game_opt ? "PORT SETTINGS - PS VITA" : "OPTIONS");
-        const char *xo_val   = g_swap_xo         ? "< O / X >"          : "< X / O >";
+        draw_psz_win(fb, 24, 16, 520, 444, g_vita_in_game_opt ? "PORT SETTINGS - PS VITA" : "OPTIONS");
+        const char *xo_val   = g_swap_xo         ? "< JAPANESE (O) >"   : "< WESTERN (X) >";
+        const char *lmw_val  = g_live_menu_walk  ? "< ON (PSO/PSU) >"   : "< OFF (CLASSIC) >";
         const char *cam_val  = g_cam_auto_follow ? "< ON (CLASSIC) >"   : "< OFF (FREE) >";
         char sens_val[32];
         snprintf(sens_val, sizeof(sens_val), "< %d%% >", g_cam_rstick_sens);
         const char *skip_val = g_skip_intro      ? "< ON >"             : "< OFF >";
         const char *fps_val  = g_show_fps        ? "< SHOW >"           : "< HIDE >";
         const char *back_lbl = g_swap_xo         ? "X: BACK"            : "O: BACK";
-        draw_psz_pill(fb, 34, 68,  480, 48, g_vita_opt_cur == 0, "MENU ACCEPT / CANCEL",  xo_val,   "MENUS ONLY - COMBAT STAYS SQ/X/O");
-        draw_psz_pill(fb, 34, 122, 480, 44, g_vita_opt_cur == 1, "CAMERA AUTO-FOLLOW",    cam_val,  "");
-        draw_psz_pill(fb, 34, 172, 480, 44, g_vita_opt_cur == 2, "RIGHT-STICK CAMERA",    sens_val, "");
-        draw_psz_pill(fb, 34, 222, 480, 44, g_vita_opt_cur == 3, "SKIP INTRO LOGOS",      skip_val, "");
-        draw_psz_pill(fb, 34, 272, 480, 44, g_vita_opt_cur == 4, "FPS COUNTER",           fps_val,  "");
-        draw_psz_pill(fb, 34, 322, 480, 44, g_vita_opt_cur == 5,
+        draw_psz_pill(fb, 34, 62,  500, 46, g_vita_opt_cur == 0, "CONFIRM & INTERACT",    xo_val,   "X=OK/TALK/PICKUP (WESTERN) OR O (JP)");
+        draw_psz_pill(fb, 34, 114, 500, 46, g_vita_opt_cur == 1, "LIVE MENU WALK",        lmw_val,  "WALK WITH STICK WHILE D-PAD NAVS MENU");
+        draw_psz_pill(fb, 34, 166, 500, 42, g_vita_opt_cur == 2, "CAMERA AUTO-FOLLOW",    cam_val,  "");
+        draw_psz_pill(fb, 34, 214, 500, 42, g_vita_opt_cur == 3, "RIGHT-STICK CAMERA",    sens_val, "");
+        draw_psz_pill(fb, 34, 262, 500, 42, g_vita_opt_cur == 4, "SKIP INTRO LOGOS",      skip_val, "");
+        draw_psz_pill(fb, 34, 310, 500, 42, g_vita_opt_cur == 5, "FPS COUNTER",           fps_val,  "");
+        draw_psz_pill(fb, 34, 358, 500, 42, g_vita_opt_cur == 6,
                       g_vita_in_game_opt ? "CLOSE SETTINGS" : "RETURN TO SELECT FILE", back_lbl, "");
         draw_hint_bar(fb, g_swap_xo
             ? "UP/DOWN: MOVE   LEFT/RIGHT/O: CHANGE   X: BACK"
@@ -2237,43 +2279,52 @@ static void poll_vita_input(struct w2c_env *env) {
 
         uint32_t btn_accept = g_swap_xo ? SCE_CTRL_CIRCLE : SCE_CTRL_CROSS;
         uint32_t btn_cancel = g_swap_xo ? SCE_CTRL_CROSS  : SCE_CTRL_CIRCLE;
-        if ((newly & SCE_CTRL_UP)   || (snew & 1)) g_vita_opt_cur = (g_vita_opt_cur + 5) % 6;
-        if ((newly & SCE_CTRL_DOWN) || (snew & 2)) g_vita_opt_cur = (g_vita_opt_cur + 1) % 6;
+        if ((newly & SCE_CTRL_UP)   || (snew & 1)) g_vita_opt_cur = (g_vita_opt_cur + 6) % 7;
+        if ((newly & SCE_CTRL_DOWN) || (snew & 2)) g_vita_opt_cur = (g_vita_opt_cur + 1) % 7;
         int dir = ((newly & SCE_CTRL_LEFT) || (snew & 4)) ? -1 : 1;
         int do_toggle = ((newly & (SCE_CTRL_LEFT | SCE_CTRL_RIGHT | btn_accept)) != 0u) || ((snew & (4 | 8)) != 0);
         if (do_toggle) {
             if (g_vita_opt_cur == 0) {
                 g_swap_xo = !g_swap_xo;
+                w2c_psz__game_psz_port_set_control_opts(&g_game_inst, (u32)(!g_swap_xo), (u32)g_live_menu_walk);
                 vita_cfg_save();
-                snprintf(g_toast_msg, sizeof(g_toast_msg), "MENU ACCEPT: %s   CANCEL: %s",
-                         g_swap_xo ? "O" : "X", g_swap_xo ? "X" : "O");
+                snprintf(g_toast_msg, sizeof(g_toast_msg), "CONFIRM & INTERACT: %s",
+                         g_swap_xo ? "JAPANESE (O)" : "WESTERN (X)");
                 g_toast_frames = 75;
             } else if (g_vita_opt_cur == 1) {
+                g_live_menu_walk = !g_live_menu_walk;
+                w2c_psz__game_psz_port_set_control_opts(&g_game_inst, (u32)(!g_swap_xo), (u32)g_live_menu_walk);
+                vita_cfg_save();
+                snprintf(g_toast_msg, sizeof(g_toast_msg), "LIVE MENU WALK: %s", g_live_menu_walk ? "ON (PSO/PSU)" : "OFF");
+                g_toast_frames = 60;
+            } else if (g_vita_opt_cur == 2) {
                 g_cam_auto_follow = !g_cam_auto_follow;
                 w2c_psz__game_psz_port_set_camera_opts(&g_game_inst, (u32)g_cam_auto_follow, (u32)g_cam_rstick_sens);
+    w2c_psz__game_psz_port_set_control_opts(&g_game_inst, (u32)(!g_swap_xo), (u32)g_live_menu_walk);
                 vita_cfg_save();
                 snprintf(g_toast_msg, sizeof(g_toast_msg), "CAMERA AUTO-FOLLOW: %s", g_cam_auto_follow ? "ON" : "OFF (FREE)");
                 g_toast_frames = 60;
-            } else if (g_vita_opt_cur == 2) {
+            } else if (g_vita_opt_cur == 3) {
                 static const int k_sens[6] = { 50, 75, 100, 125, 150, 200 };
                 int idx = 2;
                 for (int si = 0; si < 6; si++) if (k_sens[si] == g_cam_rstick_sens) { idx = si; break; }
                 g_cam_rstick_sens = k_sens[(idx + dir + 6) % 6];
                 w2c_psz__game_psz_port_set_camera_opts(&g_game_inst, (u32)g_cam_auto_follow, (u32)g_cam_rstick_sens);
+    w2c_psz__game_psz_port_set_control_opts(&g_game_inst, (u32)(!g_swap_xo), (u32)g_live_menu_walk);
                 vita_cfg_save();
                 snprintf(g_toast_msg, sizeof(g_toast_msg), "RIGHT-STICK CAMERA: %d%%", g_cam_rstick_sens);
                 g_toast_frames = 60;
-            } else if (g_vita_opt_cur == 3) {
+            } else if (g_vita_opt_cur == 4) {
                 g_skip_intro = !g_skip_intro;
                 vita_cfg_save();
                 snprintf(g_toast_msg, sizeof(g_toast_msg), "SKIP INTRO LOGOS: %s", g_skip_intro ? "ON" : "OFF");
                 g_toast_frames = 60;
-            } else if (g_vita_opt_cur == 4) {
+            } else if (g_vita_opt_cur == 5) {
                 g_show_fps = !g_show_fps;
                 vita_cfg_save();
                 snprintf(g_toast_msg, sizeof(g_toast_msg), "FPS COUNTER: %s", g_show_fps ? "SHOW" : "HIDE");
                 g_toast_frames = 60;
-            } else if (g_vita_opt_cur == 5 && (newly & btn_accept)) {
+            } else if (g_vita_opt_cur == 6 && (newly & btn_accept)) {
                 if (g_vita_in_game_opt) g_vita_in_game_opt = 0;
                 else s_opt_exit_frames = 5;
             }
@@ -2536,12 +2587,27 @@ static void poll_vita_input(struct w2c_env *env) {
             if (ly < -127) ly = -127; else if (ly > 127) ly = 127;
             if (rx < -127) rx = -127; else if (rx > 127) rx = 127;
             int in_free_roam = (g_fe.gs == 1 && g_fe.hud_id <= 0 && !g_single_swapped);
+            int live_walk_menu = 0;
+            if (g_live_menu_walk && !g_single_swapped && g_fe.gs == 1) {
+                int h = g_fe.hud_id;
+                if (h == 1 || h == 3 || h == 4 || h == 5 || h == 6 ||
+                    h == 8 || h == 9 || h == 11 || h == 13 || h == 17) {
+                    live_walk_menu = 1;
+                }
+            }
             int dpad_held = (b & (SCE_CTRL_UP | SCE_CTRL_DOWN | SCE_CTRL_LEFT | SCE_CTRL_RIGHT)) != 0;
             if (in_free_roam) {
                 if (!dpad_held && (lx * lx + ly * ly) >= 26 * 26) {
                     alx = lx;
                     aly = ly;
                     ki &= ~(1u << 6); /* Hold consistent move trigger; FUN_0203d388 uses exact 360 deg (lx, ly) with cardinal snap */
+                }
+                if (rx >= 24 || rx <= -24) arx = rx;
+            } else if (live_walk_menu) {
+                /* #69 PSO/PSU-style Live Menu Walk: Left Stick walks character, D-Pad navigates open menu! */
+                if ((lx * lx + ly * ly) >= 26 * 26) {
+                    alx = lx;
+                    aly = ly;
                 }
                 if (rx >= 24 || rx <= -24) arx = rx;
             } else if ((lx * lx + ly * ly) >= 52 * 52) {
@@ -2763,6 +2829,13 @@ static void present_vita_frame_ex(struct w2c_env *env, int is_midpoint) {
             vita_save_flush();
         }
     }
+    if (g_save_ext_dirty > 0) {
+        g_save_ext_dirty--;
+        if (g_save_ext_dirty == 0) {
+            g_save_ext_dirty = 1;
+            vita_save_flush();
+        }
+    }
     g_last_present_us = sceKernelGetProcessTimeWide();
     g_pres_us_frame += (uint32_t)(g_last_present_us - t_ren0);
     env->frame_count++;
@@ -2923,18 +2996,31 @@ u32 w2c_env_psz_host_debug_flags(struct w2c_env *env) { (void)env; return 0; }
 u32 w2c_env_psz_host_overlay_load(struct w2c_env *env, u32 ov_id) { (void)env; (void)ov_id; return 1; }
 
 u32 w2c_env_psz_host_save_read(struct w2c_env *env, u32 off, u32 dst_ptr, u32 len) {
-    if (off >= SAVE_BYTES) return 0;
-    if (off + len > SAVE_BYTES) len = SAVE_BYTES - off;
     uint8_t *dst = mem_ptr(env, dst_ptr);
     if (!dst) return 0;
+    if (off >= SAVE_BYTES) {
+        u32 eoff = off - SAVE_BYTES;
+        if (eoff >= SAVE_EXT_BYTES) return 0;
+        if (eoff + len > SAVE_EXT_BYTES) len = SAVE_EXT_BYTES - eoff;
+        memcpy(dst, g_save_ext_buf + eoff, len);
+        return len;
+    }
+    if (off + len > SAVE_BYTES) len = SAVE_BYTES - off;
     memcpy(dst, g_save_buf + off, len);
     return len;
 }
 u32 w2c_env_psz_host_save_write(struct w2c_env *env, u32 off, u32 src_ptr, u32 len) {
-    if (off >= SAVE_BYTES) return 0;
-    if (off + len > SAVE_BYTES) len = SAVE_BYTES - off;
     const uint8_t *src = mem_ptr(env, src_ptr);
     if (!src) return 0;
+    if (off >= SAVE_BYTES) {
+        u32 eoff = off - SAVE_BYTES;
+        if (eoff >= SAVE_EXT_BYTES) return 0;
+        if (eoff + len > SAVE_EXT_BYTES) len = SAVE_EXT_BYTES - eoff;
+        memcpy(g_save_ext_buf + eoff, src, len);
+        g_save_ext_dirty = 15;
+        return len;
+    }
+    if (off + len > SAVE_BYTES) len = SAVE_BYTES - off;
     memcpy(g_save_buf + off, src, len);
     g_save_dirty = 15; /* Coalesce burst EEPROM chunk writes into one single SD flush */
     return len;
@@ -3270,6 +3356,7 @@ static int boot_psz_from_rom(SceUID rom_fd, uint32_t rom_size) {
     }
     psz_vita_log("[vita] Relocations applied; booting Phantasy Star Zero...\n");
     w2c_psz__game_psz_port_set_camera_opts(&g_game_inst, (u32)g_cam_auto_follow, (u32)g_cam_rstick_sens);
+    w2c_psz__game_psz_port_set_control_opts(&g_game_inst, (u32)(!g_swap_xo), (u32)g_live_menu_walk);
     u32 ok = w2c_psz__game_psz_boot_init(&g_game_inst);
     return (ok == 1u) ? 1 : -10;
 }
@@ -3324,7 +3411,7 @@ int main(int argc, char *argv[]) {
     show_status_screen("PHANTASY STAR ZERO - LOADING",
                        "DECOMPRESSING ARM9 + 32 OVERLAYS...",
                        rom_path,
-                       "SINGLE-SCREEN PS VITA EDITION V0.8.0",
+                       "SINGLE-SCREEN PS VITA EDITION V0.9.0",
                        "PLEASE WAIT...");
 
     g_aud_mtx = sceKernelCreateMutex("psz_aud_mtx", 0, 0, NULL);

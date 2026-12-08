@@ -234,37 +234,64 @@ static int psz_draw_single_screen_frontend(SDL_Renderer *ren, SDL_Rect vp,
     /* ---- 2. SELECT FILE / SELECT MODE (GS 3 / ov014) ---- */
     if (st->gs == 3) {
         if (st->page_id == 0) {
-            fe_draw_psz_window(ren, card_x, card_y, card_w, card_h, tsc, "SELECT FILE");
-            int row_h = (card_h - rib_h - 60) / 5;
-            if (row_h > 62) row_h = 62;
-            if (row_h < 38) row_h = 38;
+            int spg = (st->save_page >= 0 && st->save_page < 5) ? st->save_page : 0;
+            char sf_title[64];
+            snprintf(sf_title, sizeof(sf_title), "SELECT FILE  -  PAGE %d / 5", spg + 1);
+            fe_draw_psz_window(ren, card_x, card_y, card_w, card_h, tsc, sf_title);
+
+            /* 5-Page (15-Slot) Bank Selector Bar (L / R switches pages) */
+            {
+                int tab_h = 20;
+                int tab_gap = 6;
+                int tab_w = (inner_w - tab_gap * 4) / 5;
+                for (int pi = 0; pi < 5; pi++) {
+                    int tx = inner_x + pi * (tab_w + tab_gap);
+                    int active = (pi == spg);
+                    fe_fill_rect(ren, tx, cur_y, tab_w, tab_h,
+                                 active ? 42 : 216, active ? 132 : 228, active ? 210 : 242,
+                                 active ? 245 : 215);
+                    fe_draw_rect(ren, tx, cur_y, tab_w, tab_h,
+                                 active ? 148 : 140, active ? 220 : 168, active ? 255 : 196, 235);
+                    char tlbl[16];
+                    snprintf(tlbl, sizeof(tlbl), "%d-%d", pi * 3 + 1, pi * 3 + 3);
+                    int tw = psz_ui_text_width(tlbl, 1);
+                    psz_ui_draw_text(ren, tx + (tab_w - tw) / 2, cur_y + (tab_h - 7) / 2, 1,
+                                     active ? 255 : 44, active ? 255 : 64, active ? 255 : 92, 255, tlbl);
+                }
+                cur_y += tab_h + 7;
+            }
+
+            int row_h = (card_h - rib_h - 88) / 5;
+            if (row_h > 58) row_h = 58;
+            if (row_h < 34) row_h = 34;
 
             for (int i = 0; i < 3; i++) {
                 const PszFrontendSlot *sl = &st->slots[i];
+                int slot_num = spg * 3 + i + 1;
                 char left[48], right[32], sub[64];
                 if (sl->occupied) {
-                    snprintf(left, sizeof(left), "%d. %s", i + 1, sl->name[0] ? sl->name : "HUNTER");
+                    snprintf(left, sizeof(left), "%d. %s", slot_num, sl->name[0] ? sl->name : "HUNTER");
                     snprintf(right, sizeof(right), "LV %d", sl->level > 0 ? sl->level : 1);
                     snprintf(sub, sizeof(sub), "%s  (%s %s)",
                              psz_class_name_safe(sl->class_id),
                              psz_class_race_safe(sl->class_id),
                              psz_class_arch_safe(sl->class_id));
                 } else {
-                    snprintf(left, sizeof(left), "%d. NEW CHARACTER", i + 1);
+                    snprintf(left, sizeof(left), "%d. NEW CHARACTER", slot_num);
                     right[0] = '\0';
-                    snprintf(sub, sizeof(sub), "Empty Save Slot - Create a new Hunter");
+                    snprintf(sub, sizeof(sub), "Empty Save Slot %d of 15 - Create a new Hunter", slot_num);
                 }
                 fe_draw_pill(ren, inner_x, cur_y, inner_w, row_h, st->cursor == i, tsc, left, right, sub);
-                cur_y += row_h + 7;
+                cur_y += row_h + 6;
             }
-            cur_y += 4;
-            int aux_h = (row_h > 44) ? 40 : 34;
+            cur_y += 3;
+            int aux_h = (row_h > 42) ? 38 : 32;
             fe_draw_pill(ren, inner_x, cur_y, inner_w, aux_h, st->cursor == 3, tsc, "OPTIONS / VISUAL CHAT", NULL, NULL);
-            cur_y += aux_h + 7;
+            cur_y += aux_h + 6;
             fe_draw_pill(ren, inner_x, cur_y, inner_w, aux_h, st->cursor == 4, tsc, "RETURN TO TITLE", NULL, NULL);
 
             const PszHintItem hints[4] = {
-                { ok_ic, "SELECT" }, { back_ic, "TITLE" }, { PSZ_PROMPT_L, "ROTATE" }, { PSZ_PROMPT_R, "ROTATE" }
+                { ok_ic, "SELECT" }, { back_ic, "TITLE" }, { PSZ_PROMPT_L, "PREV PAGE" }, { PSZ_PROMPT_R, "NEXT PAGE" }
             };
             fe_draw_hint_bar(ren, vp, prompts, plat, hints, 4);
             return 1;
@@ -860,9 +887,10 @@ static void psz_draw_desktop_start_submenu_chrome(SDL_Renderer *ren, SDL_Rect vp
 }
 
 /* Draw positional button badges (West / South / East) anchored on the 3 Action Palette octagons.
- * Combat Action Palette is ALWAYS positional: Xbox = X/A/B, PS = Sq/X/O, Switch = Y/B/A, Pos = W/S/E! */
+ * Combat Action Palette is ALWAYS positional: Xbox = X/A/B, PS = Sq/X/O, Switch = Y/B/A, Pos = W/S/E!
+ * On Keyboard mode, when a contextual NPC/item target is in range, also shows [E] INTERACT. */
 static void psz_draw_desktop_palette_badges(SDL_Renderer *ren, SDL_Rect vp, SDL_Texture *prompts[4][8],
-                                            int plat, int pal_page) {
+                                            int plat, int pal_page, int ctx_active) {
     static const int k_slot_icons[3] = { PSZ_PROMPT_WEST, PSZ_PROMPT_SOUTH, PSZ_PROMPT_EAST };
     /* Exact percentage centers over the 3 DS Action Palette octagons (matching Web HUD) */
     static const int k_px[3] = { 754, 821, 888 }; /* per-mille of vp.w */
@@ -879,6 +907,17 @@ static void psz_draw_desktop_palette_badges(SDL_Renderer *ren, SDL_Rect vp, SDL_
         fe_draw_rect(ren, bx - 2, by - 2, sz + 4, sz + 4,
                      pal_page == 1 ? 248 : 108, pal_page == 1 ? 184 : 204, pal_page == 1 ? 48 : 255, 235);
         psz_draw_prompt_icon(ren, prompts, plat, k_slot_icons[i], bx, by, sz);
+    }
+    if (ctx_active && plat == PSZ_PROMPT_PLAT_KB) {
+        const char *msg = "[E] INTERACT";
+        int tw = psz_ui_text_width(msg, 1);
+        int pw = tw + 14;
+        int ph = 18;
+        int px = vp.x + (vp.w * 821) / 1000 - pw / 2;
+        int py = vp.y + (vp.h * 762) / 1000 - ph;
+        fe_fill_rect(ren, px, py, pw, ph, 14, 34, 62, 228);
+        fe_draw_rect(ren, px, py, pw, ph, 96, 224, 255, 240);
+        psz_ui_draw_text(ren, px + 7, py + 5, 1, 238, 252, 255, 255, msg);
     }
 }
 
@@ -1639,7 +1678,7 @@ static void psz_draw_desktop_shop_chrome(SDL_Renderer *ren, SDL_Rect vp, SDL_Tex
 
 /* Custom Desktop Single-Screen Options Menu (GS 10 / Title -> Select File -> Options) */
 static void psz_draw_desktop_options(SDL_Renderer *ren, SDL_Rect vp, SDL_Texture *prompts[4][8],
-                                     int plat, int confirm_south, int cursor,
+                                     int plat, int confirm_south, int live_menu_walk, int cursor,
                                      int screen_mode, int aspect_mode, int ctrl_style,
                                      int res_scale, int fps_mode, int gpu_backend,
                                      int skip_intro, int cam_auto_follow, int cam_rstick_sens,
@@ -1647,9 +1686,9 @@ static void psz_draw_desktop_options(SDL_Renderer *ren, SDL_Rect vp, SDL_Texture
     SDL_SetRenderDrawBlendMode(ren, SDL_BLENDMODE_BLEND);
     int tsc = (vp.h >= 620) ? 2 : 1;
     int margin = (vp.w >= 900) ? 26 : 14;
-    int card_w = (vp.w * 56) / 100;
-    if (card_w < 390) card_w = 390;
-    if (card_w > 620) card_w = 620;
+    int card_w = (vp.w * 58) / 100;
+    if (card_w < 410) card_w = 410;
+    if (card_w > 640) card_w = 640;
     int card_x = vp.x + margin;
     int card_y = vp.y + margin;
     int card_h = vp.h - margin * 2 - 44;
@@ -1657,9 +1696,10 @@ static void psz_draw_desktop_options(SDL_Renderer *ren, SDL_Rect vp, SDL_Texture
     int rib_h = 24 + tsc * 6;
     fe_draw_psz_window(ren, card_x, card_y, card_w, card_h, tsc, "OPTIONS - CONTROLS, CAMERA & DISPLAY");
 
-    const char *labels[11] = {
+    const char *labels[12] = {
         "BUTTON PROMPTS",
-        "MENU CONFIRM BUTTON",
+        "CONFIRM & INTERACT",
+        "LIVE MENU WALK",
         "CAMERA AUTO-FOLLOW",
         "RIGHT-STICK CAMERA",
         "SKIP INTRO LOGOS",
@@ -1670,28 +1710,29 @@ static void psz_draw_desktop_options(SDL_Renderer *ren, SDL_Rect vp, SDL_Texture
         "ASPECT RATIO",
         "RETURN TO SELECT FILE"
     };
-    char vals[11][64];
+    char vals[12][64];
     snprintf(vals[0], 64, "< %s >", psz_ctrl_label(ctrl_style));
-    snprintf(vals[1], 64, "< %s >", confirm_south ? "SOUTH (XBOX A / PS X)" : "EAST (SWITCH A / PS O)");
-    snprintf(vals[2], 64, "< %s >", cam_auto_follow ? "ON (CLASSIC)" : "OFF (FREE CAMERA)");
-    snprintf(vals[3], 64, "< %d%% SPEED >", cam_rstick_sens > 0 ? cam_rstick_sens : 100);
-    snprintf(vals[4], 64, "< %s >", skip_intro ? "ON" : "OFF");
-    snprintf(vals[5], 64, "< %dX HD >", res_scale);
-    snprintf(vals[6], 64, "< %d FPS >", fps_mode == 60 ? 60 : 30);
-    snprintf(vals[7], 64, "< %s [%s] >", psz_gpu_label(gpu_backend), gpu_tag ? gpu_tag : "AUTO");
-    snprintf(vals[8], 64, "< %s >", psz_layout_label(screen_mode));
-    snprintf(vals[9], 64, "< %s >", psz_aspect_label(aspect_mode));
-    snprintf(vals[10], 64, "SAVE & BACK");
+    snprintf(vals[1], 64, "< %s >", confirm_south ? "WESTERN (SOUTH = OK/INTERACT)" : "JAPANESE (EAST = OK/INTERACT)");
+    snprintf(vals[2], 64, "< %s >", live_menu_walk ? "ON (ANALOG WALK + D-PAD MENU)" : "OFF (CLASSIC)");
+    snprintf(vals[3], 64, "< %s >", cam_auto_follow ? "ON (CLASSIC)" : "OFF (FREE CAMERA)");
+    snprintf(vals[4], 64, "< %d%% SPEED >", cam_rstick_sens > 0 ? cam_rstick_sens : 100);
+    snprintf(vals[5], 64, "< %s >", skip_intro ? "ON" : "OFF");
+    snprintf(vals[6], 64, "< %dX HD >", res_scale);
+    snprintf(vals[7], 64, "< %d FPS >", fps_mode == 60 ? 60 : 30);
+    snprintf(vals[8], 64, "< %s [%s] >", psz_gpu_label(gpu_backend), gpu_tag ? gpu_tag : "AUTO");
+    snprintf(vals[9], 64, "< %s >", psz_layout_label(screen_mode));
+    snprintf(vals[10], 64, "< %s >", psz_aspect_label(aspect_mode));
+    snprintf(vals[11], 64, "SAVE & BACK");
 
     int inner_x = card_x + 12;
     int inner_w = card_w - 24;
     int cur_y = card_y + 12 + rib_h;
     int avail_h = card_h - rib_h - 24;
-    int row_h = (avail_h - 10 * 3) / 11;
-    if (row_h < 22) row_h = 22;
-    if (row_h > 40) row_h = 40;
+    int row_h = (avail_h - 11 * 3) / 12;
+    if (row_h < 20) row_h = 20;
+    if (row_h > 38) row_h = 38;
 
-    for (int i = 0; i < 11; i++) {
+    for (int i = 0; i < 12; i++) {
         fe_draw_pill(ren, inner_x, cur_y, inner_w, row_h, cursor == i,
                      (row_h >= 34 && tsc == 2) ? 2 : 1, labels[i], vals[i], NULL);
         cur_y += row_h + 3;

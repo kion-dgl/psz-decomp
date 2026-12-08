@@ -1125,29 +1125,63 @@ u32 w2c_env_psz_host_fs_size(struct w2c_env *env, u32 h) {
 u32 w2c_env_psz_host_fs_tell(struct w2c_env *env, u32 h) { return (h & 0x40000000u) ? env->rom_seek_pos : 0u; }
 u32 w2c_env_psz_host_debug_flags(struct w2c_env *env) { (void)env; return 0u; }
 u32 w2c_env_psz_host_overlay_load(struct w2c_env *env, u32 oid) { (void)env; (void)oid; return 1u; }
+static void android_build_ext_save_path(const struct w2c_env *env, char *out, size_t cap) {
+    const char *base = (env && env->save_path[0]) ? env->save_path : "psz_save.sav";
+    const char *dot = strrchr(base, '.');
+    const char *sl = strrchr(base, '/');
+    if (dot && (!sl || dot > sl)) {
+        size_t pfx = (size_t)(dot - base);
+        if (pfx + 9 < cap) {
+            memcpy(out, base, pfx);
+            snprintf(out + pfx, cap - pfx, "_ext.sav");
+            return;
+        }
+    }
+    snprintf(out, cap, "%s.ext", base);
+}
+
 u32 w2c_env_psz_host_save_read(struct w2c_env *env, u32 off, u32 dst_ptr, u32 len) {
     uint8_t *dst = mem_ptr(env, dst_ptr);
     if (!dst) return 0;
-    FILE *f = fopen(env->save_path, "rb");
+    char ext_path[512];
+    const char *spath = env->save_path;
+    u32 foff = off;
+    if (off >= 0x10000u) {
+        android_build_ext_save_path(env, ext_path, sizeof(ext_path));
+        spath = ext_path;
+        foff = off - 0x10000u;
+    }
+    FILE *f = fopen(spath, "rb");
     if (!f) { memset(dst, 0xff, len); return len; }
-    fseek(f, off, SEEK_SET);
+    fseek(f, (long)foff, SEEK_SET);
     size_t n = fread(dst, 1, len, f);
+    if (n < len) memset(dst + n, 0xff, len - n);
     fclose(f);
-    return (u32)n;
+    return len;
 }
 u32 w2c_env_psz_host_save_write(struct w2c_env *env, u32 off, u32 src_ptr, u32 len) {
     const uint8_t *src = mem_ptr(env, src_ptr);
     if (!src) return 0;
-    FILE *f = fopen(env->save_path, "r+b");
+    char ext_path[512];
+    const char *spath = env->save_path;
+    u32 foff = off;
+    int init_pages = 16;
+    if (off >= 0x10000u) {
+        android_build_ext_save_path(env, ext_path, sizeof(ext_path));
+        spath = ext_path;
+        foff = off - 0x10000u;
+        init_pages = 32;
+    }
+    FILE *f = fopen(spath, "r+b");
     if (!f) {
-        f = fopen(env->save_path, "w+b");
+        f = fopen(spath, "w+b");
         if (!f) return 0;
         uint8_t blank[4096];
         memset(blank, 0xff, sizeof(blank));
-        for (int i = 0; i < 16; i++) fwrite(blank, 1, sizeof(blank), f);
+        for (int i = 0; i < init_pages; i++) fwrite(blank, 1, sizeof(blank), f);
         fflush(f);
     }
-    fseek(f, off, SEEK_SET);
+    fseek(f, (long)foff, SEEK_SET);
     size_t n = fwrite(src, 1, len, f);
     fclose(f);
     return (u32)n;
@@ -1572,9 +1606,9 @@ JNIEXPORT jint JNICALL
 Java_com_dashgl_psz_MainActivity_nativeGetFrontendUi(JNIEnv *jenv, jobject thiz, jintArray jOutInts, jbyteArray jOutNames) {
     (void)thiz;
     if (!g_booted || !jOutInts || !jOutNames) return 0;
-    if ((*jenv)->GetArrayLength(jenv, jOutInts) < 95 || (*jenv)->GetArrayLength(jenv, jOutNames) < 208) return 0;
+    if ((*jenv)->GetArrayLength(jenv, jOutInts) < 96 || (*jenv)->GetArrayLength(jenv, jOutNames) < 208) return 0;
     const PszFrontendUiState *fe = &g_env.cur_fe;
-    jint v[95];
+    jint v[96];
     v[0]  = fe->gs;
     v[1]  = fe->page_id;
     v[2]  = fe->cursor;
@@ -1635,7 +1669,8 @@ Java_com_dashgl_psz_MainActivity_nativeGetFrontendUi(JNIEnv *jenv, jobject thiz,
         v[b + 2] = fe->party[i].flags;
         v[b + 3] = fe->party[i].status;
     }
-    (*jenv)->SetIntArrayRegion(jenv, jOutInts, 0, 95, v);
+    v[95] = fe->save_page;
+    (*jenv)->SetIntArrayRegion(jenv, jOutInts, 0, 96, v);
 
     jbyte names[208];
     memcpy(names +   0, fe->cc_name, 16);
@@ -1694,7 +1729,10 @@ Java_com_dashgl_psz_MainActivity_nativeSetAnalog(JNIEnv *jenv, jobject thiz, jin
     if (fe_ptr && (size_t)fe_ptr + sizeof(PszFrontendUiState) <= m->size) {
         PszFrontendUiState fe;
         memcpy(&fe, m->data + fe_ptr, sizeof(fe));
-        in_free_roam = (fe.gs == 1 && fe.hud_id <= 0 && !g_env.single_swapped);
+        int h = fe.hud_id;
+        int walk_hud = (h <= 0 || h == 1 || h == 3 || h == 4 || h == 5 || h == 6 ||
+                        h == 8 || h == 9 || h == 11 || h == 13 || h == 17);
+        in_free_roam = (fe.gs == 1 && walk_hud && !g_env.single_swapped);
     }
     if (in_free_roam) {
         w2c_psz__game_psz_port_set_analog(g_game, (u32)lx, (u32)ly, (u32)rx);
@@ -1708,6 +1746,20 @@ Java_com_dashgl_psz_MainActivity_nativeSetCameraOpts(JNIEnv *jenv, jobject thiz,
     (void)jenv; (void)thiz;
     if (!g_booted || !g_game) return;
     w2c_psz__game_psz_port_set_camera_opts(g_game, (u32)(autoFollow ? 1 : 0), (u32)rstickSens);
+}
+
+JNIEXPORT void JNICALL
+Java_com_dashgl_psz_MainActivity_nativeSetControlOpts(JNIEnv *jenv, jobject thiz, jint confirmSouth, jint liveMenuWalk) {
+    (void)jenv; (void)thiz;
+    if (!g_booted || !g_game) return;
+    w2c_psz__game_psz_port_set_control_opts(g_game, (u32)(confirmSouth ? 1 : 0), (u32)(liveMenuWalk ? 1 : 0));
+}
+
+JNIEXPORT void JNICALL
+Java_com_dashgl_psz_MainActivity_nativeSetSavePage(JNIEnv *jenv, jobject thiz, jint page) {
+    (void)jenv; (void)thiz;
+    if (!g_booted || !g_game) return;
+    w2c_psz__game_psz_port_set_save_page(g_game, (u32)page);
 }
 
 JNIEXPORT void JNICALL
