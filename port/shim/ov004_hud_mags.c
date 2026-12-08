@@ -735,3 +735,365 @@ void FUN_overlay_4__02123038(void *self) {
     d.xy[1] = 0x16b000;
     FUN_020c32b4(&d, FUN_02078038(FUN_02077f3c()));
 }
+
+/* ============================================================================
+ * ARM9 Mag Feeding & Evolution Logic (0x020a104c, 0x020a810c, 0x020a816c, 0x020a8298)
+ * Previously auto-stubbed (return 0), which prevented feeding Mags in HUD[6].
+ * ============================================================================ */
+extern void  FUN_020345f0(s32 *, const void *);
+extern void  FUN_02036094(void *);
+extern void  FUN_020360a4(void *, int, int, int);
+extern void *FUN_0203955c(void *);
+extern void  FUN_0204a8c4(void *, void *, u32, int);
+extern int   FUN_0204c684(void *, void *);
+extern int   FUN_0208546c(void);
+extern void *FUN_0208724c(void *);
+extern int   FUN_0208a094(const void *);
+extern int   FUN_0208b8a0(const void *, int);
+extern int   FUN_020a78b8(void *);
+extern int   FUN_020a7a54(void *, const void *);
+extern int   FUN_020a7bd8(void *);
+extern int   FUN_020a7c64(int);
+extern int   FUN_020a7ca4(void *);
+extern int   FUN_020a8898(int *, int *, int *, int *, const void *, int);
+extern int   FUN_020a8bb0(const void *);
+extern int   FUN_020a8c38(const void *, const void *);
+extern int   FUN_020a8e8c(void *, u32);
+extern u32   FUN_020a8f68(void);
+extern int   FUN_020ac930(void);
+extern void  FUN_020bce3c(void *);
+
+/* 0x020a104c: Record evolved Mag tier (4 = 3rd evo, 5 = Mag Soul rare evo) in Play Record */
+void FUN_020a104c(const void *mag_ptr) {
+    const u8 *mag = (const u8 *)mag_ptr;
+    s32 form = (s32)mag[3];
+    s32 tier = 5;
+    if (form >= 0 && form < 1) tier = 1;
+    else if (form >= 1 && form < 5) tier = 2;
+    else if (form >= 5 && form < 13) tier = 3;
+    else if (form >= 13 && form < 25) tier = 4;
+    else if (form >= 25 && form < 33) tier = 5;
+
+    if (tier == 4 || tier == 5) {
+        u8 *rec = (u8 *)FUN_0208724c(FUN_02086e3c());
+        if (rec) {
+            u16 *flags = (u16 *)(rec + 0x648);
+            if (tier == 4) *flags = (u16)((*flags & ~1u) | 1u);
+            else           *flags = (u16)(*flags | 2u);
+        }
+    }
+}
+
+/* 0x020a8274: Init 24-byte Mag evolution sync packet */
+static void *mag_init_evo_pkt(void *pkt) {
+    u8 *p = (u8 *)pkt;
+    FUN_02036094(p);
+    *(s32 *)(p + 20) = -1;
+    FUN_0203955c(p + 4);
+    FUN_020360a4(p, 3, 2, 24);
+    return p;
+}
+
+/* 0x020a886c: Add delta to Mag stat bar (0..9 -> overflow +1 stat level) */
+static int mag_add_stat_bar(s32 cur_lv, s32 cur_bar, s32 delta, s32 *out_lv, s32 *out_bar) {
+    int leveled = 0;
+    *out_lv = cur_lv;
+    *out_bar = cur_bar + delta;
+    if (*out_bar >= 10) {
+        leveled = 1;
+        while (*out_bar >= 10) {
+            *out_bar -= 10;
+            *out_lv += 1;
+        }
+    }
+    return leveled;
+}
+
+/* 0x020a810c: Returns 1 if 16-byte item is a Mag Soul (cat 3, sub 3, id 40..47) */
+int FUN_020a810c(MagItem16 item) {
+    u8 k0[4], k1[4];
+    const u8 *b = (const u8 *)&item;
+    u8 id = b[2];
+    k0[0] = b[0]; k0[1] = b[1]; k0[2] = b[2]; k0[3] = b[3];
+    if (!FUN_0203a820(k0, 3)) return 0;
+    k1[0] = b[0]; k1[1] = b[1]; k1[2] = b[2]; k1[3] = b[3];
+    if (!FUN_0203a1a8(k1, 3)) return 0;
+    return (id >= 40u && id <= 47u) ? 1 : 0;
+}
+
+/* 0x020a816c: Apply a Mag Soul to evolve a Mag */
+int FUN_020a816c(void *mag_ptr, MagItem16 item, int slot) {
+    u8 *mag = (u8 *)mag_ptr;
+    const u8 *ib = (const u8 *)&item;
+    u8 k0[4], k1[4];
+    int is_mag = 0;
+    s32 lv, form, pb, req_lv;
+    static const s32 kSoulReqLv[8] = { 70, 60, 60, 75, 80, 70, 60, 60 };
+
+    k0[0] = mag[0]; k0[1] = mag[1]; k0[2] = mag[2]; k0[3] = mag[3];
+    if (FUN_0203a820(k0, 0)) {
+        k1[0] = mag[0]; k1[1] = mag[1]; k1[2] = mag[2]; k1[3] = mag[3];
+        if (FUN_0203a1a8(k1, 17)) is_mag = 1;
+    }
+    if (!FUN_020a810c(item) || !is_mag) return 0;
+
+    lv = FUN_0208a094(mag);
+    form = (s32)ib[2] - 15;
+    pb = FUN_020a8bb0(mag);
+    if ((u32)(form - 25) <= 7u) req_lv = kSoulReqLv[form - 25];
+    else req_lv = 101;
+    if (lv < req_lv) return 0;
+
+    mag[3] = (u8)form;
+    *(u32 *)(mag + 8) = (*(u32 *)(mag + 8) & ~28u) | (((u32)pb << 2) & 28u);
+
+    {
+        u8 *pl = (u8 *)ARM9_PV(0x02108d04u);
+        if (pl && slot == FUN_020ac930()) {
+            u8 pkt[24];
+            mag_init_evo_pkt(pkt);
+            FUN_02039534(pkt + 4, mag);
+            *(s32 *)(pkt + 20) = FUN_0208546c();
+            FUN_020bce3c(pkt);
+        }
+    }
+    FUN_020a104c(mag);
+    return 1;
+}
+
+/* 0x020a8298: Feed an item to a Mag (stat bars, level-up, nature, evolution, feed timer) */
+int FUN_020a8298(void *mag_ptr, void *item_ptr, int slot) {
+    u8 *mag = (u8 *)mag_ptr;
+    u8 *item = (u8 *)item_ptr;
+    int fed = 0;
+    s32 old_lv;
+    int d0 = 0, d1 = 0, d2 = 0, d3 = 0;
+    s32 pos[3];
+
+    if (!FUN_020a8b1c(mag)) {
+        u8 *pl = (u8 *)ARM9_PV(0x02108d04u);
+        if (pl) {
+            FUN_020345f0(pos, pl + 0x9c);
+            FUN_0204a8c4((void *)0, (void *)5, (u32)(unsigned long)pos, -1);
+        }
+        return 0;
+    }
+
+    {
+        MagItem16 it_copy;
+        it_copy.w[0] = ((const u32 *)item)[0];
+        it_copy.w[1] = ((const u32 *)item)[1];
+        it_copy.w[2] = ((const u32 *)item)[2];
+        it_copy.w[3] = ((const u32 *)item)[3];
+        if (FUN_020a810c(it_copy)) {
+            if (FUN_020a816c(mag, it_copy, slot)) return 1;
+            {
+                u8 *pl = (u8 *)ARM9_PV(0x02108d04u);
+                if (pl) {
+                    FUN_020345f0(pos, pl + 0x9c);
+                    FUN_0204a8c4((void *)0, (void *)5, (u32)(unsigned long)pos, -1);
+                }
+            }
+            return 0;
+        }
+    }
+
+    old_lv = FUN_0208a094(mag);
+    if (FUN_020a8898(&d0, &d1, &d2, &d3, item, FUN_020a7c64((s32)mag[3]))) {
+        if (FUN_020a8c38(mag, item)) {
+            if (d0 > 0) d0 += 1; else if (d0 < 0) d0 -= 1;
+            if (d1 > 0) d1 += 1; else if (d1 < 0) d1 -= 1;
+            if (d2 > 0) d2 += 1; else if (d2 < 0) d2 -= 1;
+            if (d3 > 0) d3 += 1; else if (d3 < 0) d3 -= 1;
+        }
+
+        /* Stat 0 (Power): lv in w1[24:18], bar in w1[3:0] */
+        if (d0 >= 0) {
+            s32 nlv = 0, nbar = 0;
+            u32 w1 = *(u32 *)(mag + 4);
+            s32 cur_lv = (s32)((w1 >> 18) & 0x7fu);
+            s32 cur_bar = (s32)(w1 & 0x0fu);
+            if (mag_add_stat_bar(cur_lv, cur_bar, d0, &nlv, &nbar)) {
+                s32 gain = nlv - cur_lv;
+                if (FUN_0208a094(mag) + gain <= 100) {
+                    w1 = *(u32 *)(mag + 4);
+                    *(u32 *)(mag + 4) = (w1 & 0xfe03ffffu) | ((((w1 >> 18) & 0x7fu) + (u32)gain) << 18);
+                } else {
+                    nbar = 9;
+                }
+            }
+            *(u32 *)(mag + 4) = (*(u32 *)(mag + 4) & ~0x0fu) | ((u32)nbar & 0x0fu);
+        } else {
+            s32 sub = -d0;
+            u32 w1 = *(u32 *)(mag + 4);
+            s32 cur_bar = (s32)(w1 & 0x0fu);
+            s32 nbar = (cur_bar >= sub) ? (cur_bar - sub) : 0;
+            *(u32 *)(mag + 4) = (w1 & ~0x0fu) | ((u32)nbar & 0x0fu);
+        }
+
+        /* Stat 1 (Guard): lv in w1[17:11], bar in w2[23:20] */
+        if (d1 >= 0) {
+            s32 nlv = 0, nbar = 0;
+            u32 w1 = *(u32 *)(mag + 4);
+            u32 w2 = *(u32 *)(mag + 8);
+            s32 cur_lv = (s32)((w1 >> 11) & 0x7fu);
+            s32 cur_bar = (s32)((w2 >> 20) & 0x0fu);
+            if (mag_add_stat_bar(cur_lv, cur_bar, d1, &nlv, &nbar)) {
+                s32 gain = nlv - cur_lv;
+                if (FUN_0208a094(mag) + gain <= 100) {
+                    w1 = *(u32 *)(mag + 4);
+                    *(u32 *)(mag + 4) = (w1 & 0xfffc07ffu) | ((((w1 >> 11) & 0x7fu) + (u32)gain) << 11);
+                } else {
+                    nbar = 9;
+                }
+            }
+            *(u32 *)(mag + 8) = (*(u32 *)(mag + 8) & 0xff0fffffu) | (((u32)nbar & 0x0fu) << 20);
+        } else {
+            s32 sub = -d1;
+            u32 w2 = *(u32 *)(mag + 8);
+            s32 cur_bar = (s32)((w2 >> 20) & 0x0fu);
+            s32 nbar = (cur_bar >= sub) ? (cur_bar - sub) : 0;
+            *(u32 *)(mag + 8) = (w2 & 0xff0fffffu) | (((u32)nbar & 0x0fu) << 20);
+        }
+
+        /* Stat 2 (Hit): lv in w1[10:4], bar in w2[19:16] */
+        if (d2 >= 0) {
+            s32 nlv = 0, nbar = 0;
+            u32 w1 = *(u32 *)(mag + 4);
+            u32 w2 = *(u32 *)(mag + 8);
+            s32 cur_lv = (s32)((w1 >> 4) & 0x7fu);
+            s32 cur_bar = (s32)((w2 >> 16) & 0x0fu);
+            if (mag_add_stat_bar(cur_lv, cur_bar, d2, &nlv, &nbar)) {
+                s32 gain = nlv - cur_lv;
+                if (FUN_0208a094(mag) + gain <= 100) {
+                    w1 = *(u32 *)(mag + 4);
+                    *(u32 *)(mag + 4) = (w1 & 0xfffff80fu) | ((((w1 >> 4) & 0x7fu) + (u32)gain) << 4);
+                } else {
+                    nbar = 9;
+                }
+            }
+            *(u32 *)(mag + 8) = (*(u32 *)(mag + 8) & 0xfff0ffffu) | (((u32)nbar & 0x0fu) << 16);
+        } else {
+            s32 sub = -d2;
+            u32 w2 = *(u32 *)(mag + 8);
+            s32 cur_bar = (s32)((w2 >> 16) & 0x0fu);
+            s32 nbar = (cur_bar >= sub) ? (cur_bar - sub) : 0;
+            *(u32 *)(mag + 8) = (w2 & 0xfff0ffffu) | (((u32)nbar & 0x0fu) << 16);
+        }
+
+        /* Stat 3 (Mind): lv in w2[30:24], bar in w2[15:12] */
+        if (d3 >= 0) {
+            s32 nlv = 0, nbar = 0;
+            u32 w2 = *(u32 *)(mag + 8);
+            s32 cur_lv = (s32)((w2 >> 24) & 0x7fu);
+            s32 cur_bar = (s32)((w2 >> 12) & 0x0fu);
+            if (mag_add_stat_bar(cur_lv, cur_bar, d3, &nlv, &nbar)) {
+                s32 gain = nlv - cur_lv;
+                if (FUN_0208a094(mag) + gain <= 100) {
+                    w2 = *(u32 *)(mag + 8);
+                    *(u32 *)(mag + 8) = (w2 & 0x80ffffffu) | ((((w2 >> 24) & 0x7fu) + (u32)gain) << 24);
+                } else {
+                    nbar = 9;
+                }
+            }
+            *(u32 *)(mag + 8) = (*(u32 *)(mag + 8) & 0xffff0fffu) | (((u32)nbar & 0x0fu) << 12);
+        } else {
+            s32 sub = -d3;
+            u32 w2 = *(u32 *)(mag + 8);
+            s32 cur_bar = (s32)((w2 >> 12) & 0x0fu);
+            s32 nbar = (cur_bar >= sub) ? (cur_bar - sub) : 0;
+            *(u32 *)(mag + 8) = (w2 & 0xffff0fffu) | (((u32)nbar & 0x0fu) << 12);
+        }
+
+        fed = 1;
+    }
+
+    if (fed) {
+        s32 new_lv = FUN_0208a094(mag);
+        u8 k0[4], k1[4];
+        int synced_eq = 0;
+        u8 *pl = (u8 *)ARM9_PV(0x02108d04u);
+
+        if (old_lv < new_lv) {
+            FUN_020a8e8c(mag, 0u);
+        }
+
+        k0[0] = item[0]; k0[1] = item[1]; k0[2] = item[2]; k0[3] = item[3];
+        if (FUN_0203a820(k0, 3)) {
+            k1[0] = item[0]; k1[1] = item[1]; k1[2] = item[2]; k1[3] = item[3];
+            if (FUN_0203a1a8(k1, 0) && (FUN_0208b8a0(item, 7) || FUN_0208b8a0(item, 8))) {
+                FUN_020a8e8c(mag, 0u);
+            }
+        }
+
+        FUN_020a7a54(mag, item);
+        FUN_020a78b8(mag);
+
+        if (FUN_020a7c64((s32)mag[3]) == 4 && old_lv > 60) {
+            s32 cur_lv = FUN_0208a094(mag);
+            if (old_lv < cur_lv && (cur_lv % 10) == 0) {
+                *(u32 *)(mag + 8) = (*(u32 *)(mag + 8) & 0x7fffffffu) | 0x80000000u;
+            }
+        }
+
+        if (pl) {
+            if (slot == FUN_020ac930()) {
+                u8 *sub = *(u8 **)(pl + 0x1b4);
+                if (sub) {
+                    u8 *mag_act = *(u8 **)(sub + 0x14);
+                    if (mag_act && ((*(u32 *)(mag_act + 0xe4) & 1u) == 0u)) {
+                        int react = FUN_0204c684(mag_act, item);
+                        int pid = FUN_0208546c();
+                        u8 pkt[8];
+                        FUN_02036094(pkt);
+                        pkt[4] = 0xffu; pkt[5] = 0u; pkt[6] = 0u; pkt[7] = 0u;
+                        FUN_020360a4(pkt, 3, 1, 8);
+                        pkt[4] = (u8)pid;
+                        pkt[5] = (u8)react;
+                        FUN_020bce3c(pkt);
+                        synced_eq = 1;
+                    }
+                }
+            } else {
+                FUN_020345f0(pos, pl + 0x9c);
+                FUN_0204a8c4((void *)0, (void *)22, (u32)(unsigned long)pos, -1);
+            }
+        }
+
+        if (old_lv < new_lv && FUN_020a7bd8(mag) && FUN_020a7ca4(mag)) {
+            if (synced_eq) {
+                u8 pkt[24];
+                mag_init_evo_pkt(pkt);
+                FUN_02039534(pkt + 4, mag);
+                *(s32 *)(pkt + 20) = FUN_0208546c();
+                FUN_020bce3c(pkt);
+            } else if (pl) {
+                FUN_020345f0(pos, pl + 0x9c);
+                FUN_0204a8c4((void *)0, (void *)23, (u32)(unsigned long)pos, -1);
+            }
+            FUN_020a104c(mag);
+        }
+
+        /* Update Mag feed count (w3[9:7]) and feed timestamp (w3[31:10]) */
+        {
+            u32 w3 = *(u32 *)(mag + 12);
+            s32 now;
+            s32 stored;
+            u32 cnt;
+            if (((w3 & 0x380u) >> 7) >= 5u) {
+                w3 &= 0xfffffc7fu;
+            }
+            now = (s32)FUN_020a8f68();
+            stored = (s32)((w3 & 0xfffffc00u) >> 10);
+            if ((stored + 180) - now <= 0) {
+                w3 &= 0xfffffc7fu;
+            }
+            cnt = ((w3 & 0x380u) >> 7) + 1u;
+            w3 = (w3 & 0xfffffc7fu) | ((cnt & 7u) << 7);
+            w3 = (w3 & 0x000003ffu) | (FUN_020a8f68() << 10);
+            *(u32 *)(mag + 12) = w3;
+        }
+    }
+
+    return fed;
+}

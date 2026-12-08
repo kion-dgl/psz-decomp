@@ -95,7 +95,9 @@ typedef struct {
     /* Live Party Member HP Bars (Kai, Sarisa, Ogi, Reve, Co-op) — offsets 488..587 */
     psz_i32_t      party_count; /* 0..3 */
     PszPartyMember party[3];    /* 3 * 32 = 96 bytes */
-} PszFrontendUiState;        /* 588 bytes */
+    /* Extended Save Bank Page (0..4 = 5 pages x 3 slots = 15 character slots) — offset 588 */
+    psz_i32_t      save_page;
+} PszFrontendUiState;        /* 592 bytes */
 
 /* Class ID 0..13 metadata (exact NTR-C24E retail ROM ordering) */
 static const char *const k_psz_class_names[14] = {
@@ -179,6 +181,7 @@ static inline int psz_select_single_scene_mode(int single_mode, int single_swapp
     if (gs == 8)  return (page_id == 0) ? PSZ_SCENE_QUEST_COUNTER : PSZ_SCENE_FACILITY;
     if (gs == 12) return PSZ_SCENE_VN;
     if (gs == 10) return PSZ_SCENE_STUDIO_3D;
+    if (gs == 4 || gs == 5 || gs == 6) return PSZ_SCENE_STUDIO_3D;
     if (gs == 3 && (page_id == 0 || page_id == 1 || page_id == 2)) return PSZ_SCENE_STUDIO_3D;
     if (gs == 9) {
         if (page_id == 0) return PSZ_SCENE_STUDIO_ART;

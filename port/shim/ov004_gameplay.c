@@ -1867,8 +1867,171 @@ void FUN_0206f054(u8 *p, u32 unused) {
         FUN_020b49dc(owner, mode, slot, speed);
     }
 }
-void FUN_0206f2a8(void *p) { (void)p; }
-void FUN_020703e0(void *p) { (void)p; }
+/* 0x0206f2a8: Local & Remote Player Technique / Magic cast execution callback!
+ * Dispatches all 22 retail techniques (Foie, Rafoie, Barta, Rabarta, Zonde, Razonde,
+ * Grants, Gimegid, Megid, Resta, Anti, Shifta, Deband, Jellen, Zalure & charged casts),
+ * spawns the effect/hitbox via FUN_02046d94, fires SFX via FUN_0204f044, and consumes PP. */
+extern s32   FUN_0204dd54(s32);
+extern void *FUN_020384a4(void *, u32);
+extern void  FUN_0204f044(void *, u32, void *);
+extern void  FUN_0207a358(s32, s32, s32);
+extern void  FUN_0203ab7c(void *);
+extern void  FUN_0203666c(void *);
+extern void  FUN_020345f0(s32 *, s32 *);
+extern void *FUN_02046d94(void *, int, int);
+extern void  FUN_0204df5c(s32, s32, s32, s32);
+extern int   FUN_02085880(s32);
+extern int   FUN_0203ae60(void *);
+extern void *FUN_0208555c(s32);
+extern void  FUN_0204a8c4(void *, void *, u32, int);
+extern void  FUN_02049b4c(void *);
+extern void  FUN_0207bb60(void *, s32, s32);
+extern void  FUN_0207c4c0(void *);
+extern void  FUN_02035408(void *, u32, u32, u32);
+
+u32 g_psz_tech_exec_count = 0;
+
+void FUN_0206f2a8(u8 *self) {
+    s32 eff_id = 149;
+    s32 sub_id = 0;
+    s8 tech;
+    s32 owner, tech_lv;
+    if (!self) return;
+    g_psz_tech_exec_count++;
+    tech = (s8)self[320];
+    switch (tech) {
+    case 1:  eff_id = 16; break;
+    case 2:  eff_id = 17; break;
+    case 3:  eff_id = 18; break;
+    case 4:  eff_id = 19; break;
+    case 5:  eff_id = 20; break;
+    case 6:  eff_id = 21; break;
+    case 7:  eff_id = 22; break;
+    case 8:  eff_id = 23; break;
+    case 9:  eff_id = 24; break;
+    case 10: eff_id = 25; break;
+    case 12: eff_id = 12; sub_id = 2; break;
+    case 14: eff_id = 12; sub_id = 3; break;
+    case 16: eff_id = 12; sub_id = 0; break;
+    case 18: eff_id = 12; sub_id = 1; break;
+    case 20: eff_id = 13; sub_id = 0; break;
+    case 22: eff_id = 13; sub_id = 1; break;
+    default: eff_id = 149; break;
+    }
+    owner = *(s32 *)(self + 252);
+    tech_lv = FUN_0204dd54(owner);
+    if (tech_lv > 0 && tech_lv <= 15) {
+        u8 *part = (u8 *)FUN_020384a4(self, *(u32 *)(self + 208));
+        u32 p8 = part ? (u32)part[8] : 0u;
+        FUN_0204f044((void *)(unsigned long)owner, (u32)(s32)(s8)self[320], (void *)(unsigned long)p8);
+        if (eff_id != 149) {
+            u8 eff[100];
+            s32 pos[3];
+            FUN_0207a358(owner, *(s32 *)(self + 324), (s32)(s8)self[322]);
+            FUN_0203ab7c(self);
+            FUN_0203666c(eff);
+            FUN_020345f0(pos, (s32 *)(self + 156));
+            *(s32 *)(eff + 32) = pos[0];
+            *(s32 *)(eff + 36) = pos[1];
+            *(s32 *)(eff + 40) = pos[2];
+            *(u16 *)(eff + 58) = *(u16 *)(self + 192);
+            *(u32 *)(eff + 16) = p8;
+            *(s32 *)(eff + 84) = eff_id;
+            *(s32 *)(eff + 88) = owner;
+            FUN_02046d94(eff, tech_lv, sub_id);
+        }
+        FUN_0204df5c(owner, *(s32 *)(self + 324), (s32)(s8)self[320], tech_lv);
+    }
+    self[320] = 0;
+    *(s32 *)(self + 324) = -1;
+    self[322] = 0;
+}
+
+/* 0x020703e0 -> 0x02070374: Technique charge-up aura VFX spawner */
+void FUN_020703e0(u8 *self) {
+    s32 owner;
+    u8 eff[100];
+    if (!self) return;
+    owner = *(s32 *)(self + 252);
+    if (FUN_02085880(owner) != 1) return;
+    if (FUN_0203ae60(self) != 0) return;
+    FUN_0203666c(eff);
+    *(s32 *)(eff + 84) = 0;
+    *(s32 *)(eff + 88) = owner;
+    *(s32 *)(eff + 32) = 0;
+    *(s32 *)(eff + 36) = 4096;
+    *(s32 *)(eff + 40) = 0;
+    *(u32 *)(eff + 28) |= (1u << 25) | (1u << 27);
+    *(s32 *)(eff + 64) = 0;
+    *(s32 *)(eff + 68) = 1;
+    *(s32 *)(eff + 72) = 20;
+    *(s32 *)(eff + 76) = -1;
+    FUN_02046d94(eff, 0, 0);
+}
+
+/* Ghidra-missed Technique / Effect 3D VFX & SFX callbacks */
+void FUN_02049b40(void *p) {
+    if (p) FUN_02049b4c(p);
+}
+
+void FUN_0204da3c(u8 *p, u32 idx) {
+    if (p && idx < 2u) *(u32 *)(p + idx * 4u + 8u) = 0u;
+}
+
+void FUN_0204f094(s32 slot, s32 kind) {
+    u8 *actor = (u8 *)FUN_0208555c(slot);
+    s32 pos[3];
+    s32 bank = 3;
+    if (!actor) return;
+    FUN_020345f0(pos, (s32 *)(actor + 156));
+    if (kind == 10) { kind = 0; bank = 72; }
+    FUN_0204a8c4((void *)(unsigned long)bank, (void *)(unsigned long)kind, (u32)(unsigned long)pos, -1);
+}
+
+void FUN_0207bb18(u8 *self) {
+    s32 n, i;
+    if (!self) return;
+    n = *(s32 *)(self + 324);
+    for (i = 0; i < n; i++) {
+        s32 t = *(s32 *)(self + 148);
+        s32 lo = *(s32 *)(self + 344 + i * 4);
+        s32 hi = *(s32 *)(self + 376 + i * 4);
+        if (t >= lo && t <= hi) {
+            FUN_0207bb60(self, (s32)(*(s16 *)(self + 328 + i * 2)), i);
+        }
+    }
+}
+
+void FUN_0207c4b4(void *p) {
+    if (p) FUN_0207c4c0(p);
+}
+
+void FUN_0207d884(u8 *self) {
+    u8 *owner;
+    void *mdl;
+    s32 mtx43[12], rot33[9], pos[3], tr[3];
+    if (!self) return;
+    owner = (u8 *)FUN_0204daa8(*(s32 *)(self + 232));
+    if (!owner) return;
+    mdl = *(void **)(owner + 140);
+    if (!mdl) return;
+    FUN_0204260c(mdl, 0u, mtx43, rot33);
+    FUN_02035408(pos, (u32)mtx43[9], (u32)mtx43[10], (u32)mtx43[11]);
+    *(s32 *)(self + 92)  = pos[0];
+    *(s32 *)(self + 96)  = pos[1];
+    *(s32 *)(self + 100) = pos[2];
+    tr[0] = mtx43[9]; tr[1] = mtx43[10]; tr[2] = mtx43[11];
+    FUN_020197fc(tr);
+    FUN_02019784();
+}
+
+void FUN_0207dd40(u8 *p) {
+    if (p && *(void **)(p + 48)) FUN_020487c8(*(void **)(p + 48), (u32)(*(u16 *)(p + 276)));
+}
+
+void FUN_0207e42c(u8 *p) {
+    if (p && *(void **)(p + 48)) FUN_020487c8(*(void **)(p + 48), (u32)(*(u16 *)(p + 392)));
+}
 
 void FUN_020a7478(void) {
     void *p = *(void **)(DAT_0211a994 + 4);

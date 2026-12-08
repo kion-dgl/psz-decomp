@@ -53,6 +53,34 @@ u64 FUN_02067e0c(void) {
     return ((u64)hi << 32) | (u64)lo;
 }
 
+/* NitroSDK RTC_GetTime (0x02068be8) & RTC_GetDate (0x02068b3c):
+ * Derived from monotonic host DS ticks (523,656 Hz) so Mag hunger timers
+ * (FUN_020a8f68 / FUN_020a8b1c) and time-based mechanics advance in real time. */
+int FUN_02068be8(void *out_time) {
+    if (out_time) {
+        u64 secs = FUN_02067e0c() / 523656ULL;
+        u32 rem = (u32)(secs % 86400ULL);
+        u32 *t = (u32 *)out_time;
+        t[0] = rem / 3600u;
+        t[1] = (rem % 3600u) / 60u;
+        t[2] = rem % 60u;
+    }
+    return 0;
+}
+
+int FUN_02068b3c(void *out_date) {
+    if (out_date) {
+        u64 secs = FUN_02067e0c() / 523656ULL;
+        u32 day_off = (u32)(secs / 86400ULL);
+        u32 *d = (u32 *)out_date;
+        d[0] = 26u;
+        d[1] = 1u;
+        d[2] = 1u + (day_off % 27u);
+        d[3] = day_off % 7u;
+    }
+    return 0;
+}
+
 extern void FUN_020bafe8(void);
 extern void FUN_0202057c(void);
 extern volatile u32 DAT_02101dd4[];

@@ -1954,6 +1954,18 @@ void psz_web_set_camera_opts(int32_t auto_follow, int32_t rstick_sens) {
     w2c_psz__game_psz_port_set_camera_opts(&g_game_inst, (u32)auto_follow, (u32)rstick_sens);
 }
 
+__attribute__((export_name("psz_web_set_control_opts")))
+void psz_web_set_control_opts(int32_t confirm_south, int32_t live_menu_walk) {
+    if (!g_booted) return;
+    w2c_psz__game_psz_port_set_control_opts(&g_game_inst, (u32)confirm_south, (u32)live_menu_walk);
+}
+
+__attribute__((export_name("psz_web_set_save_page")))
+void psz_web_set_save_page(int32_t page) {
+    if (!g_booted) return;
+    w2c_psz__game_psz_port_set_save_page(&g_game_inst, (u32)page);
+}
+
 __attribute__((export_name("psz_web_set_extra_btns")))
 void psz_web_set_extra_btns(uint32_t mask) {
     if (!g_booted) return;

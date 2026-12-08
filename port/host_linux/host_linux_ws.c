@@ -118,8 +118,10 @@ static int io_read_exact(uint8_t *buf, size_t n) {
 }
 
 static int io_write_all(const uint8_t *buf, size_t n) {
+    if (g_fd < 0 || g_stop) return -1;
     size_t sent = 0;
     while (sent < n) {
+        if (g_fd < 0 || g_stop) return -1;
         ssize_t r;
         if (g_ssl) r = SSL_write(g_ssl, buf + sent, (int)(n - sent));
         else       r = send(g_fd, buf + sent, n - sent, MSG_NOSIGNAL);
@@ -326,7 +328,7 @@ static void *ws_thread_fn(void *arg) {
         char b64[128];
         b64_encode(beacon, (int)(blen ? blen : 80u), b64);
         char hello[256];
-        int h = snprintf(hello, sizeof(hello), "{\"t\":\"host\",\"beacon\":\"%s\"}", b64);
+        int h = snprintf(hello, sizeof(hello), "{\"t\":\"beacon\",\"beacon\":\"%s\"}", b64);
         pthread_mutex_lock(&g_mu);
         ws_send_frame_locked(0x1, (const uint8_t *)hello, (size_t)h);
         pthread_mutex_unlock(&g_mu);

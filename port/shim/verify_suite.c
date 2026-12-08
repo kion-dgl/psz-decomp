@@ -1911,6 +1911,194 @@ static u32 tick_verify_inlineshop(void) {
     return VERIFY_DONE_PASS;
 }
 
+/* ============================================================================
+ * SUITE 15: REYBURN BOSS FLIGHT/LANDING + MAGIC CAST VERIFICATION (--verify bossmagic)
+ * Enters Gurhacia Valley (30100u) Boss Area directly, casts Foie/Barta/Zonde/Resta
+ * via FUN_0206f250 + palette, and observes Reyburn (ov020) for 900 ticks (30s)
+ * logging pos.y, flags (0xec), and AI state to verify he lands & never gets stuck!
+ * ============================================================================ */
+extern void FUN_0206f250(u8 *, u32, u32, u32, u32, u32);
+extern void *FUN_020837e8(void);
+static int g_bm_step = 0;
+static int g_bm_timer = 0;
+static int g_bm_techs_cast = 0;
+static int g_bm_seen_boss = 0;
+static int g_bm_boss_landed = 0;
+static int g_bm_boss_flew = 0;
+static int g_bm_boss_ground_ticks = 0;
+static int g_bm_pp_spent = 0;
+static int g_bm_seq9_started = 0;
+static int g_bm_seq9_finished = 0;
+static int g_bm_mag_ok = 0;
+
+extern int  FUN_020a8298(void *, void *, int);
+extern int  FUN_020a8b1c(void *);
+extern u32  FUN_020a8f68(void);
+extern int  FUN_0208a094(const void *);
+
+static u32 tick_verify_bossmagic(void) {
+    int gs = get_cur_gs();
+    u8 *stm = (u8 *)DAT_02108c64;
+    g_bm_timer++;
+    keep_player_alive();
+
+    if (gs == 12 || gs == 7 || gs == 13) return advance_ov017_input(g_bm_timer);
+
+    if (g_bm_step == 0) {
+        /* Set player as Human Force with Lv10 techniques unlocked */
+        u8 *sm = (u8 *)FUN_02086e3c();
+        if (sm) {
+            u8 *slot = (u8 *)FUN_020870c4(sm);
+            int k;
+            /* Unlock Foie..Zalure at Lv10 in character technique table */
+            for (k = 0; k < 15; k++) {
+                if (slot[0x28 + k] < 10) slot[0x28 + k] = 10;
+            }
+            /* Ensure full PP */
+            *(s16 *)(slot + 0x14) = 500;
+            *(s16 *)(slot + 0x16) = 500;
+        }
+        /* Accept Gurhacia Valley Free Field (10100u, cat=0, diff=0) -> straight to Reyburn boss area! */
+        FUN_02033448(DAT_02108c68, 10100u, 0u, 0u, 0u);
+        g_bm_step = 1;
+        g_bm_timer = 0;
+        return 0u;
+    }
+    if (g_bm_step == 1) {
+        if (g_bm_timer >= 20 && stm && *(u32 *)(stm + 8) == 0u) {
+            void *q = FUN_02031c88(FUN_02031a74());
+            int na = q ? FUN_02094270(q) : 3;
+            u8 key[4];
+            /* Warp directly to Boss Area (last area, blk=0) */
+            FUN_0207f40c(key, 1, na - 1, 0);
+            if (FUN_02093d24(stm, key, 0)) {
+                *(u32 *)(stm + 8) = 1u;
+                vlogf_ii("[BOSSMAGIC] Warping directly to Gurhacia Boss Area (area=%d, total_areas=%d)...", na - 1, na);
+                g_bm_step = 2;
+                g_bm_timer = 0;
+            }
+        }
+        return 0u;
+    }
+    if (g_bm_step == 2) {
+        if (stm && (s8)stm[20] == 1 && *(u32 *)(stm + 8) == 0u && is_gs_settled(1)) {
+            vlogf_ii("[BOSSMAGIC] Entered Reyburn Boss Area cleanly (timer=%d gs=%d)!", g_bm_timer, gs);
+            g_bm_step = 3;
+            g_bm_timer = 0;
+        }
+        return 0u;
+    }
+    if (g_bm_step == 3) {
+        u8 *boss = (u8 *)FUN_020837e8();
+        u8 *pl = (u8 *)DAT_02108d04;
+        /* Keep PP topped up & cast Foie(1), Barta(3), Zonde(5), Resta(10) via real FUN_0206f250! */
+        /* Cast Foie(1), Barta(3), Zonde(5), Resta(11) during LIVE combat (after Reyburn intro ends at t=420)! */
+        if (pl && (g_bm_timer == 460 || g_bm_timer == 540 || g_bm_timer == 620 || g_bm_timer == 700)) {
+            static const u32 kTechs[4] = { 1u, 3u, 5u, 11u };
+            u32 tid = kTechs[g_bm_techs_cast & 3];
+            u8 *sm = (u8 *)FUN_02086e3c();
+            if (sm) { u8 *sl = (u8 *)FUN_020870c4(sm); *(s16 *)(sl + 0x14) = 500; }
+            FUN_0206f250(pl, *(u16 *)(pl + 0xc0), tid, 10u, 0u, 0u);
+            g_bm_techs_cast++;
+            vlogf_ii("[BOSSMAGIC] Cast Technique id=%d (count=%d)", (int)tid, g_bm_techs_cast);
+        }
+        if (pl && g_bm_timer == 200 && !g_bm_mag_ok) {
+            /* #66 Mag Feeding + RTC hunger timer verification */
+            u8 mag[16];
+            u8 mate[16];
+            int fi, feeds_ok = 0;
+            u32 w1_before, w1_after, rtc_now;
+            for (fi = 0; fi < 16; fi++) { mag[fi] = 0; mate[fi] = 0; }
+            mag[0] = 0; mag[1] = 17; mag[2] = 0; mag[3] = 0;   /* Lv0 Mag */
+            mate[0] = 3; mate[1] = 0; mate[2] = 0; mate[3] = 0; /* Monomate */
+            w1_before = *(u32 *)(mag + 4);
+            rtc_now = FUN_020a8f68();
+            for (fi = 0; fi < 5; fi++) {
+                if (FUN_020a8298(mag, mate, -1) == 1) feeds_ok++;
+            }
+            w1_after = *(u32 *)(mag + 4);
+            {
+                int hungry_after_5 = FUN_020a8b1c(mag);
+                int feed6 = FUN_020a8298(mag, mate, -1);
+                int lv_after = FUN_0208a094(mag);
+                vlogf_iii("[BOSSMAGIC] MAG FEED CHECK: feeds_ok=%d/5 lv=%d rtc=%d", feeds_ok, lv_after, (int)rtc_now);
+                vlogf_iii("[BOSSMAGIC] MAG FEED CHECK: w1=0x%x->0x%x hungry5=%d", (int)w1_before, (int)w1_after, hungry_after_5);
+                if (feeds_ok == 5 && w1_after != w1_before && hungry_after_5 == 0 && feed6 == 0 && rtc_now >= 86400u) {
+                    g_bm_mag_ok = 1;
+                }
+            }
+        }
+        if (pl && g_bm_timer == 760) {
+            extern u32 g_psz_tech_exec_count;
+            g_bm_pp_spent = (int)g_psz_tech_exec_count;
+            vlogf_ii("[BOSSMAGIC] Technique release callback FUN_0206f2a8 executed=%d (expected>=4) cast=%d",
+                     (int)g_psz_tech_exec_count, g_bm_techs_cast);
+        }
+        if (boss) {
+            extern s32 DAT_overlay_20__0219fa6c[];
+            extern s32 DAT_overlay_20__0219f984[];
+            s32 bx = *(s32 *)(boss + 0x38);
+            s32 by = *(s32 *)(boss + 0x3c);
+            s32 bz = *(s32 *)(boss + 0x40);
+            u32 fl = *(u32 *)(boss + 0xec);
+            u8 *ai = *(u8 **)(boss + 0x10);
+            s32 act = ai ? (s32)(s8)ai[49] : -1;
+            s32 seq_idx = ai ? *(s32 *)(ai + 0x124) : -1;
+            s32 seq_step = ai ? *(s32 *)(ai + 0x128) : -1;
+            if (!g_bm_seen_boss) {
+                vlogf_iii("[BOSSMAGIC] CTOR CHECK fa6c[4]=%d fa6c[6]=%d fa6c[7]=%d",
+                          (int)DAT_overlay_20__0219fa6c[4], (int)DAT_overlay_20__0219fa6c[6], (int)DAT_overlay_20__0219fa6c[7]);
+                vlogf_iii("[BOSSMAGIC] CTOR CHECK f984[0]=%d f984[1]=%d f984[2]=%d",
+                          (int)DAT_overlay_20__0219f984[0], (int)DAT_overlay_20__0219f984[1], (int)DAT_overlay_20__0219f984[2]);
+            }
+            g_bm_seen_boss = 1;
+            /* At t=350, zero flight timer (ai+0xb4) to force action 11 (takeoff + dive/swoop)! */
+            if (ai && g_bm_timer == 350) {
+                *(s32 *)(ai + 0xb4) = 0;
+                vlog("[BOSSMAGIC] Forced ai+0xb4 = 0 (trigger action 11 takeoff!)");
+            }
+            /* At t=950, zero flight timer again to force action 9 (air-to-ground swoop/land)! */
+            if (ai && g_bm_timer == 950) {
+                *(s32 *)(ai + 0xb4) = 0;
+                vlog("[BOSSMAGIC] Forced ai+0xb4 = 0 again (trigger action 9/10!)");
+            }
+            if (by > 8192) g_bm_boss_flew = 1;
+            if (by <= 4096 && by >= -4096 && g_bm_timer > 120) {
+                g_bm_boss_ground_ticks++;
+                if (g_bm_boss_flew) g_bm_boss_landed = 1;
+            }
+            if (seq_idx == 9 && g_bm_timer >= 950) g_bm_seq9_started = 1;
+            if (g_bm_seq9_started && (seq_idx != 9 || (by >= -100 && by <= 4096 && g_bm_timer > 1250 && act != 9))) {
+                g_bm_seq9_finished = 1;
+            }
+            if ((g_bm_timer % 30) == 0) {
+                u8 *mv = *(u8 **)(boss + 0xd4);
+                u8 *spl = mv ? *(u8 **)(mv + 4) : (u8 *)0;
+                u8 *cur_st = ai ? *(u8 **)(ai + 8) : (u8 *)0;
+                vlogf_iii("[BOSSMAGIC] t=%d boss_y=%d flags=0x%x", g_bm_timer, (int)by, (int)fl);
+                vlogf_iii("[BOSSMAGIC]   pos=(%d,%d) seq=%d", (int)bx, (int)bz, (int)seq_idx);
+                vlogf_iii("[BOSSMAGIC]   step=%d act=%d st0c=%d", (int)seq_step, (int)act, cur_st ? *(s32 *)(cur_st + 12) : -1);
+                if (mv) {
+                    vlogf_iii("[BOSSMAGIC]   mv: dist=%d lim=%d cur_spd=%d",
+                              *(s32 *)(mv + 8), spl ? *(s32 *)(spl + 40) : -1, *(s32 *)(mv + 40));
+                }
+            }
+        } else if ((g_bm_timer % 60) == 0) {
+            vlogf_ii("[BOSSMAGIC] t=%d waiting for Reyburn actor (gs=%d)...", g_bm_timer, gs);
+        }
+        if (g_bm_timer >= 1650) {
+            vlogf_iii("[BOSSMAGIC] SUMMARY: seen=%d flew=%d landed=%d", g_bm_seen_boss, g_bm_boss_flew, g_bm_boss_landed);
+            vlogf_iii("[BOSSMAGIC] SUMMARY: seq9_start=%d seq9_done=%d tech_exec=%d", g_bm_seq9_started, g_bm_seq9_finished, g_bm_pp_spent);
+            vlogf_ii("[BOSSMAGIC] SUMMARY: mag_feed_ok=%d tech_cast=%d", g_bm_mag_ok, g_bm_techs_cast);
+            return (g_bm_seen_boss && g_bm_boss_landed && g_bm_seq9_started && g_bm_seq9_finished && g_bm_techs_cast >= 4 && g_bm_pp_spent >= 4 && g_bm_mag_ok)
+                   ? VERIFY_DONE_PASS : VERIFY_DONE_FAIL;
+        }
+        /* Walk forward slightly at start to trigger Reyburn arena fight */
+        return (g_bm_timer < 40) ? BTN_UP : 0u;
+    }
+    return VERIFY_DONE_PASS;
+}
+
 /* Exported per-frame hook called by host_mac.c ONLY when --verify=<suite> is active */
 __attribute__((export_name("psz_verify_tick")))
 u32 psz_verify_tick(u32 mode) {
@@ -1943,6 +2131,8 @@ u32 psz_verify_tick(u32 mode) {
         return tick_verify_npcs();
     case 14u:
         return tick_verify_inlineshop();
+    case 15u:
+        return tick_verify_bossmagic();
     default:
         return VERIFY_DONE_FAIL;
     }

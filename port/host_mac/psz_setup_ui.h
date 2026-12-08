@@ -137,7 +137,8 @@ typedef struct {
     int aspect_mode;       /* PSZ_ASPECT_FIT / 4_3 / 16_10 / 16_9 / 21_9 */
     int hud_prompts;       /* 1 = show Single-Screen native CC0 button prompt HUD, 0 = hide */
     int controller_style;  /* PSZ_CTRL_AUTO / PLAYSTATION / XBOX / SWITCH / KEYBOARD / POSITIONAL */
-    int confirm_south;     /* 1 = South (PS X / Xbox A), 0 = East (PS O / Switch A) — menus only */
+    int confirm_south;     /* 1 = Western Standard (South = Confirm & Interact), 0 = Japanese/Nintendo (East) */
+    int live_menu_walk;    /* 1 = PSO/PSU-style analog walk while navigating open menus with D-Pad */
     int cam_auto_follow;   /* 1 = classic auto-follow behind movement, 0 = manual/free camera */
     int cam_rstick_sens;   /* right-stick camera orbit sensitivity % (50..200, default 100) */
     int res_scale;         /* 1..GX_MAX_SCALE */
@@ -301,6 +302,7 @@ static int psz_run_setup_screen(SDL_Window *win, SDL_Renderer *ren, SDL_GameCont
         ROW_HUD_PROMPTS,
         ROW_CTRL_STYLE,
         ROW_CONFIRM_BTN,
+        ROW_LIVE_MENU_WALK,
         ROW_CTRL_TEST,
         ROW_CAM_AUTO_FOLLOW,
         ROW_CAM_RSTICK_SENS,
@@ -328,6 +330,8 @@ static int psz_run_setup_screen(SDL_Window *win, SDL_Renderer *ren, SDL_GameCont
     int test_seen_mask = 0; /* bit0=West(PAL1), bit1=South(PAL2), bit2=East(PAL3), bit3=North */
     char test_last_msg[128] = "PRESS LEFT, BOTTOM, RIGHT, OR TOP ON YOUR CONTROLLER";
     uint32_t last_axis_ms = 0;
+    int mouse_primed = 0;
+    int last_mouse_x = 0, last_mouse_y = 0;
     for (;;) {
         int ww = 960, wh = 544;
         SDL_GetRendererOutputSize(ren, &ww, &wh);
@@ -442,8 +446,16 @@ static int psz_run_setup_screen(SDL_Window *win, SDL_Renderer *ren, SDL_GameCont
             } else if (ev.type == SDL_MOUSEMOTION && !testing_ctrl) {
                 int mx = (int)((float)ev.motion.x * sx_scale);
                 int my = (int)((float)ev.motion.y * sy_scale);
-                if (mx >= px + 16 && mx <= px + panel_w - 16 && my >= list_y && my < list_y + ROW_COUNT * row_h) {
-                    sel = (my - list_y) / row_h;
+                if (!mouse_primed) {
+                    mouse_primed = 1;
+                    last_mouse_x = mx;
+                    last_mouse_y = my;
+                } else if (abs(mx - last_mouse_x) + abs(my - last_mouse_y) >= 4) {
+                    last_mouse_x = mx;
+                    last_mouse_y = my;
+                    if (mx >= px + 16 && mx <= px + panel_w - 16 && my >= list_y && my < list_y + ROW_COUNT * row_h) {
+                        sel = (my - list_y) / row_h;
+                    }
                 }
             } else if (ev.type == SDL_MOUSEBUTTONDOWN && ev.button.button == SDL_BUTTON_LEFT) {
                 if (testing_ctrl) {
@@ -502,6 +514,9 @@ static int psz_run_setup_screen(SDL_Window *win, SDL_Renderer *ren, SDL_GameCont
             }
             case ROW_CONFIRM_BTN:
                 st->confirm_south = !st->confirm_south;
+                break;
+            case ROW_LIVE_MENU_WALK:
+                st->live_menu_walk = !st->live_menu_walk;
                 break;
             case ROW_CAM_AUTO_FOLLOW:
                 st->cam_auto_follow = !st->cam_auto_follow;
@@ -648,9 +663,14 @@ static int psz_run_setup_screen(SDL_Window *win, SDL_Renderer *ren, SDL_GameCont
                 snprintf(val_buf, sizeof(val_buf), "< %s >", psz_ctrl_label(st->controller_style));
                 break;
             case ROW_CONFIRM_BTN:
-                lbl = "MENU CONFIRM";
+                lbl = "CONFIRM & INTERACT";
                 snprintf(val_buf, sizeof(val_buf), "< %s >",
-                         st->confirm_south ? "SOUTH (XBOX A / PS X)" : "EAST (SWITCH A / PS O)");
+                         st->confirm_south ? "WESTERN (SOUTH = OK/INTERACT)" : "JAPANESE (EAST = OK/INTERACT)");
+                break;
+            case ROW_LIVE_MENU_WALK:
+                lbl = "LIVE MENU WALK";
+                snprintf(val_buf, sizeof(val_buf), "< %s >",
+                         st->live_menu_walk ? "ON (ANALOG WALK + D-PAD MENU)" : "OFF (CLASSIC)");
                 break;
             case ROW_CTRL_TEST:
                 lbl = "CONTROLLER CHECK";
