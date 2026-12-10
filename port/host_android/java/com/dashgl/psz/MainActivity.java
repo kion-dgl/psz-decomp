@@ -2050,7 +2050,10 @@ public class MainActivity extends Activity {
                     float hy = ly + lh - hintH;
                     pFill.setColor(Color.argb(198, 255, 255, 255));
                     c.drawRect(lx + 1f, hy, lx + lw - 1f, ly + lh - 1f, pFill);
-                    drawTxt(c, okLbl + ": " + actLbl + "   ·   " + backLbl + ": Back", lx + lw * 0.5f, hy + 19f, 11f, Color.rgb(26, 36, 56), Paint.Align.CENTER);
+                    String shHint = (shopViewMode == 2 && tabCnt > 1)
+                            ? (okLbl + ": " + actLbl + "  ·  " + backLbl + ": Back  ·  L/R: Tabs")
+                            : (okLbl + ": " + actLbl + "   ·   " + backLbl + ": Back");
+                    drawTxt(c, shHint, lx + lw * 0.5f, hy + 19f, 10.5f, Color.rgb(26, 36, 56), Paint.Align.CENTER);
 
                     // Middle DETAIL Panel (view_mode == 2)
                     if (shopViewMode == 2 && itemCnt > 0) {
@@ -2742,8 +2745,8 @@ public class MainActivity extends Activity {
 
                 int effLo = padLoMask | vpadLoMask;
                 int effXy = padXyMask | vpadXyMask;
-                // Context-aware South/East mapping: positional combat Action Palette, confirmSouth in menus!
-                boolean inCombatPalette = (curGs == 1 && curHudId <= 0 && !singleSwapped);
+                // Context-aware South/East mapping: positional combat Action Palette, confirmSouth in menus & inline shops!
+                boolean inCombatPalette = (curGs == 1 && curHudId <= 0 && !singleSwapped && shopViewMode == 0);
                 if (inCombatPalette) {
                     if (physEastDown)  effLo |= (1 << 0); // East  -> DS A (Right octagon)
                     if (physSouthDown) effLo |= (1 << 1); // South -> DS B (Middle octagon)
@@ -2777,7 +2780,7 @@ public class MainActivity extends Activity {
                 int klo = 0x03ff & ~effLo;
                 int kxy = 0x2c00 & ~effXy;
                 nativeSetAnalog(analogLx, analogLy, analogRx);
-                boolean dodgeFree = (curGs == 1 && curHudId <= 0 && !singleSwapped && !inGameOptions);
+                boolean dodgeFree = (curGs == 1 && curHudId <= 0 && !singleSwapped && !inGameOptions && shopViewMode == 0);
                 nativeSetExtraBtns((dodgeFree && (physL2KeyDown || physL2AxisDown)) ? 1 : 0);
                 int vblanks = nativeStepFrame(klo, kxy, touchX, touchY, touchDown, eng0Bmp, eng1Bmp);
                 if (vblanks == 0) break;

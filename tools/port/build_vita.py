@@ -147,7 +147,7 @@ def run(cmd, env=None):
 
 def main():
     ap = argparse.ArgumentParser(description="Build PS Vita .vpk for Phantasy Star Zero")
-    ap.add_argument("--version", default="0.9.0", help="Release version (default: 0.9.0)")
+    ap.add_argument("--version", default="0.9.1", help="Release version (default: 0.9.1)")
     ap.add_argument("--vitasdk", default=None, help="Path to VitaSDK root")
     ap.add_argument("--wabt-rt-dir", default=None, help="Directory containing wasm-rt.h")
     ap.add_argument("--title-id", default="PSZD00001", help="9-char PS Vita Title ID (default: PSZD00001)")

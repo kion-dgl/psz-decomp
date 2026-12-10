@@ -1981,6 +1981,8 @@ extern void  FUN_overlay_12__021341d4(u32, u32);
 extern int   FUN_overlay_12__021204e4(void *, int);
 extern int   FUN_overlay_12__02120600(void *, int);
 extern int   FUN_overlay_12__0212d3b8(void *, int, int);
+extern int   FUN_02087254(void *);
+extern void  psz_ensure_joint_trunk_loaded(void);
 
 enum {
     INLINE_SHOP_CLOSED   = 0,
@@ -2071,6 +2073,7 @@ typedef struct {
     /* Item Storage (mode == 1: Personal/Joint Deposit/Withdraw) */
     int  storage_op;     /* 0=Dep Personal, 1=Wdr Personal, 2=Dep Joint, 3=Wdr Joint */
     int  storage_tab;    /* 0..3 */
+    int  storage_dirty;  /* 1 if any item was deposited/withdrawn -> auto-save on exit */
     int  storage_sel[4];
     int  storage_counts[4];
     int  storage_slots[4][100];
@@ -2467,6 +2470,43 @@ static void ishop_rebuild_storage_lists(void) {
     }
 }
 
+static int ishop_pick_storage_tab(int prefer_unequipped) {
+    int t, i;
+    if (prefer_unequipped) {
+        for (t = 0; t < 4; t++) {
+            int c = g_inline_shop.storage_counts[t];
+            for (i = 0; i < c; i++) {
+                if (!g_inline_shop.storage_equipped[t][i]) return t;
+            }
+        }
+    }
+    for (t = 0; t < 4; t++) {
+        if (g_inline_shop.storage_counts[t] > 0) return t;
+    }
+    return 0;
+}
+
+static int ishop_pick_sell_tab(void) {
+    int t, i;
+    for (t = 0; t < 4; t++) {
+        int c = g_inline_shop.sell_counts[t];
+        for (i = 0; i < c; i++) {
+            if (!g_inline_shop.sell_equipped[t][i] && g_inline_shop.sell_prices[t][i] > 0) return t;
+        }
+    }
+    for (t = 0; t < 4; t++) {
+        if (g_inline_shop.sell_counts[t] > 0) return t;
+    }
+    return 0;
+}
+
+static void ishop_format_tab_count(char *dst, int cap, const char *short_name, int count) {
+    int p = shop_append_str(dst, cap, 0, short_name);
+    p = shop_append_str(dst, cap, p, "(");
+    p = shop_append_int(dst, cap, p, count);
+    shop_append_str(dst, cap, p, ")");
+}
+
 /* ---- Mode 0: Guild Quest Counter helpers ---- */
 typedef struct {
     const u8 *rows;
@@ -2671,6 +2711,9 @@ static void psz_inline_shop_open(int mode, u32 *trigger_self, int is_pre_gs8) {
                 FUN_02031e88(qm);
                 g_inline_shop.quest_loaded_by_us = 1;
             }
+        } else if (mode == 1) {
+            /* Ensure Joint Trunk (blocks 2/3) is loaded from psz_save.sav before browsing */
+            psz_ensure_joint_trunk_loaded();
         } else if (mode == 6) {
             ishop_rebuild_enemy_list();
         }
@@ -2679,6 +2722,14 @@ static void psz_inline_shop_open(int mode, u32 *trigger_self, int is_pre_gs8) {
 }
 
 static void ishop_begin_exit(void) {
+    /* Retail ov012 auto-saves both Personal & Joint Trunk when leaving Item Storage after edits */
+    if (g_inline_shop.mode == 1 && g_inline_shop.storage_dirty) {
+        u8 *sm = (u8 *)FUN_02086e3c();
+        if (sm && FUN_02087138(sm) != 0 && *(s32 *)(sm + 52) == 0) {
+            FUN_02087254(sm);
+        }
+        g_inline_shop.storage_dirty = 0;
+    }
     g_inline_shop.dlg_mode = 0;
     g_inline_shop.dlg_action = IDLG_ACT_NONE;
     g_inline_shop.toast_ticks = 0;
@@ -3068,6 +3119,7 @@ void psz_inline_shop_tick(void) {
                             return;
                         }
                         FUN_020b0450(src, (u32)slot, rem);
+                        g_inline_shop.storage_dirty = 1;
                         FUN_020c193c(0u, 0u, 0, 0u, -1);
                         g_inline_shop.toast_ticks = 90;
                         shop_copy_clean(g_inline_shop.toast_text, (int)sizeof(g_inline_shop.toast_text),
@@ -3149,9 +3201,10 @@ void psz_inline_shop_tick(void) {
                 ishop_rebuild_custom_weapons();
                 g_inline_shop.phase = INLINE_CUSTOM_WEAPON;
             } else if (g_inline_shop.mode == 1) {
+                int is_dep = (g_inline_shop.root_cursor == 0 || g_inline_shop.root_cursor == 2);
                 g_inline_shop.storage_op = g_inline_shop.root_cursor;
-                g_inline_shop.storage_tab = 0;
                 ishop_rebuild_storage_lists();
+                g_inline_shop.storage_tab = ishop_pick_storage_tab(is_dep);
                 g_inline_shop.phase = INLINE_STORAGE_LIST;
             } else if (g_inline_shop.mode == 0) {
                 if (g_inline_shop.root_cursor == 2) {
@@ -3171,6 +3224,7 @@ void psz_inline_shop_tick(void) {
                     g_inline_shop.phase = INLINE_SHOP_BUY;
                 } else {
                     ishop_rebuild_sell_lists();
+                    g_inline_shop.sell_tab = ishop_pick_sell_tab();
                     g_inline_shop.phase = INLINE_SHOP_SELL;
                 }
             }
@@ -3646,7 +3700,6 @@ void psz_inline_shop_tick(void) {
 }
 
 void psz_inline_shop_query_ui(PszShopUiState *out) {
-    static const char *const kTabNames[4]  = { "Weapons", "Armor", "Units", "Items" };
     static const char *const kAttrNames[4] = { "Native", "Beast", "Machine", "Dark" };
     static const char *const kDiffTabs[3]  = { "Normal", "Hard", "S.Hard" };
     static const char *const kDiffFull[3]  = { "Normal", "Hard", "Super Hard" };
@@ -3709,11 +3762,22 @@ void psz_inline_shop_query_ui(PszShopUiState *out) {
             shop_copy_clean(out->root_labels[1], (int)sizeof(out->root_labels[1]), "Free Field");
             if (has_q) shop_copy_clean(out->root_labels[2], (int)sizeof(out->root_labels[2]), "Cancel Active Quest");
         } else if (fm == 1) {
+            int p_used = (sm && FUN_02087138(sm) != 0) ? FUN_020b0494(sm + 28) : 0;
+            int j_used = (sm && FUN_02087138(sm) != 0) ? FUN_020b0494(sm + 40) : 0;
+            int p;
             out->root_count = 4;
-            shop_copy_clean(out->root_labels[0], (int)sizeof(out->root_labels[0]), "Deposit -> Personal");
-            shop_copy_clean(out->root_labels[1], (int)sizeof(out->root_labels[1]), "Withdraw <- Personal");
-            shop_copy_clean(out->root_labels[2], (int)sizeof(out->root_labels[2]), "Deposit -> Joint");
-            shop_copy_clean(out->root_labels[3], (int)sizeof(out->root_labels[3]), "Withdraw <- Joint");
+            p = shop_append_str(out->root_labels[0], (int)sizeof(out->root_labels[0]), 0, "Deposit Personal (");
+            p = shop_append_int(out->root_labels[0], (int)sizeof(out->root_labels[0]), p, p_used);
+            shop_append_str(out->root_labels[0], (int)sizeof(out->root_labels[0]), p, ")");
+            p = shop_append_str(out->root_labels[1], (int)sizeof(out->root_labels[1]), 0, "Withdraw Personal (");
+            p = shop_append_int(out->root_labels[1], (int)sizeof(out->root_labels[1]), p, p_used);
+            shop_append_str(out->root_labels[1], (int)sizeof(out->root_labels[1]), p, ")");
+            p = shop_append_str(out->root_labels[2], (int)sizeof(out->root_labels[2]), 0, "Deposit Joint (");
+            p = shop_append_int(out->root_labels[2], (int)sizeof(out->root_labels[2]), p, j_used);
+            shop_append_str(out->root_labels[2], (int)sizeof(out->root_labels[2]), p, ")");
+            p = shop_append_str(out->root_labels[3], (int)sizeof(out->root_labels[3]), 0, "Withdraw Joint (");
+            p = shop_append_int(out->root_labels[3], (int)sizeof(out->root_labels[3]), p, j_used);
+            shop_append_str(out->root_labels[3], (int)sizeof(out->root_labels[3]), p, ")");
         } else if (fm == 4) {
             out->root_count = 2;
             shop_copy_clean(out->root_labels[0], (int)sizeof(out->root_labels[0]), "Element Boost");
@@ -3801,8 +3865,12 @@ void psz_inline_shop_query_ui(PszShopUiState *out) {
         out->list_has_focus = (g_inline_shop.dlg_mode == 0) ? 1 : 0;
         out->tab_count = 4;
         out->active_tab = t;
-        for (i = 0; i < 4; i++) {
-            shop_copy_clean(out->tab_labels[i], (int)sizeof(out->tab_labels[i]), kTabNames[i]);
+        {
+            static const char *const kShortTabs[4] = { "Wpn", "Arm", "Unit", "Item" };
+            for (i = 0; i < 4; i++) {
+                ishop_format_tab_count(out->tab_labels[i], (int)sizeof(out->tab_labels[i]),
+                                       kShortTabs[i], g_inline_shop.sell_counts[i]);
+            }
         }
         shop_copy_clean(out->action_label, (int)sizeof(out->action_label), "Sell");
         out->item_count = cnt;
@@ -4021,8 +4089,12 @@ void psz_inline_shop_query_ui(PszShopUiState *out) {
                                  : (is_dep ? "DEPOSIT -> PERSONAL" : "WITHDRAW <- PERSONAL"));
         out->tab_count = 4;
         out->active_tab = t;
-        for (i = 0; i < 4; i++) {
-            shop_copy_clean(out->tab_labels[i], (int)sizeof(out->tab_labels[i]), kTabNames[i]);
+        {
+            static const char *const kShortTabs[4] = { "Wpn", "Arm", "Unit", "Item" };
+            for (i = 0; i < 4; i++) {
+                ishop_format_tab_count(out->tab_labels[i], (int)sizeof(out->tab_labels[i]),
+                                       kShortTabs[i], g_inline_shop.storage_counts[i]);
+            }
         }
         shop_copy_clean(out->action_label, (int)sizeof(out->action_label), is_dep ? "Deposit" : "Withdraw");
         out->item_count = cnt;
@@ -4288,13 +4360,18 @@ void psz_inline_shop_render_3d(u8 *s, int is_midpoint) {
  * - Mode 9 (Title Collector / Records) smoothly glides the camera first, then enters GS == 8. */
 void FUN_02076d20(u32 *self) {
     if (!self || self[18] != 0u) return;
+    if (g_inline_shop.exit_cooldown > 0) return;
     {
         s8 *child = (s8 *)(unsigned long)self[17];
         int mode = child ? (int)child[4] : -1;
         if (mode >= 0 && mode <= 8) {
             if (!psz_inline_shop_cam_active()) {
-                self[18] = 1u;
-                psz_inline_shop_open(mode, self, 0);
+                /* Do NOT set self[18] = 1 for inline facilities: FUN_02076d14(self, 0)
+                 * returns self[18] to the object FSM (FUN_02034a00 -> FUN_0203058c),
+                 * which permanently transitions the facility to state 1 (collider disabled!)
+                 * expecting a GS 8 -> GS 1 room reload. Inline shops stay in GS 1 and use
+                 * psz_inline_shop_cam_active() + exit_cooldown to prevent re-entry instead! */
+                psz_inline_shop_open(mode, (u32 *)0, 0);
             }
             return;
         }

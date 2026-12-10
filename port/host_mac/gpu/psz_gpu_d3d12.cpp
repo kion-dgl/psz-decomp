@@ -46,7 +46,7 @@ static const char *k_psz_d3d12_hlsl =
     "    return o;\n"
     "}\n"
     "float4 ps_main(VOut v) : SV_TARGET {\n"
-    "    float4 c = u_tex.Sample(u_samp, v.uv) * v.col;\n"
+    "    float4 c = u_tex.SampleLevel(u_samp, v.uv, 0.0f) * v.col;\n"
     "    if (c.a < 0.004f) discard;\n"
     "    return float4(c.rgb * c.a, c.a);\n"
     "}\n";
@@ -229,6 +229,8 @@ static void d12_upload_slot_internal(int slot, int w, int h, const uint32_t *rgb
         if (s_d12.tex_res[slot]) {
             d12_wait_gpu();
             D12_RELEASE(s_d12.tex_res[slot]);
+            s_d12.tex_w[slot] = 0;
+            s_d12.tex_h[slot] = 0;
         }
         D3D12_HEAP_PROPERTIES hp;
         memset(&hp, 0, sizeof(hp));

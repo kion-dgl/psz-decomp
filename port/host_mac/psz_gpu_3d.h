@@ -314,7 +314,10 @@ static uint32_t psz_gpu_hash_ds_tex(const uint8_t *ram, const GxTexCtx *ctx) {
             uint16_t pinfo = gx_ctx_tex_u16(ctx, pal_idx_addr);
             h = (h ^ (uint32_t)pinfo) * 16777619u;
             uint32_t poffs = ctx->pbase + (uint32_t)(pinfo & 0x3fffu) * 4u;
-            h = (h ^ (uint32_t)gx_ctx_pltt_u16(ctx, poffs)) * 16777619u;
+            h = (h ^ (uint32_t)gx_ctx_pltt_u16(ctx, poffs + 0u)) * 16777619u;
+            h = (h ^ (uint32_t)gx_ctx_pltt_u16(ctx, poffs + 2u)) * 16777619u;
+            h = (h ^ (uint32_t)gx_ctx_pltt_u16(ctx, poffs + 4u)) * 16777619u;
+            h = (h ^ (uint32_t)gx_ctx_pltt_u16(ctx, poffs + 6u)) * 16777619u;
         }
     } else if (ctx->fmt != 7) {
         uint32_t plen = (ctx->fmt == 4) ? 512u : ((ctx->fmt == 1) ? 64u : 32u);
