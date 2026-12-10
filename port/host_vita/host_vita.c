@@ -1669,7 +1669,9 @@ static void render_vita_overlays(uint32_t *fb, const PszFrontendUiState *fe, uin
             fb_draw_text(fb, lx + lw - pad - wvw - 2, footer_y + 5, 1, is_pd ? 119 : 122, is_pd ? 51 : 88, is_pd ? 187 : 0, 255, wal_v);
             int hy = ly + lh - hint_h;
             fb_fill_rect(fb, lx + 1, hy, lw - 2, hint_h - 1, 255, 255, 255, 198);
-            const char *vh = g_swap_xo ? "O: SELECT   X: BACK" : "X: SELECT   O: BACK";
+            const char *vh = (sh->view_mode == 2 && sh->tab_count > 1)
+                ? (g_swap_xo ? "O:OK  X:BACK  L/R:TAB" : "X:OK  O:BACK  L/R:TAB")
+                : (g_swap_xo ? "O: SELECT   X: BACK" : "X: SELECT   O: BACK");
             fb_draw_text(fb, lx + (lw - fb_text_width(vh, 1)) / 2, hy + 10, 1, 26, 36, 56, 255, vh);
 
             /* Middle DETAIL panel (view_mode == 2) */
@@ -2550,7 +2552,7 @@ static void poll_vita_input(struct w2c_env *env) {
     /* Map Vita buttons + Left/Right analog sticks -> DS active-low KEYINPUT (bits 0..9) + KEYXY (X=bit10, Y=bit11) */
     uint16_t ki  = 0x03ffu;
     uint16_t kxy = 0x2c00u; /* NitroSDK PAD_Read shared KEYXY: X=bit10, Y=bit11, Debug=bit13 (active-low) */
-    int in_combat_palette = (g_fe.gs == 1 && g_fe.hud_id <= 0 && !g_single_swapped && !g_autotest_active);
+    int in_combat_palette = (g_fe.gs == 1 && g_fe.hud_id <= 0 && !g_single_swapped && !g_autotest_active && !g_shop_ui.active);
     uint32_t btn_a, btn_b;
     if (in_combat_palette) {
         /* Combat Action Palette is ALWAYS positional diamond: Square=Y, Cross=B, Circle=A! */
@@ -2586,7 +2588,7 @@ static void poll_vita_input(struct w2c_env *env) {
             if (lx < -127) lx = -127; else if (lx > 127) lx = 127;
             if (ly < -127) ly = -127; else if (ly > 127) ly = 127;
             if (rx < -127) rx = -127; else if (rx > 127) rx = 127;
-            int in_free_roam = (g_fe.gs == 1 && g_fe.hud_id <= 0 && !g_single_swapped);
+            int in_free_roam = (g_fe.gs == 1 && g_fe.hud_id <= 0 && !g_single_swapped && !g_shop_ui.active);
             int live_walk_menu = 0;
             if (g_live_menu_walk && !g_single_swapped && g_fe.gs == 1) {
                 int h = g_fe.hud_id;
@@ -2625,7 +2627,7 @@ static void poll_vita_input(struct w2c_env *env) {
         w2c_psz__game_psz_port_set_analog(env->game, (u32)alx, (u32)aly, (u32)arx);
         {
             u32 extra_btns = 0u;
-            if (!g_autotest_active && g_fe.gs == 1 && g_fe.hud_id <= 0 && !g_single_swapped && !g_vita_in_game_opt) {
+            if (!g_autotest_active && g_fe.gs == 1 && g_fe.hud_id <= 0 && !g_single_swapped && !g_vita_in_game_opt && !g_shop_ui.active) {
                 /* Direct L2 Dodge Roll: PSTV/DS4 L2 trigger OR Back Touchpad Left Half on handheld Vita */
                 if ((b & SCE_CTRL_L2) != 0u) extra_btns |= 1u;
                 SceTouchData btd;
@@ -3411,7 +3413,7 @@ int main(int argc, char *argv[]) {
     show_status_screen("PHANTASY STAR ZERO - LOADING",
                        "DECOMPRESSING ARM9 + 32 OVERLAYS...",
                        rom_path,
-                       "SINGLE-SCREEN PS VITA EDITION V0.9.0",
+                       "SINGLE-SCREEN PS VITA EDITION V0.9.1",
                        "PLEASE WAIT...");
 
     g_aud_mtx = sceKernelCreateMutex("psz_aud_mtx", 0, 0, NULL);

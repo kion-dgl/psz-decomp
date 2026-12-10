@@ -2074,6 +2074,18 @@ extern void *FUN_020ba8bc(u32, int);
 extern void  FUN_020ba8c4(void *);
 extern void  FUN_020655d8(void *, void *, u32);
 extern int   FUN_020c4870(int, void *, int);
+extern int   FUN_02087150(void *);
+
+static int g_joint_trunk_loaded = 0;
+
+void psz_ensure_joint_trunk_loaded(void) {
+    u8 *sm = (u8 *)DAT_0211a530;
+    if (!g_joint_trunk_loaded && sm && *(int *)(sm + 52) == 0 && FUN_020c4848()) {
+        if (FUN_02087150(sm)) {
+            g_joint_trunk_loaded = 1;
+        }
+    }
+}
 
 static const u32 k_psz_ext_save_sizes[35] = {
     /* Retail blocks 2..11 (exact offsets 0x028d0..0x0e233) */
@@ -2109,6 +2121,10 @@ int FUN_02086e48(char *s, int slot) {
     if (slot >= 0 && slot < 3 && *(int *)(s + 52) == 0 && FUN_020c4848()) {
         int pri = psz_char_save_block(4, slot);
         int bak = psz_char_save_block(7, slot);
+        /* Ensure Joint Trunk (blocks 2/3, s+0xdb0) is loaded from psz_save.sav once on boot! */
+        if (!g_joint_trunk_loaded && FUN_02087150(s)) {
+            g_joint_trunk_loaded = 1;
+        }
         if (FUN_020c49e8(pri, s + 60)) {
             *(int *)(s + 56) = slot;
             FUN_020a0e1c();
@@ -2328,6 +2344,9 @@ void FUN_0206f0dc(u8 *self, u32 value, int speed) {
     ((s8 *)self)[0x1ff] = -1;
 }
 
+/* Forward declaration for #69 Live Menu Walk camera/halt helpers */
+static int psz_hud_allows_live_walk(void);
+
 /* Override 0x0207137c: Main 3D Gameplay Camera (Dairon City & Fields).
  * Preserves authentic L-snap & X+L/R camera controls while adding smooth
  * proportional right-stick horizontal orbit (left/right). */
@@ -2342,6 +2361,7 @@ void FUN_0207137c(u8 *self) {
     void (**vt)(void *) = *(void (***)(void *))self;
     int rx = g_analog_rx;
     int manual_cam = 0;
+    int cam_locked = (((*flags_p) & 2u) != 0u) && !psz_hud_allows_live_walk();
 
     FUN_020712e8(self);
 
@@ -2350,7 +2370,7 @@ void FUN_0207137c(u8 *self) {
         return;
     }
 
-    if (!((*flags_p) & 2u) && (rx >= 18 || rx <= -18)) {
+    if (!cam_locked && (rx >= 18 || rx <= -18)) {
         int mag = (rx > 0) ? (rx - 18) : (-rx - 18);
         int max_step = (psz_host_fps_mode() == 60u) ? 512 : 1024;
         int step = (mag * max_step * g_cam_rstick_sens) / (109 * 100);
@@ -2368,7 +2388,7 @@ void FUN_0207137c(u8 *self) {
 
     switch (*state_p) {
     case 1: {
-        if (*timer_p > 10u && !((*flags_p) & 2u)) {
+        if (*timer_p > 10u && !cam_locked) {
             if (!FUN_020bbfa8(512)) {
                 if (FUN_020bbfa8(16) || FUN_020bbfa8(32) || FUN_020bbfa8(64) || FUN_020bbfa8(128) || FUN_020bbfa8(1024))
                     vt[20](self);
@@ -2391,7 +2411,7 @@ void FUN_0207137c(u8 *self) {
         break;
     }
     case 0:
-        if (!((*flags_p) & 2u)) {
+        if (!cam_locked) {
             if (!FUN_020bbfa8(256) && !FUN_020bbfa8(512)) {
                 if (g_cam_auto_follow && ((*flags_p) & 1u) && !manual_cam && g_cam_manual_cooldown == 0) {
                     int target = (int)(*refYaw_p) + 32768;
@@ -2469,6 +2489,9 @@ extern void FUN_020947a0(void *);
 extern void FUN_020947f4(void *);
 extern void FUN_020946a0(void *);
 extern void FUN_020aca34(void *, int, int);
+extern int  FUN_020ada74(void *);
+extern int  FUN_020acb2c(void *, int, int);
+extern void FUN_02094a10(void *, int);
 extern void *DAT_02108c68;
 
 /* Override 0x02077bcc / 0x02077bec: Sync contextual Talk/PickUp/Check icon
@@ -2732,6 +2755,187 @@ void FUN_020acdcc(void *s_ptr) {
     (*(u32 *)(S + 612))++;
 }
 
+/* Helper: Dairon City / Safe-Zone contextual interact (NPC Talk / Facility / Object Check)
+ * matching FUN_020ada74 without falling through to Palette Slot 0. */
+static int psz_try_city_interact(u8 *self) {
+    int state = FUN_02077d50(FUN_02077930());
+    if (FUN_0204f464(FUN_0204f3b8())) {
+        FUN_0204f4d4(FUN_0204f3b8());
+        *(u32 *)(self + 592) |= 2u;
+        *(u32 *)(self + 612) = 0u;
+        return 1;
+    }
+    if (!state) {
+        if (FUN_020b491c()) {
+            FUN_02033400(DAT_02108c68, 8);
+            return 1;
+        }
+        if (FUN_0208f2f8(self)) {
+            *(u32 *)(self + 612) = 0u;
+            return 1;
+        }
+    }
+    return 0;
+}
+
+/* Override 0x020ad2c4: Dairon City / Safe-Zone player input dispatch.
+ * - Supports Western Standard (g_confirm_south == 1): South (DS B / Xbox A / PS X)
+ *   initiates NPC dialogue, Bank/Shop/Guild facilities, and city interactables first
+ *   (falling back to Palette Slot 1 when nothing is nearby), while East (DS A / Xbox B)
+ *   triggers Palette Slot 0 directly.
+ * - Supports dedicated PC 'E' interact button (g_interact_pending).
+ * - Supports Japanese / Nintendo Standard (g_confirm_south == 0) 100% identically to retail. */
+void FUN_020ad2c4(void *actor) {
+    u8 *self = (u8 *)actor;
+    int (*query_fn)(void *) = ((int (**)(void *))(*(void ***)self))[49];
+    int qval = query_fn ? query_fn(self) : 0;
+
+    /* Dedicated PC 'E' Interact pulse in Dairon City */
+    if (g_interact_pending > 0) {
+        g_interact_pending--;
+        if (FUN_0204f464(FUN_0204f3b8())) {
+            FUN_0204f4d4(FUN_0204f3b8());
+            *(u32 *)(self + 0x264) = 0u;
+            g_interact_pending = 0;
+            return;
+        }
+        if (FUN_020b491c()) {
+            FUN_02033400(DAT_02108c68, 8);
+            g_interact_pending = 0;
+            return;
+        }
+        if (FUN_0208f2f8(self) == 1) {
+            *(u32 *)(self + 0x264) = 0u;
+            g_interact_pending = 0;
+            return;
+        }
+    }
+
+    /* Native DS X (0x400) secondary contextual interact */
+    if (FUN_020bbf6c(0x400u)) {
+        if (FUN_0204f464(FUN_0204f3b8())) {
+            FUN_0204f4d4(FUN_0204f3b8());
+            *(u32 *)(self + 0x264) = 0u;
+            return;
+        }
+        if (FUN_020b491c()) {
+            FUN_02033400(DAT_02108c68, 8);
+            return;
+        }
+        if (FUN_0208f2f8(self) == 1) {
+            *(u32 *)(self + 0x264) = 0u;
+            return;
+        }
+    }
+
+    if (g_confirm_south) {
+        /* Western Standard: South (bit 2, Xbox A / PS X) = NPC Talk / Facility / Interact first, else Slot 1;
+         * East (bit 1, Xbox B / PS O) = Slot 0 directly! */
+        if (FUN_020bbf6c(2u) && *(u32 *)(self + 0x264) > 15u && psz_try_city_interact(self)) return;
+        if (FUN_020bbf6c(1u) && *(u32 *)(self + 0x264) > 15u && FUN_020acb2c(self, 0, 0)) return;
+        if (FUN_020bbf80(1u) && *(u32 *)(self + 0x264) > 15u && FUN_020acb2c(self, 0, 1)) return;
+        if (FUN_020bbf6c(2u) && *(u16 *)(self + 0x256) > 9u && FUN_020acb2c(self, 1, 0)) return;
+        if (FUN_020bbf80(2u) && *(u16 *)(self + 0x256) > 9u && FUN_020acb2c(self, 1, 1)) return;
+        if (FUN_020bbf6c(0x800u) && FUN_020acb2c(self, 2, 0)) return;
+        if (FUN_020bbf80(0x800u) && FUN_020acb2c(self, 2, 1)) return;
+    } else {
+        /* Japanese / Nintendo Standard: 100% vanilla retail DS A (bit 1) = NPC Talk / Facility + Slot 0 */
+        if (FUN_020bbf6c(1u) && *(u32 *)(self + 0x264) > 15u && FUN_020ada74(self)) return;
+        if (FUN_020bbf80(1u) && *(u32 *)(self + 0x264) > 15u && FUN_020acb2c(self, 0, 1)) return;
+        if (FUN_020bbf6c(2u) && *(u16 *)(self + 0x256) > 9u && FUN_020acb2c(self, 1, 0)) return;
+        if (FUN_020bbf80(2u) && *(u16 *)(self + 0x256) > 9u && FUN_020acb2c(self, 1, 1)) return;
+        if (FUN_020bbf6c(0x800u) && FUN_020acb2c(self, 2, 0)) return;
+        if (FUN_020bbf80(0x800u) && FUN_020acb2c(self, 2, 1)) return;
+    }
+
+    if (FUN_020bbf6c(0x10u)) {
+        if (FUN_020bbfa8(0x200u)) {
+            if (FUN_020bbfa8(0x100u)) FUN_02094a10(self, 6);
+            else FUN_02094a10(self, 2);
+        } else {
+            FUN_020acc34(self, 0x10);
+        }
+    } else if (FUN_020bbfa8(0x10u)) {
+        if (FUN_020bbfa8(0x200u)) {
+            if (FUN_020bbfa8(0x100u)) FUN_02094a10(self, 6);
+            else FUN_02094a10(self, 2);
+        } else {
+            FUN_020accb8(self, 0x10, 2);
+        }
+    } else if (FUN_020bbf6c(0x20u)) {
+        if (FUN_020bbfa8(0x200u)) {
+            if (FUN_020bbfa8(0x100u)) FUN_02094a10(self, 5);
+            else FUN_02094a10(self, 1);
+        } else {
+            FUN_020acc34(self, 0x20);
+        }
+    } else if (FUN_020bbfa8(0x20u)) {
+        if (FUN_020bbfa8(0x200u)) {
+            if (FUN_020bbfa8(0x100u)) FUN_02094a10(self, 5);
+            else FUN_02094a10(self, 1);
+        } else {
+            FUN_020accb8(self, 0x20, 2);
+        }
+    } else if (FUN_020bbf6c(0x40u)) {
+        if (FUN_020bbfa8(0x200u)) {
+            if (FUN_020bbfa8(0x100u)) FUN_02094a10(self, 4);
+            else FUN_02094a10(self, 0);
+        } else {
+            FUN_020acc34(self, 0x40);
+        }
+    } else if (FUN_020bbfa8(0x40u)) {
+        if (FUN_020bbfa8(0x200u)) {
+            if (FUN_020bbfa8(0x100u)) FUN_02094a10(self, 4);
+            else FUN_02094a10(self, 0);
+        } else {
+            FUN_020accb8(self, 0x40, 1);
+        }
+    } else if (FUN_020bbf6c(0x80u)) {
+        if (FUN_020bbfa8(0x200u)) {
+            if (FUN_020bbfa8(0x100u)) FUN_02094a10(self, 7);
+            else FUN_02094a10(self, 3);
+        } else {
+            FUN_020acc34(self, 0x80);
+        }
+    } else if (FUN_020bbfa8(0x80u)) {
+        if (FUN_020bbfa8(0x200u)) {
+            if (FUN_020bbfa8(0x100u)) FUN_02094a10(self, 7);
+            else FUN_02094a10(self, 3);
+        } else {
+            FUN_020accb8(self, 0x80, 1);
+        }
+    } else if (g_analog_lx * g_analog_lx + g_analog_ly * g_analog_ly >= 26 * 26) {
+        FUN_020accb8(self, 0, 2);
+    } else {
+        if (*(u16 *)(self + 0x27c) && !FUN_0203b6c4(self)) FUN_020947a0(self);
+        else if ((self[0x181] == 6u || self[0x181] == 10u) && qval == 1) FUN_020947f4(self);
+        else FUN_020946a0(self);
+        if (qval == 1) {
+            u16 v = *(u16 *)(self + 0xc0);
+            *(u16 *)(self + 0x13e) = v;
+            *(u16 *)(self + 0xc2) = v;
+        }
+        ((s8 *)self)[0x1ff] = -1;
+    }
+    (*(u32 *)(self + 0x264))++;
+}
+
+/* Override 0x0203d010: Stop player movement/animation on HUD lock.
+ * When #69 Live Menu Walk is active and the player is pushing the left stick inside
+ * a non-modal gameplay menu, allow locomotion to continue uninterrupted! */
+void FUN_0203d010(char *self) {
+    u32 state;
+    if (!self) return;
+    if (self == (char *)DAT_02108d04 && psz_hud_allows_live_walk() &&
+        (g_analog_lx * g_analog_lx + g_analog_ly * g_analog_ly >= 26 * 26)) {
+        return;
+    }
+    state = *(u32 *)(self + 0x240);
+    if (state < 9u && state != 0u && state != 4u) {
+        FUN_020946a0(self);
+    }
+}
+
 /* Helper for #69 (Live Menu Movement): returns 1 if current open HUD is a non-modal
  * gameplay menu where PSO/PSU-style left-analog locomotion is allowed while D-Pad
  * navigates the menu. Modal screens (Save 12, NPC Dialog 14/15, Death 16, Shop 19) stay locked. */
@@ -2757,6 +2961,26 @@ static int psz_hud_allows_live_walk(void) {
     case 11: /* Techs */
     case 13: /* System */
     case 17: /* Party */
+        return 1;
+    default:
+        return 0;
+    }
+}
+
+/* Override 0x020a4354: Returns 1 while a menu HUD is open that normally locks
+ * player physics integration (FUN_0203d55c sets 0xf8 |= 1 and FUN_020397d4 skips
+ * velocity integration while 0xf8 & 1 is set!).
+ * When #69 Live Menu Walk is enabled in a non-modal gameplay menu, return 0 so
+ * player locomotion + collision stay 100% live while D-Pad navigates the menu! */
+int FUN_020a4354(void) {
+    s32 *hm;
+    if (psz_hud_allows_live_walk()) return 0;
+    hm = (s32 *)FUN_02072af0();
+    if (!hm) return 0;
+    switch (hm[2]) {
+    case 1: case 3: case 4: case 5: case 6:
+    case 8: case 9: case 11: case 12: case 13:
+    case 17: case 18:
         return 1;
     default:
         return 0;
@@ -2877,12 +3101,13 @@ void FUN_020adb08(char *self) {
         }
     } else {
         /* #69 Live Menu Walk (PSO/PSU-style): allow analog stick locomotion while non-modal
-         * gameplay menus are open, keeping D-Pad & face buttons strictly on menu navigation! */
-        if (psz_hud_allows_live_walk() && self == (char *)DAT_02108d04 &&
+         * gameplay menus are open (in both Dairon City AND Fields!), keeping D-Pad & face
+         * buttons strictly on menu navigation! */
+        if (self == (char *)DAT_02108d04 && psz_hud_allows_live_walk() &&
             ((*(u32 *)(self + 0x250)) & 8u) == 0u &&
             ((int (**)(void *))(*(void ***)self))[39](self) &&
-            ((*(u16 *)((u8 *)DAT_02108c64 + 4) & 1024u) != 0u) &&
-            !FUN_0203b41c(self) && !FUN_020390f4(self) && !FUN_0203b6c4(self) &&
+            (((*(u16 *)((u8 *)DAT_02108c64 + 4) & 1024u) != 0u)) &&
+            !FUN_0203b41c(self) && !FUN_020390f4(self) &&
             (g_analog_lx * g_analog_lx + g_analog_ly * g_analog_ly >= 26 * 26)) {
             FUN_020accb8(self, 0, 2);
             return;

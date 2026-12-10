@@ -1816,7 +1816,7 @@ static void pump_input_and_render(struct w2c_env *env) {
         if (ks[SDL_SCANCODE_A])      keyxy    &= ~(1u << 11); /* Y */
         int alx = 0, aly = 0, arx = 0;
         if (env->pad) {
-            int in_free_roam = (env->last_fe_gs == 1 && env->last_fe_hud_id <= 0 && !env->single_swap);
+            int in_free_roam = (env->last_fe_gs == 1 && env->last_fe_hud_id <= 0 && !env->single_swap && !g_mac_shop_ui.active);
             int btn_south = SDL_GameControllerGetButton(env->pad, SDL_CONTROLLER_BUTTON_A);
             int btn_east  = SDL_GameControllerGetButton(env->pad, SDL_CONTROLLER_BUTTON_B);
             if (in_free_roam) {
@@ -1913,7 +1913,7 @@ static void pump_input_and_render(struct w2c_env *env) {
         }
         {
             u32 extra_btns = 0u;
-            int free_roam_dodge = (env->last_fe_gs == 1 && env->last_fe_hud_id <= 0 && !env->single_swap);
+            int free_roam_dodge = (env->last_fe_gs == 1 && env->last_fe_hud_id <= 0 && !env->single_swap && !g_mac_shop_ui.active);
             if (free_roam_dodge) {
                 if (ks[SDL_SCANCODE_LSHIFT]) extra_btns |= 1u;
                 if (ks[SDL_SCANCODE_E])      extra_btns |= 2u; /* Dedicated PC 'E' Interact / Pickup */
@@ -2210,6 +2210,10 @@ static void pump_input_and_render(struct w2c_env *env) {
                 env->rect_bot = (SDL_Rect){ total.x + half, total.y, total.w - half, total.h };
                 SDL_RenderCopy(env->ren, top_tex, NULL, &env->rect_top);
                 SDL_RenderCopy(env->ren, bot_tex, NULL, &env->rect_bot);
+                if (fe.gs == 1 && g_mac_shop_ui.active && g_mac_shop_ui.view_mode > 0) {
+                    int plat = psz_resolve_prompt_platform(env->controller_style, env->pad);
+                    psz_draw_desktop_shop_chrome(env->ren, total, env->tex_prompts, plat, env->confirm_south, &fe, &g_mac_shop_ui);
+                }
             } else {
                 SDL_Rect total = fit_aspect_rect(ww, wh, DS_W, DS_H * 2);
                 int half = total.h / 2;
@@ -2217,6 +2221,10 @@ static void pump_input_and_render(struct w2c_env *env) {
                 env->rect_bot = (SDL_Rect){ total.x, total.y + half, total.w, total.h - half };
                 SDL_RenderCopy(env->ren, top_tex, NULL, &env->rect_top);
                 SDL_RenderCopy(env->ren, bot_tex, NULL, &env->rect_bot);
+                if (fe.gs == 1 && g_mac_shop_ui.active && g_mac_shop_ui.view_mode > 0) {
+                    int plat = psz_resolve_prompt_platform(env->controller_style, env->pad);
+                    psz_draw_desktop_shop_chrome(env->ren, total, env->tex_prompts, plat, env->confirm_south, &fe, &g_mac_shop_ui);
+                }
             }
             /* Live non-blocking PSO Field Map overlay (toggled via SELECT during gameplay) */
             if (env->game && !env->single_swap) {
@@ -4075,7 +4083,7 @@ int psz_app_main(int argc, char **argv) {
     HOST_LOG("[host] Runtime relocator patched %u internal data/vtable/dispatch pointers.\n", patched);
     env.arm9_arena_ptr = w2c_psz__game_psz_port_arena_ptr(game, 0);
 
-    rl_ach_set_info("psz-decomp", "0.9.0");
+    rl_ach_set_info("psz-decomp", "0.9.1");
     if (rl_ach_init("nds", psz_ach_read_ds_ram, &env)) {
         HOST_LOG("[ach] Connected to RecompLauncher Achievements.\n");
     }

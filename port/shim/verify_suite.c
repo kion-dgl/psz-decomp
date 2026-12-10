@@ -75,6 +75,9 @@ extern s32   FUN_02073218(s32);
 extern s32   FUN_020bb0bc(void);
 extern int   FUN_02093c5c(void *, int);
 extern int   psz_ov017_choice_state(void);
+extern void *FUN_02072af0(void);
+extern void  psz_port_set_analog(s32 lx, s32 ly, s32 rx);
+extern void  psz_port_set_control_opts(s32 confirm_south, s32 live_menu_walk);
 
 static u32 advance_ov017_input(int timer) {
     int cs = psz_ov017_choice_state();
@@ -1790,37 +1793,62 @@ static u32 tick_verify_inlineshop(void) {
         return 0u;
     }
 
-    /* Phase 4: mode == 1 (Item Storage: Deposit -> Personal Trunk -> Withdraw back -> Exit) */
+static s32 g_is_lmw_x0 = 0;
+static s32 g_is_lmw_z0 = 0;
+static int g_is_pused0 = 0;
+
+    /* Phase 4: mode == 1 (Item Storage: Auto-Tab Deposit -> Personal Withdraw -> Joint Withdraw -> Exit) */
     if (g_is_phase == 4) {
+        if (g_is_timer == 4) {
+            u8 *sm = (u8 *)FUN_02086e3c();
+            if (sm && FUN_02087138(sm) != 0) {
+                /* Inject a unique unequipped Saber (cat=0) so Deposit never hits stack-max */
+                u8 sw[16];
+                u8 head[4] = { 0u, 0u, 0u, 0u };
+                FUN_0203955c(sw);
+                FUN_02045990(sw, head);
+                FUN_020b028c(sm + 16, sw, 0);
+                g_is_pused0 = FUN_020b0494(sm + 28);
+            }
+        }
         if (g_is_timer == 8) ishop_verify_open_mode(1, (u8 *)0);
-        if (g_is_timer == 30) return BTN_A;     /* Root[0] Deposit -> Personal */
-        if (g_is_timer == 38) return BTN_LEFT;  /* Tab 0 (Weapons) -> Tab 3 (Items) */
-        if (g_is_timer == 46) {
+        if (g_is_timer == 30) return BTN_A;     /* Root[0] Deposit Personal -> auto-picks non-empty tab! */
+        if (g_is_timer == 42) {
             s32 *sh = (s32 *)(unsigned long)psz_port_query_shop_ui();
             vlogf_iii("[ISHOP-TEST] M1 DEP     gs=%d tab=%d items=%d", gs, sh ? sh[11] : -1, sh ? sh[12] : -1);
             if (!sh || gs != 1 || sh[2] != 2 || sh[12] < 1) return VERIFY_DONE_FAIL;
-            return BTN_A; /* Open Deposit confirm */
+            return BTN_UP; /* Wrap to last item (guaranteed newly injected unequipped Saber!) */
         }
-        if (g_is_timer == 54) return BTN_A;     /* Confirm Yes -> Deposit! */
-        if (g_is_timer == 64) {
+        if (g_is_timer == 50) return BTN_A;     /* Open Deposit confirm */
+        if (g_is_timer == 58) return BTN_A;     /* Confirm Yes -> Deposit! */
+        if (g_is_timer == 68) {
             u8 *sm = (u8 *)FUN_02086e3c();
             int pused = sm ? FUN_020b0494(sm + 28) : 0;
-            vlogf_ii("[ISHOP-TEST] M1 TRUNK   gs=%d personal_used=%d", gs, pused);
-            if (pused < 1) return VERIFY_DONE_FAIL;
+            vlogf_iii("[ISHOP-TEST] M1 TRUNK   gs=%d before=%d after=%d", gs, g_is_pused0, pused);
+            if (pused <= g_is_pused0) return VERIFY_DONE_FAIL;
             return BTN_B; /* Back to Root */
         }
-        if (g_is_timer == 72) return BTN_DOWN;  /* Root[1] Withdraw <- Personal */
-        if (g_is_timer == 80) return BTN_A;     /* Enter Withdraw (Tab 0 Weapons — never stack-max!) */
-        if (g_is_timer == 88) {
+        if (g_is_timer == 76) return BTN_DOWN;  /* Root[1] Withdraw Personal */
+        if (g_is_timer == 84) return BTN_A;     /* Enter Withdraw Personal -> auto-picks non-empty tab! */
+        if (g_is_timer == 92) {
             s32 *sh = (s32 *)(unsigned long)psz_port_query_shop_ui();
-            vlogf_iii("[ISHOP-TEST] M1 WDR     gs=%d tab=%d items=%d", gs, sh ? sh[11] : -1, sh ? sh[12] : -1);
+            vlogf_iii("[ISHOP-TEST] M1 WDR-P   gs=%d tab=%d items=%d", gs, sh ? sh[11] : -1, sh ? sh[12] : -1);
             if (!sh || gs != 1 || sh[2] != 2 || sh[12] < 1) return VERIFY_DONE_FAIL;
             return BTN_A; /* Open Withdraw confirm */
         }
-        if (g_is_timer == 96) return BTN_A;     /* Confirm Yes -> Withdraw! */
-        if (g_is_timer == 106) return BTN_B;    /* Back to Root */
-        if (g_is_timer == 114) return BTN_B;    /* Exit Storage */
-        if (g_is_timer == 146) {
+        if (g_is_timer == 100) return BTN_A;    /* Confirm Yes -> Withdraw! */
+        if (g_is_timer == 110) return BTN_B;    /* Back to Root */
+        if (g_is_timer == 118) return BTN_DOWN; /* Root[2] Deposit Joint */
+        if (g_is_timer == 124) return BTN_DOWN; /* Root[3] Withdraw Joint */
+        if (g_is_timer == 132) return BTN_A;    /* Enter Withdraw Joint -> auto-picks non-empty tab! */
+        if (g_is_timer == 140) {
+            s32 *sh = (s32 *)(unsigned long)psz_port_query_shop_ui();
+            vlogf_iii("[ISHOP-TEST] M1 WDR-J   gs=%d tab=%d items=%d", gs, sh ? sh[11] : -1, sh ? sh[12] : -1);
+            if (!sh || gs != 1 || sh[2] != 2 || sh[12] < 1) return VERIFY_DONE_FAIL;
+            return BTN_B; /* Back to Root */
+        }
+        if (g_is_timer == 148) return BTN_B;    /* Exit Storage (triggers auto-save!) */
+        if (g_is_timer == 180) {
             if (psz_inline_shop_cam_active()) return VERIFY_DONE_FAIL;
             g_is_phase = 5; g_is_timer = 0;
         }
@@ -1903,7 +1931,164 @@ static u32 tick_verify_inlineshop(void) {
         }
         if (g_is_timer == 88) {
             if (psz_inline_shop_cam_active()) return VERIFY_DONE_FAIL;
-            vlog("[VERIFY PASS] ALL 7 LIVE-3D INLINE CITY FACILITIES (M0 Quest, M1 Storage, M2 Weapon/Armor, M3 Item, M4 Custom, M5 Photon, M6 Enemy) PASSED!");
+            g_is_phase = 8; g_is_timer = 0;
+        }
+        return 0u;
+    }
+
+    /* Phase 8: #69 Live Menu Walk verification in Dairon City with Start Menu (HUD[1]) open! */
+    if (g_is_phase == 8) {
+        s32 *hm = (s32 *)FUN_02072af0();
+        if (g_is_timer == 4) {
+            psz_port_set_control_opts(1, 1); /* Western Standard ON + Live Menu Walk ON */
+            return BTN_START;
+        }
+        if (g_is_timer == 20 && pl) {
+            g_is_lmw_x0 = *(s32 *)(pl + 0x9c);
+            g_is_lmw_z0 = *(s32 *)(pl + 0xa4);
+            vlogf_iii("[LMW-TEST] StartMenu hud=%d x0=%d z0=%d", hm ? hm[2] : -1, (int)g_is_lmw_x0, (int)g_is_lmw_z0);
+            if (!hm || hm[2] != 1) return VERIFY_DONE_FAIL;
+        }
+        if (g_is_timer >= 21 && g_is_timer <= 46) {
+            /* Walk SOUTH (+127, away from Weapon Shop counter into open plaza!) */
+            psz_port_set_analog(0, 127, 0);
+        }
+        if (g_is_timer == 47) {
+            psz_port_set_analog(0, 0, 0);
+            if (pl) {
+                s32 dx = *(s32 *)(pl + 0x9c) - g_is_lmw_x0;
+                s32 dz = *(s32 *)(pl + 0xa4) - g_is_lmw_z0;
+                s32 dist = (dx < 0 ? -dx : dx) + (dz < 0 ? -dz : dz);
+                vlogf_iii("[LMW-TEST] Moved hud=%d dx=%d dz=%d", hm ? hm[2] : -1, (int)dx, (int)dz);
+                if (!hm || hm[2] != 1 || dist < 4096) return VERIFY_DONE_FAIL;
+            }
+            return BTN_START; /* Close Start Menu */
+        }
+        if (g_is_timer == 62) {
+            g_is_phase = 9; g_is_timer = 0;
+        }
+        return 0u;
+    }
+
+    /* Phase 9: Inspect blk=1 (Guild/Bank Hall): event names, NPC/FAC coords, Bank interact & re-talk! */
+    if (g_is_phase == 9) {
+        u8 *stm = (u8 *)DAT_02108c64;
+        if (g_is_timer == 4 && stm && *(u32 *)(stm + 8) == 0u) {
+            u8 key[4];
+            load_all_event_ids();
+            FUN_0207f40c(key, 0, 0, 1); /* blk=1 Guild/Bank Hall */
+            if (FUN_02093d24(stm, key, 0)) {
+                *(u32 *)(stm + 8) = 1u;
+            }
+        }
+        if (g_is_timer == 100 && pl) {
+            extern u8 UNK_020fa204[];
+            int i;
+            if (DAT_02108cf4) {
+                for (i = 0; i < 645; i++) {
+                    u8 *o = (u8 *)FUN_020352a4(DAT_02108cf4, (u32)i);
+                    if (!o) continue;
+                    if (*(void **)o == (void *)UNK_020fa130) {
+                        u8 *fac = o - 48;
+                        s8 *child = *(s8 **)(fac + 68);
+                        int mode = child ? (int)child[4] : -1;
+                        vlogf_iii("[BANK-PROBE] FAC slot=%d mode=%d trig18=%d", i, mode, (int)*(u32 *)(fac + 72));
+                        vlogf_iii("[BANK-PROBE]   pos=(%d,%d,%d)", (int)*(s32 *)(fac + 28), (int)*(s32 *)(fac + 32), (int)*(s32 *)(fac + 36));
+                        if (mode == 1) g_is_fac_m2 = fac; /* reuse ptr for Bank */
+                    } else if (*(void **)o == (void *)UNK_020fa204) {
+                        u8 *npc = o - 48;
+                        s32 *child = *(s32 **)(npc + 68);
+                        int ev = child ? (int)child[0] : -1;
+                        const char *nm = "(none)";
+                        int k;
+                        for (k = 0; k < g_ev_count; k++) {
+                            if (g_ev_ids[k] == ev) { nm = g_ev_names[k]; break; }
+                        }
+                        vlogf_s("[BANK-PROBE] NPC name=%s ev=%d", nm, ev);
+                        vlogf_iii("[BANK-PROBE]   slot=%d pos=(%d,%d)", i, (int)*(s32 *)(npc + 28), (int)*(s32 *)(npc + 36));
+                    }
+                }
+            }
+            if (g_is_fac_m2) {
+                /* Move player IN FRONT of Bank counter (toward center of room (0,0) from (-42783,-32174)) */
+                s32 fx = *(s32 *)(g_is_fac_m2 + 28);
+                s32 fz = *(s32 *)(g_is_fac_m2 + 36);
+                s32 px = fx + 6500;
+                s32 pz = fz + 6500;
+                psz_port_set_control_opts(1, 0); /* Western Standard ON */
+                *(s32 *)(pl + 0x9c) = px; *(s32 *)(pl + 0xa0) = 0; *(s32 *)(pl + 0xa4) = pz;
+                *(s32 *)(pl + 0xa8) = px; *(s32 *)(pl + 0xb0) = pz;
+                *(s32 *)(pl + 0xb4) = px; *(s32 *)(pl + 0xbc) = pz;
+                /* Face NW toward (-42783, -32174) */
+                *(u16 *)(pl + 0xc0) = 0xa000u;
+                *(u16 *)(pl + 0xc2) = 0xa000u;
+            }
+        }
+        if (g_is_timer == 125 && pl) {
+            extern void *FUN_020ac3cc(void *);
+            extern u8 *FUN_020ac3b4(void *, int);
+            u8 *p3 = FUN_020ac3b4(pl, 3);
+            u8 *cand = (u8 *)FUN_020ac3cc(pl);
+            vlogf_iii("[WEST-CITY] BankFront1 pl=(%d,%d) p3_272=%d",
+                      (int)*(s32 *)(pl + 0x9c), (int)*(s32 *)(pl + 0xa4), p3 ? (int)p3[272] : -1);
+            vlogf_iii("[WEST-CITY]   cand=%d f34=0x%x id=%d",
+                      cand ? 1 : 0, cand ? (int)*(u32 *)(cand + 0x34) : 0, cand ? (int)*(u32 *)(cand + 0x40) : -1);
+            vlogf_iii("[WEST-CITY]   f264=%d f250=0x%x f8=0x%x",
+                      (int)*(u32 *)(pl + 0x264), (int)*(u32 *)(pl + 0x250), (int)*(u32 *)(pl + 0xf8));
+        }
+        if (g_is_timer == 126) return BTN_B; /* South (Xbox A) -> open Bank #1! */
+        if (g_is_timer == 145) {
+            int active = psz_inline_shop_cam_active();
+            vlogf_ii("[WEST-CITY] BankOpen#1 BTN_B (Xbox A) gs=%d shop_active=%d", gs, active);
+            if (!active) return VERIFY_DONE_FAIL;
+            return BTN_B; /* Close Bank #1 */
+        }
+        if (g_is_timer == 180) {
+            int active = psz_inline_shop_cam_active();
+            vlogf_ii("[WEST-CITY] BankAfterClose#1 shop_active=%d trig18=%d",
+                     active, g_is_fac_m2 ? (int)*(u32 *)(g_is_fac_m2 + 72) : -1);
+            if (active) return VERIFY_DONE_FAIL;
+        }
+        if (g_is_timer == 190) return BTN_B; /* South (Xbox A) -> open Bank #2 without leaving room (#72)! */
+        if (g_is_timer == 208) {
+            int active = psz_inline_shop_cam_active();
+            vlogf_ii("[WEST-CITY] BankOpen#2 BTN_B (Xbox A) gs=%d shop_active=%d", gs, active);
+            psz_port_set_control_opts(0, 0);
+            if (!active) return VERIFY_DONE_FAIL;
+            return BTN_B; /* Close Bank #2 */
+        }
+        if (g_is_timer == 240) {
+            /* Accept Gurhacia Valley quest (10100u) before entering Teleporter Room so portal activates! */
+            FUN_02033448(DAT_02108c68, 10100u, 0u, 0u, 0u);
+            g_is_phase = 10; g_is_timer = 0;
+        }
+        return 0u;
+    }
+
+    /* Phase 10: Enter Teleporter Room (blk=2) WITH ACTIVE QUEST! */
+    if (g_is_phase == 10) {
+        u8 *stm = (u8 *)DAT_02108c64;
+        if (g_is_timer == 20 && stm && *(u32 *)(stm + 8) == 0u) {
+            u8 key[4];
+            FUN_0207f40c(key, 0, 0, 2); /* blk=2 Teleporter Room */
+            if (FUN_02093d24(stm, key, 0)) {
+                *(u32 *)(stm + 8) = 1u;
+                vlogf_ii("[TELEPORT-QUEST] Warping to Teleporter Room blk=2 (active_qid=%d gs=%d)...",
+                         (int)*(s32 *)(DAT_0211a3c4 + 8), gs);
+            }
+        }
+        if (g_is_timer == 140) {
+            u32 cc = *(volatile u32 *)0x04000350u;
+            u32 dc = *(volatile u32 *)0x04000000u;
+            u16 mb = *(volatile u16 *)0x0400006cu;
+            u16 bld = *(volatile u16 *)0x04000050u;
+            u16 pal0 = *(volatile u16 *)0x05000000u;
+            u16 d3d = *(volatile u16 *)0x04000060u;
+            vlogf_iii("[TELEPORT-QUEST] cur_blk=%d active_qid=%d gs=%d",
+                      stm ? (int)(s8)stm[22] : -1, (int)*(s32 *)(DAT_0211a3c4 + 8), gs);
+            vlogf_iii("[TELEPORT-QUEST] CLEAR_COLOR=0x%x DISP3DCNT=0x%x MASTER_BRIGHT=0x%x", (int)cc, (int)d3d, (int)mb);
+            vlogf_iii("[TELEPORT-QUEST] DISPCNT=0x%x BLDCNT=0x%x pal0=0x%x", (int)dc, (int)bld, (int)pal0);
+            vlog("[VERIFY PASS] DIAGNOSTIC COMPLETE!");
             return VERIFY_DONE_PASS;
         }
         return 0u;

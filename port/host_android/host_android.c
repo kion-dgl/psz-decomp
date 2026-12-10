@@ -1728,11 +1728,20 @@ Java_com_dashgl_psz_MainActivity_nativeSetAnalog(JNIEnv *jenv, jobject thiz, jin
     u32 fe_ptr = w2c_psz__game_psz_port_query_frontend_ui(g_game);
     if (fe_ptr && (size_t)fe_ptr + sizeof(PszFrontendUiState) <= m->size) {
         PszFrontendUiState fe;
+        int shop_active = 0;
         memcpy(&fe, m->data + fe_ptr, sizeof(fe));
+        if (fe.gs == 1) {
+            u32 sh_ptr = w2c_psz__game_psz_port_query_shop_ui(g_game);
+            if (sh_ptr && (size_t)sh_ptr + sizeof(PszShopUiState) <= m->size) {
+                PszShopUiState sh;
+                memcpy(&sh, m->data + sh_ptr, sizeof(sh));
+                if (sh.active && sh.view_mode > 0) shop_active = 1;
+            }
+        }
         int h = fe.hud_id;
         int walk_hud = (h <= 0 || h == 1 || h == 3 || h == 4 || h == 5 || h == 6 ||
                         h == 8 || h == 9 || h == 11 || h == 13 || h == 17);
-        in_free_roam = (fe.gs == 1 && walk_hud && !g_env.single_swapped);
+        in_free_roam = (fe.gs == 1 && walk_hud && !g_env.single_swapped && !shop_active);
     }
     if (in_free_roam) {
         w2c_psz__game_psz_port_set_analog(g_game, (u32)lx, (u32)ly, (u32)rx);

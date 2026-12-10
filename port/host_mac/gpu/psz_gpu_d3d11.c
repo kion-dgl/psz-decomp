@@ -16,6 +16,7 @@
 #include "psz_gpu_types.h"
 #include <stddef.h>
 #include <stdint.h>
+#include <stdio.h>
 #include <string.h>
 
 typedef HRESULT (WINAPI *PFN_D3D11CreateDevice)(
@@ -48,7 +49,7 @@ static const char *k_psz_d3d11_hlsl =
     "    return o;\n"
     "}\n"
     "float4 ps_main(VOut v) : SV_TARGET {\n"
-    "    float4 c = u_tex.Sample(u_samp, v.uv) * v.col;\n"
+    "    float4 c = u_tex.SampleLevel(u_samp, v.uv, 0.0f) * v.col;\n"
     "    if (c.a < 0.004f) discard;\n"
     "    return float4(c.rgb * c.a, c.a);\n"
     "}\n";
@@ -272,7 +273,9 @@ static int d11_init(void) {
             sd.AddressU = d11_addr(u);
             sd.AddressV = d11_addr(v);
             sd.AddressW = D3D11_TEXTURE_ADDRESS_CLAMP;
+            sd.MaxAnisotropy = 1;
             sd.ComparisonFunc = D3D11_COMPARISON_NEVER;
+            sd.MinLOD = 0.0f;
             sd.MaxLOD = D3D11_FLOAT32_MAX;
             if (FAILED(ID3D11Device_CreateSamplerState(s_d11.dev, &sd, &s_d11.samplers[u * 3 + v]))) {
                 d11_shutdown();
@@ -312,33 +315,53 @@ static int d11_init(void) {
 static void d11_upload_texture(int slot, int w, int h, const uint32_t *rgba,
                                int addr_u, int addr_v) {
     if (!s_d11.inited || slot < 0 || slot >= PSZ_GPU_MAX_TEX_SLOTS) return;
-    if (!s_d11.tex_obj[slot] || s_d11.tex_w[slot] != w || s_d11.tex_h[slot] != h) {
-        D11_RELEASE(s_d11.tex_srv[slot]);
-        D11_RELEASE(s_d11.tex_obj[slot]);
-        s_d11.tex_w[slot] = 0;
-        s_d11.tex_h[slot] = 0;
-        D3D11_TEXTURE2D_DESC td;
-        memset(&td, 0, sizeof(td));
-        td.Width = (UINT)w;
-        td.Height = (UINT)h;
-        td.MipLevels = 1;
-        td.ArraySize = 1;
-        td.Format = DXGI_FORMAT_R8G8B8A8_UNORM;
-        td.SampleDesc.Count = 1;
-        td.Usage = D3D11_USAGE_DEFAULT;
-        td.BindFlags = D3D11_BIND_SHADER_RESOURCE;
-        D3D11_SUBRESOURCE_DATA srd = { rgba, (UINT)w * 4u, 0 };
-        if (FAILED(ID3D11Device_CreateTexture2D(s_d11.dev, &td, &srd, &s_d11.tex_obj[slot]))) return;
-        if (FAILED(ID3D11Device_CreateShaderResourceView(s_d11.dev, (ID3D11Resource *)s_d11.tex_obj[slot], NULL, &s_d11.tex_srv[slot]))) {
-            D11_RELEASE(s_d11.tex_obj[slot]);
-            return;
+    /* Always recreate as D3D11_USAGE_IMMUTABLE with full initial data + explicit SRV desc.
+     * Avoids UpdateSubresource resource-renaming/coherency hazards on Intel Gen9/UHD 620
+     * D3D11 drivers when DS room loads overwrite VRAM slots at identical dimensions! */
+    D11_RELEASE(s_d11.tex_srv[slot]);
+    D11_RELEASE(s_d11.tex_obj[slot]);
+    s_d11.tex_w[slot] = 0;
+    s_d11.tex_h[slot] = 0;
+    D3D11_TEXTURE2D_DESC td;
+    memset(&td, 0, sizeof(td));
+    td.Width = (UINT)w;
+    td.Height = (UINT)h;
+    td.MipLevels = 1;
+    td.ArraySize = 1;
+    td.Format = DXGI_FORMAT_R8G8B8A8_UNORM;
+    td.SampleDesc.Count = 1;
+    td.Usage = D3D11_USAGE_IMMUTABLE;
+    td.BindFlags = D3D11_BIND_SHADER_RESOURCE;
+    D3D11_SUBRESOURCE_DATA srd = { rgba, (UINT)w * 4u, (UINT)w * (UINT)h * 4u };
+    HRESULT hr = ID3D11Device_CreateTexture2D(s_d11.dev, &td, &srd, &s_d11.tex_obj[slot]);
+    if (FAILED(hr)) {
+        static int s_tex_err_logged = 0;
+        if (!s_tex_err_logged) {
+            s_tex_err_logged = 1;
+            fprintf(stderr, "[gpu/d3d11] CreateTexture2D(%dx%d slot=%d) failed hr=0x%08lx\n",
+                    w, h, slot, (unsigned long)hr);
         }
-        s_d11.tex_w[slot] = w;
-        s_d11.tex_h[slot] = h;
-    } else {
-        ID3D11DeviceContext_UpdateSubresource(s_d11.ctx, (ID3D11Resource *)s_d11.tex_obj[slot],
-                                              0, NULL, rgba, (UINT)w * 4u, 0);
+        return;
     }
+    D3D11_SHADER_RESOURCE_VIEW_DESC srvd;
+    memset(&srvd, 0, sizeof(srvd));
+    srvd.Format = DXGI_FORMAT_R8G8B8A8_UNORM;
+    srvd.ViewDimension = D3D11_SRV_DIMENSION_TEXTURE2D;
+    srvd.Texture2D.MostDetailedMip = 0;
+    srvd.Texture2D.MipLevels = 1;
+    hr = ID3D11Device_CreateShaderResourceView(s_d11.dev, (ID3D11Resource *)s_d11.tex_obj[slot], &srvd, &s_d11.tex_srv[slot]);
+    if (FAILED(hr)) {
+        static int s_srv_err_logged = 0;
+        if (!s_srv_err_logged) {
+            s_srv_err_logged = 1;
+            fprintf(stderr, "[gpu/d3d11] CreateSRV(%dx%d slot=%d) failed hr=0x%08lx\n",
+                    w, h, slot, (unsigned long)hr);
+        }
+        D11_RELEASE(s_d11.tex_obj[slot]);
+        return;
+    }
+    s_d11.tex_w[slot] = w;
+    s_d11.tex_h[slot] = h;
     int su = (addr_u >= 0 && addr_u <= 2) ? addr_u : 0;
     int sv = (addr_v >= 0 && addr_v <= 2) ? addr_v : 0;
     s_d11.tex_samp[slot] = (uint8_t)(su * 3 + sv);
@@ -416,10 +439,12 @@ static int d11_render_frame(int w, int h, uint32_t clear_argb,
         }
     }
 
-    /* Explicitly unbind PS SRV and OM RTV/DSV before CopyResource / subsequent texture uploads */
+    /* Explicitly unbind PS SRV/Sampler and OM RTV/DSV before CopyResource / subsequent texture uploads */
     {
         ID3D11ShaderResourceView *null_srv = NULL;
+        ID3D11SamplerState *null_samp = NULL;
         ID3D11DeviceContext_PSSetShaderResources(s_d11.ctx, 0, 1, &null_srv);
+        ID3D11DeviceContext_PSSetSamplers(s_d11.ctx, 0, 1, &null_samp);
         ID3D11DeviceContext_OMSetRenderTargets(s_d11.ctx, 0, NULL, NULL);
     }
 
