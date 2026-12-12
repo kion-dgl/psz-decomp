@@ -117,21 +117,24 @@ def main():
             print(f"[FAIL] charcreate bootstrap failed (rc={cc.returncode}):\n{cc.stdout[-800:]}", file=sys.stderr)
             return 1
 
-        # (label, suite, layout, frame)
+        # (label, suite, layout, frame, fresh_save, max_white_gpu_pct)
         scenes = [
-            ("Dairon City Plaza (s00e_sa1, single)", "npcs",  "single",   2020),
-            ("Guild Hall (s00e_sa2, single)",        "npcs",  "single",   2075),
-            ("Teleporter Room (s00e_sa3, single)",   "npcs",  "single",   2145),
-            ("Teleporter Room (s00e_sa3, dual)",     "npcs",  "vertical", 2145),
+            ("Dairon City Plaza (s00e_sa1, single)", "npcs",  "single",   2020, False, 100.0),
+            ("Guild Hall (s00e_sa2, single)",        "npcs",  "single",   2075, False, 100.0),
+            ("Teleporter Room (s00e_sa3, single)",   "npcs",  "single",   2145, False, 100.0),
+            ("Teleporter Room (s00e_sa3, dual)",     "npcs",  "vertical", 2145, False, 100.0),
+            ("Human Intro Banner (#80, single)",     "charcreate", "single", 1370, True, 25.0),
         ]
 
         failures = 0
         print(f"=== PSZ GPU Regression Check ({args.gpu.upper()} vs SOFTWARE, {args.scale}x) ===")
-        for label, suite, layout, frame in scenes:
+        for label, suite, layout, frame, fresh_save, max_white_gpu in scenes:
             ppm_sw  = os.path.join(td, f"{suite}_{layout}_{frame}_sw.ppm")
             ppm_gpu = os.path.join(td, f"{suite}_{layout}_{frame}_{args.gpu}.ppm")
-            run_capture(args.bin, args.rom, save_path, suite, layout, "software", args.scale, frame, ppm_sw)
-            run_capture(args.bin, args.rom, save_path, suite, layout, args.gpu,   args.scale, frame, ppm_gpu)
+            sp_sw  = os.path.join(td, f"{suite}_{layout}_{frame}_sw.sav") if fresh_save else save_path
+            sp_gpu = os.path.join(td, f"{suite}_{layout}_{frame}_{args.gpu}.sav") if fresh_save else save_path
+            run_capture(args.bin, args.rom, sp_sw,  suite, layout, "software", args.scale, frame, ppm_sw)
+            run_capture(args.bin, args.rom, sp_gpu, suite, layout, args.gpu,   args.scale, frame, ppm_gpu)
 
             w1, h1, d1 = load_ppm(ppm_sw)
             w2, h2, d2 = load_ppm(ppm_gpu)
@@ -142,7 +145,12 @@ def main():
 
             m = pixel_metrics(d1, d2, w1, h1)
             white_delta = m["white_gpu_pct"] - m["white_sw_pct"]
-            ok = (m["mae"] <= args.max_mae and m["gt16_pct"] <= args.max_gt16 and white_delta <= 5.0)
+            ok = (
+                m["mae"] <= args.max_mae
+                and m["gt16_pct"] <= args.max_gt16
+                and white_delta <= 5.0
+                and m["white_gpu_pct"] <= max_white_gpu
+            )
             tag = "PASS" if ok else "FAIL"
             print(
                 f"[{tag}] {label:38s} {w1}x{h1}  "

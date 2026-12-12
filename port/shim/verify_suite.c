@@ -63,6 +63,7 @@ extern int   FUN_02093cb8(void *, int);
 extern void  FUN_02093d9c(void *, int);
 extern void  FUN_0207f40c(void *, int, int, int);
 extern void  FUN_0206dba8(void *);
+extern void *FUN_02040320(void *, int);
 extern void  FUN_02051358(void *, int);
 extern void *FUN_020ba374(const char *, int *, int);
 extern void *FUN_020ba440(void *);
@@ -211,8 +212,13 @@ static void stock_test_character(void) {
 /* Keep player alive during combat/boss soak tests */
 static void keep_player_alive(void) {
     u8 *p = (u8 *)DAT_02108d04;
-    if (!p) return;
-    /* Offset +0x178 / stats HP: also heal via player HP slot if low */
+    if (p) {
+        /* Heal live field actor HP (+0x14e / max +0x5c) and PP (+0x150 / max +0x5e) (#78) */
+        u16 max_hp = *(u16 *)(p + 0x5c);
+        u16 max_pp = *(u16 *)(p + 0x5e);
+        if (max_hp > 0u && *(u16 *)(p + 0x14e) < max_hp) *(u16 *)(p + 0x14e) = max_hp;
+        if (max_pp > 0u && *(u16 *)(p + 0x150) < max_pp) *(u16 *)(p + 0x150) = max_pp;
+    }
     u8 *sm = (u8 *)FUN_02086e3c();
     if (sm) {
         u8 *slot = (u8 *)FUN_020870c4(sm);
@@ -797,8 +803,8 @@ static u32 tick_verify_quests(const QuestSpec *list, int count, const char *suit
             *(s32 *)(slot + 0xd38) = 8000;
         }
         vlogf_s("[VERIFY] Starting %s (qid=%d)...", qs->label, (int)qs->quest_id);
-        /* selector: 0 = Dive/Free Field (10xxx), 1 = Side/Story (20xxx/30xxx) */
-        u32 sel = (qs->quest_id >= 20000u) ? 1u : 0u;
+        /* selector: 0 = Dive/Free Field (10xxx), 1 = Story Mission (30xxx), 2 = Side Quest (20xxx / Eternal Tower 21100) */
+        u32 sel = (qs->quest_id >= 30000u) ? 1u : ((qs->quest_id >= 20000u) ? 2u : 0u);
         FUN_02033448(DAT_02108c68, qs->quest_id, sel, 0u, 0u);
         g_step = 1;
         g_timer = 0;
@@ -859,10 +865,32 @@ static u32 tick_verify_quests(const QuestSpec *list, int count, const char *suit
         int has_boss = 0, boss_eid = -1;
         int alive = count_live_enemies(&has_boss, &boss_eid);
 
-        /* Trigger untriggered wave in this room if WaveManager is waiting in state 1 */
+        /* Trigger untriggered wave in this room if WaveManager is waiting in state 1 (#78):
+         * move player onto the real room wave trigger center (obj+0x60, obj+0x64) so
+         * retail FUN_0206dba8 triggers naturally even on Eternal Tower arenas! */
         if (wm && *(u32 *)(wm + 0x5c) == 1u && g_timer == 15) {
             u8 *rec = *(u8 **)wm + (*(u32 *)(wm + 0x4c)) * 8u;
-            if (rec && *(s8 *)(rec + 4) == -1) {
+            u8 *items = *(u8 **)(wm + 8);
+            u8 *pl = (u8 *)DAT_02108d04;
+            if (rec && items && pl && DAT_02108d5c) {
+                int base_idx = (int)*(s16 *)(rec + 0);
+                int cnt = (int)(s8)rec[2];
+                int wi;
+                for (wi = 0; wi < cnt; wi++) {
+                    u8 *it = items + (base_idx + wi) * 12;
+                    if ((it[5] & 1u) != 0u) continue;
+                    u8 *obj = (u8 *)FUN_02040320(DAT_02108d5c, (int)(s8)it[4]);
+                    if (obj) {
+                        s32 tx = *(s32 *)(obj + 0x60);
+                        s32 tz = *(s32 *)(obj + 0x64);
+                        *(s32 *)(pl + 0x9c) = tx; *(s32 *)(pl + 0xa4) = tz;
+                        *(s32 *)(pl + 0xa8) = tx; *(s32 *)(pl + 0xb0) = tz;
+                        *(s32 *)(pl + 0xb4) = tx; *(s32 *)(pl + 0xbc) = tz;
+                        break;
+                    }
+                }
+            }
+            if (rec) {
                 FUN_0206dba8(wm);
             }
         }
@@ -985,8 +1013,13 @@ static u32 tick_verify_quests(const QuestSpec *list, int count, const char *suit
     if (g_step == 5) {
         u8 *stm = (u8 *)DAT_02108c64;
         if (stm && (s8)stm[20] == 0 && *(u32 *)(stm + 8) == 0u && is_gs_settled(1)) {
-            vlogf_s("[VERIFY PASS] %s completed cleanly (waves_cleared=%d)!", qs->label, g_q_waves_cleared);
-            g_pass_count++;
+            if (qs->quest_id == 21100u && g_q_waves_cleared == 0) {
+                vlogf_s("[VERIFY FAIL] %s completed with 0 waves cleared (waves=%d)!", qs->label, g_q_waves_cleared);
+                g_fail_count++;
+            } else {
+                vlogf_s("[VERIFY PASS] %s completed cleanly (waves_cleared=%d)!", qs->label, g_q_waves_cleared);
+                g_pass_count++;
+            }
             g_q_idx++;
             g_step = 0;
             g_timer = 0;
@@ -997,9 +1030,9 @@ static u32 tick_verify_quests(const QuestSpec *list, int count, const char *suit
             *(u32 *)(stm + 8) = 1u;
         }
         if (g_timer > 500) {
-            vlogf_s("[VERIFY PASS] %s finished (forced city reset, waves=%d)", qs->label, g_q_waves_cleared);
+            vlogf_s("[VERIFY FAIL] %s failed to return to City cleanly (forced city reset, waves=%d)", qs->label, g_q_waves_cleared);
             FUN_0200d3a4(FUN_0200d16c(), 1, 1);
-            g_pass_count++;
+            g_fail_count++;
             g_q_idx++;
             g_step = 0;
             g_timer = 0;
@@ -1033,11 +1066,26 @@ static u32 tick_verify_charcreate_race(int target_race) {
     if (gs == 1 && is_gs_settled(1) && DAT_02108c64 && DAT_02108d04) {
         g_cc_city_frames++;
         if (g_cc_city_frames >= 30) {
-            int valid = FUN_02087138(FUN_02086e3c());
+            void *sm = FUN_02086e3c();
+            int valid = FUN_02087138(sm);
             if (!g_cc_entered_ov11 || valid == 0) {
                 vlogf_ii("[VERIFY FAIL] CharCreate reached City without valid ov011 save (ov11=%d valid=%d)",
                          g_cc_entered_ov11, valid);
                 return VERIFY_DONE_FAIL;
+            }
+            /* #77: Verify real non-zero RTC Last Save timestamp packed at slot+108 */
+            {
+                u8 *slot = (u8 *)FUN_020870c4(sm);
+                u32 ts = slot ? *(u32 *)(slot + 108) : 0u;
+                u32 ty = ts & 0x7fu;
+                u32 tm = (ts >> 7) & 0xfu;
+                u32 td = (ts >> 11) & 0x1fu;
+                vlogf_iii("[VERIFY] CharCreate RTC Last Save: 20%02d-%02d-%02d", (int)ty, (int)tm, (int)td);
+                if (ty < 20u || tm < 1u || tm > 12u || td < 1u || td > 31u) {
+                    vlogf_iii("[VERIFY FAIL] Invalid/zero RTC Last Save timestamp (y=%d m=%d d=%d) (#77)",
+                              (int)ty, (int)tm, (int)td);
+                    return VERIFY_DONE_FAIL;
+                }
             }
             vlogf_iii("[VERIFY PASS] CHARCREATE COMPLETE: race=%d saved via ov011 and reached Dairon City (frames=%d, valid=%d)!",
                       target_race, g_timer, valid);
@@ -1158,6 +1206,11 @@ static u32 tick_verify_charcreate_all(void) {
     if (gs == 14) return ((g_timer % 12) < 3) ? BTN_START : 0u;
     if (gs == 0)  return ((g_timer % 16) < 4) ? BTN_START : 0u;
     if (gs == 3) {
+        /* #78: Fail immediately if charcreate_all is mistakenly run on a non-blank save */
+        if (!g_cca_back_gs3 && g_cca_total == 0 && FUN_02087138(FUN_02086e3c()) != 0) {
+            vlog("[VERIFY FAIL] charcreate_all requires a blank save (slot 0 already occupied)!");
+            return VERIFY_DONE_FAIL;
+        }
         s16 st = *(s16 *)(DAT_overlay_14__0212218c + 20);
         if ((st == 0 || st == 4) && (g_timer % 22) == 1) return BTN_A;
         return 0u;
@@ -1644,16 +1697,33 @@ extern void *FUN_02045990(void *, const void *);
 extern int   FUN_020b028c(void *, void *, int);
 extern int   FUN_020b0494(void *);
 extern void  FUN_02084a1c(void *, int);
+extern u32   FUN_020849d4(void *);
+extern u32   FUN_0200d0d0(void);
+extern volatile u32 DAT_02101dd4[];
+extern int   FUN_overlay_12__021206e0(void *, int);
 extern u32   psz_port_query_shop_ui(void);
 extern int   psz_inline_shop_cam_active(void);
 
 static int g_is_phase = 0;
 static int g_is_timer = 0;
+static s32 g_is_meseta0 = 0;
+static int g_is_cons_qty0 = 0;
+static u32 g_is_playtime0 = 0;
 static u8 *g_is_fac_m2 = (u8 *)0;
 static u8 *g_is_fac_m3 = (u8 *)0;
 static u8 *g_is_fac_m4 = (u8 *)0;
 static u32 g_is_fake_trig[20];
 static s8  g_is_fake_child[16];
+
+static int ishop_sum_consumables(void *bag) {
+    int total = 0, k;
+    int cnt = FUN_020b0494(bag);
+    for (k = 0; k < cnt; k++) {
+        u8 *it = (u8 *)FUN_020b00ac(bag, k);
+        if (it && it[0] == 3u) total += (int)FUN_020849d4(it);
+    }
+    return total;
+}
 
 static void ishop_verify_open_mode(int mode, u8 *real_fac) {
     if (real_fac) {
@@ -1696,6 +1766,7 @@ static u32 tick_verify_inlineshop(void) {
             if (sm && FUN_02087138(sm) != 0) {
                 u8 *pdata = (u8 *)FUN_020870c4(sm);
                 int k;
+                g_is_playtime0 = DAT_02101dd4[2]; /* live session playtime in ms (#77) */
                 if (pdata && *(s32 *)(pdata + 52) < 50000) *(s32 *)(pdata + 52) = 50000;
                 for (k = 0; k < 40; k++) {
                     u8 *it = (u8 *)FUN_020b00ac(sm + 16, k);
@@ -1748,18 +1819,48 @@ static u32 tick_verify_inlineshop(void) {
         return 0u;
     }
 
-    /* Phase 2: mode == 3 (Item Shop) */
+    /* Phase 2: mode == 3 (Item Shop — buy a stackable consumable and assert qty +1 & Meseta spent! #76) */
     if (g_is_phase == 2) {
+        if (g_is_timer == 4) {
+            u8 *sm = (u8 *)FUN_02086e3c();
+            if (sm && FUN_02087138(sm) != 0) {
+                u8 *pdata = (u8 *)FUN_020870c4(sm);
+                int k, cnt = FUN_020b0494(sm + 16);
+                /* Ensure Monomate (3,0,0) is below stack cap (10) so buying row 0 succeeds */
+                for (k = 0; k < cnt; k++) {
+                    u8 *it = (u8 *)FUN_020b00ac(sm + 16, k);
+                    if (it && it[0] == 3u && it[1] == 0u && it[2] == 0u && FUN_020849d4(it) > 2u) {
+                        FUN_02084a1c(it, 2);
+                    }
+                }
+                g_is_meseta0 = pdata ? *(s32 *)(pdata + 52) : 0;
+                g_is_cons_qty0 = ishop_sum_consumables(sm + 16);
+            }
+        }
         if (g_is_timer == 8) ishop_verify_open_mode(3, g_is_fac_m3);
-        if (g_is_timer == 35) return BTN_A;
+        if (g_is_timer == 35) return BTN_A; /* Root[0] Buy */
         if (g_is_timer == 55) {
             s32 *sh = (s32 *)(unsigned long)psz_port_query_shop_ui();
             vlogf_iii("[ISHOP-TEST] M3 ITEMS   gs=%d view=%d items=%d", gs, sh ? sh[2] : -1, sh ? sh[12] : -1);
             if (!sh || gs != 1 || sh[2] != 2 || sh[12] < 1) return VERIFY_DONE_FAIL;
-            return BTN_B;
+            return BTN_A; /* Open Buy Confirm for row 0 (Monomate) */
         }
-        if (g_is_timer == 65) return BTN_B;
-        if (g_is_timer == 95) {
+        if (g_is_timer == 63) return BTN_A; /* Confirm Yes -> Buy x1! */
+        if (g_is_timer == 73) {
+            u8 *sm = (u8 *)FUN_02086e3c();
+            u8 *pdata = sm ? (u8 *)FUN_020870c4(sm) : (u8 *)0;
+            s32 meseta1 = pdata ? *(s32 *)(pdata + 52) : 0;
+            int qty1 = sm ? ishop_sum_consumables(sm + 16) : 0;
+            vlogf_iii("[ISHOP-TEST] M3 BUY#76  meseta_spent=%d qty0=%d qty1=%d",
+                      (int)(g_is_meseta0 - meseta1), g_is_cons_qty0, qty1);
+            if (meseta1 >= g_is_meseta0 || qty1 != g_is_cons_qty0 + 1) {
+                vlog("[VERIFY FAIL] Item Shop stackable buy did not grant +1 item or deduct Meseta (#76)!");
+                return VERIFY_DONE_FAIL;
+            }
+            return BTN_B; /* Back to Root */
+        }
+        if (g_is_timer == 83) return BTN_B; /* Exit Item Shop */
+        if (g_is_timer == 115) {
             if (psz_inline_shop_cam_active()) return VERIFY_DONE_FAIL;
             g_is_phase = 3; g_is_timer = 0;
         }
@@ -1855,8 +1956,33 @@ static int g_is_pused0 = 0;
         return 0u;
     }
 
-    /* Phase 5: mode == 0 (Guild Quest Counter: list quests -> Accept -> Re-open -> Cancel -> Exit) */
+    /* Phase 5: mode == 0 (Guild Quest Counter: verify #75 difficulty unlocks, Accept -> Re-open -> Cancel -> Exit) */
     if (g_is_phase == 5) {
+        if (g_is_timer == 4) {
+            /* #75: Verify retail ov012 difficulty unlock check FUN_overlay_12__021206e0 respects bits 41 (Hard) & 42 (Super Hard) */
+            u8 *sm = (u8 *)FUN_02086e3c();
+            u8 *slot = sm ? (u8 *)FUN_020870c4(sm) : (u8 *)0;
+            if (slot) {
+                u32 *bits1 = (u32 *)(slot + 0xd4c + 4);
+                u32 saved = *bits1;
+                *bits1 = saved & ~((1u << 9) | (1u << 10));
+                int h0 = FUN_overlay_12__021206e0((void *)0, 1);
+                int s0 = FUN_overlay_12__021206e0((void *)0, 2);
+                *bits1 = (saved & ~(1u << 10)) | (1u << 9);
+                int h1 = FUN_overlay_12__021206e0((void *)0, 1);
+                int s1 = FUN_overlay_12__021206e0((void *)0, 2);
+                *bits1 = saved | (1u << 9) | (1u << 10);
+                int h2 = FUN_overlay_12__021206e0((void *)0, 1);
+                int s2 = FUN_overlay_12__021206e0((void *)0, 2);
+                *bits1 = saved;
+                vlogf_iii("[ISHOP-TEST] M0 DIFF#75 none=(%d,%d) hard=(%d)", h0, s0, h1);
+                vlogf_iii("[ISHOP-TEST] M0 DIFF#75 hard_sh=%d both=(%d,%d)", s1, h2, s2);
+                if (h0 != 0 || s0 != 0 || h1 != 1 || s1 != 0 || h2 != 1 || s2 != 1) {
+                    vlog("[VERIFY FAIL] Difficulty unlock check FUN_overlay_12__021206e0 failed (#75)!");
+                    return VERIFY_DONE_FAIL;
+                }
+            }
+        }
         if (g_is_timer == 8) ishop_verify_open_mode(0, (u8 *)0);
         if (g_is_timer == 30) return BTN_A;     /* Root[0] Accept Quest */
         if (g_is_timer == 42) {
@@ -2088,6 +2214,16 @@ static int g_is_pused0 = 0;
                       stm ? (int)(s8)stm[22] : -1, (int)*(s32 *)(DAT_0211a3c4 + 8), gs);
             vlogf_iii("[TELEPORT-QUEST] CLEAR_COLOR=0x%x DISP3DCNT=0x%x MASTER_BRIGHT=0x%x", (int)cc, (int)d3d, (int)mb);
             vlogf_iii("[TELEPORT-QUEST] DISPCNT=0x%x BLDCNT=0x%x pal0=0x%x", (int)dc, (int)bld, (int)pal0);
+            /* #77: Verify Play Time ms accumulator (FUN_0200d064 -> DAT_02101dd4[2] -> FUN_0200d0d0) incremented! */
+            {
+                u32 pt1_ms = DAT_02101dd4[2];
+                u32 pt_sec = FUN_0200d0d0();
+                vlogf_iii("[ISHOP-TEST] PLAYTIME#77 ms0=%d ms1=%d sec=%d", (int)g_is_playtime0, (int)pt1_ms, (int)pt_sec);
+                if (pt1_ms <= g_is_playtime0 + 1000u || pt_sec < 1u) {
+                    vlog("[VERIFY FAIL] Play Time accumulator did not increment (#77)!");
+                    return VERIFY_DONE_FAIL;
+                }
+            }
             vlog("[VERIFY PASS] DIAGNOSTIC COMPLETE!");
             return VERIFY_DONE_PASS;
         }

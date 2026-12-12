@@ -1130,7 +1130,7 @@ void FUN_overlay_11__02122008(void) {
     FUN_overlay_11__02122f68(DAT_overlay_11__02156b38);
 
     if ((s8)DAT_0211a208[1] == 1 && FUN_02087138(FUN_02086e3c()) == 1) {
-        u8 tmp[96];
+        u8 tmp[104]; /* FUN_020870e8 writes 100 bytes */
         FUN_020c4434(tmp + 0);
         FUN_020c4434(tmp + 16);
         if (FUN_020870e8(FUN_02086e3c(), tmp) == 1) {
@@ -1717,6 +1717,15 @@ u32 psz_port_query_frontend_ui(void) {
         } else if (hm) {
             st->hud_id = hm[2];
         }
+        if (st->hud_id == 15 || st->hud_id == 16) {
+            extern char g_psz_hud_msg_text[256];
+            int mi = 0;
+            while (mi < 255 && g_psz_hud_msg_text[mi]) {
+                st->msg_text[mi] = g_psz_hud_msg_text[mi];
+                mi++;
+            }
+            st->msg_text[mi] = '\0';
+        }
         if (st->hud_id <= 0) {
             psz_ov4_query_target_info(&st->target_mode, &st->target_attr, &st->target_extra,
                                       st->target_name, (int)sizeof(st->target_name),
@@ -1906,7 +1915,9 @@ u32 psz_port_query_frontend_ui(void) {
                 st->item_count = (s32)pg[2];
                 st->sub_cursor = (s32)pg[9]; /* 0=Race, 1=Human, 2=CAST, 3=Newman */
             } else if (pid == 1) {
-                st->cursor = (s32)pg[18]; /* 0..6 */
+                s32 cur = (s32)pg[18]; /* 0..6 (Dressing Room skips row 5 -> pg[18]==6) */
+                if (st->dressing_room && cur >= 6) cur = 5;
+                st->cursor = cur;
                 st->item_count = st->dressing_room ? 6 : 7;
             } else {
                 st->cursor = (s32)pg[1];
@@ -1924,6 +1935,7 @@ u32 psz_port_query_frontend_ui(void) {
             u8 tag = app[41];
             if (tag != 254u) {
                 int vi;
+                vidx = 8; /* unmatched (0xff) = Voice None (#79) */
                 for (vi = 0; vi < 8; vi++) {
                     if (tag == (u8)FUN_overlay_11__02123008(app, vi)) {
                         vidx = vi;

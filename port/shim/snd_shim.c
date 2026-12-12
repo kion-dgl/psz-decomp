@@ -11,7 +11,16 @@
 #define MAX_SND_HANDLES 32
 
 static void *g_arc_ptrs[MAX_SND_ARCS];
+static void *g_arc_heaps[MAX_SND_ARCS];
 static u32   g_arc_count = 0;
+
+/* Sentinel handle keys recognized by psz_audio_stop_handle() (zero WASM ABI change):
+ * - 0xFFFFFFF0u | (slot & 7): stop all SFX players on SDAT slot
+ * - 0xFFFFFFE0u | (slot & 7): stop all players (incl. BGM) on SDAT slot
+ * - 0xFFFFFFDFu:              stop all SFX players across all SDAT slots */
+#define PSZ_SND_STOP_SLOT_SFX(s) (0xFFFFFFF0u | ((u32)(s) & 7u))
+#define PSZ_SND_STOP_SLOT_ALL(s) (0xFFFFFFE0u | ((u32)(s) & 7u))
+#define PSZ_SND_STOP_ALL_SFX     0xFFFFFFDFu
 
 static u32  *g_tracked_handles[MAX_SND_HANDLES];
 
@@ -48,7 +57,10 @@ static int find_or_alloc_arc_slot(void *arc) {
 void FUN_0200d460(void) { /* NNS_SndInit */
     u32 i;
     g_arc_count = 0;
-    for (i = 0; i < MAX_SND_ARCS; i++) g_arc_ptrs[i] = (void *)0;
+    for (i = 0; i < MAX_SND_ARCS; i++) {
+        g_arc_ptrs[i] = (void *)0;
+        g_arc_heaps[i] = (void *)0;
+    }
     for (i = 0; i < MAX_SND_HANDLES; i++) g_tracked_handles[i] = (u32 *)0;
     psz_host_snd_init();
 }
@@ -132,9 +144,10 @@ u32 FUN_0200d968(u32 var_no, s32 val) { /* NNS_SndPlayerWriteGlobalVariable */
 
 /* ---- NNS_SndArc* (SDAT archive open & active archive switching) ---- */
 int FUN_0200e834(void *arc, const void *path, void *heap, int flag) { /* NNS_SndArcInit */
-    (void)heap; (void)flag;
+    (void)flag;
     if (!arc || !path) return 0;
     int slot = find_or_alloc_arc_slot(arc);
+    if (slot >= 0 && slot < MAX_SND_ARCS) g_arc_heaps[slot] = heap;
     return psz_host_snd_open_sdat((u32)slot, (u32)(unsigned long)path);
 }
 
@@ -146,7 +159,16 @@ void *FUN_0200eb60(void *arc) { /* NNS_SndArcSetCurrent */
     return arc;
 }
 
-/* ---- NNS_SndHeap* (lightweight level counter in guest heap buffer) ---- */
+static int find_slot_by_heap(void *heap) {
+    u32 i;
+    if (!heap) return -1;
+    for (i = 0; i < g_arc_count && i < MAX_SND_ARCS; i++) {
+        if (g_arc_heaps[i] == heap) return (int)i;
+    }
+    return -1;
+}
+
+/* ---- NNS_SndHeap* (lightweight level counter + NitroSDK DisposeCallback player stop) ---- */
 void *FUN_0200f048(void *mem, u32 size) { /* NNS_SndHeapCreate */
     (void)size;
     if (mem) *(u32 *)mem = 0;
@@ -154,7 +176,12 @@ void *FUN_0200f048(void *mem, u32 size) { /* NNS_SndHeapCreate */
 }
 
 void FUN_0200f0d0(void *heap) { /* NNS_SndHeapClear */
-    if (heap) *(u32 *)heap = 0;
+    if (!heap) return;
+    int slot = find_slot_by_heap(heap);
+    if (slot >= 0) {
+        psz_host_snd_stop(PSZ_SND_STOP_SLOT_ALL(slot), 0);
+    }
+    *(u32 *)heap = 0;
 }
 
 int FUN_0200f1f4(void *heap) { /* NNS_SndHeapSaveState */
@@ -163,7 +190,20 @@ int FUN_0200f1f4(void *heap) { /* NNS_SndHeapSaveState */
 }
 
 void FUN_0200f240(void *heap, int level) { /* NNS_SndHeapLoadState */
-    if (heap && level >= 0) *(u32 *)heap = (u32)level;
+    if (!heap || level < 0) return;
+    /* Retail NitroSDK invokes DisposeCallback (SND_InvalidateData) on unloaded heap blocks,
+     * stopping any active SFX/PB players using that heap (e.g. Photon Blast despawn #82).
+     * Note: NNS_SndArcLoadGroup does not bump *heap, so level <= *(u32 *)heap must trigger! */
+    if ((u32)level <= *(u32 *)heap) {
+        int slot = find_slot_by_heap(heap);
+        if (slot >= 1) {
+            /* Player heaps (1..4), enemy heap (5), BGM heap (6): stop SFX on this slot */
+            psz_host_snd_stop(PSZ_SND_STOP_SLOT_SFX(slot), 0);
+        } else if (slot == 0 && level <= 1) {
+            psz_host_snd_stop(PSZ_SND_STOP_SLOT_SFX(0), 0);
+        }
+    }
+    *(u32 *)heap = (u32)level;
 }
 
 int FUN_0200f314(void *heap) { /* NNS_SndHeapGetCurrentLevel */
@@ -222,7 +262,11 @@ void FUN_020c199c(int fade_frames) { /* SndManager::StopStrm */
 }
 
 void FUN_020c1ef8(int slot) { /* SndManager::StopSlotSE (called on gamestate transitions) */
-    (void)slot;
+    if (slot < 0) {
+        psz_host_snd_stop(PSZ_SND_STOP_ALL_SFX, 0);
+    } else if (slot + 1 < MAX_SND_ARCS) {
+        psz_host_snd_stop(PSZ_SND_STOP_SLOT_SFX(slot + 1), 0);
+    }
 }
 
 /* ============================================================================

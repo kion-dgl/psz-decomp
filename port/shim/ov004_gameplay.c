@@ -3539,6 +3539,16 @@ void *FUN_overlay_4__0212bde0(void) {
 }
 void *FUN_0212bde0(void) { return FUN_overlay_4__0212bde0(); }
 
+/* 0x0212be48: Close Online Area-Assembly Gate Ready Panel (HUD[14]) cleanly on cancel/warp (#74).
+ * Previously auto-stubbed, leaving players permanently softlocked with frozen movement! */
+void FUN_overlay_4__0212be48(void) {
+    s32 *hm = (s32 *)FUN_02072af0();
+    if (hm && hm[2] == 14) {
+        FUN_02072c20(hm, 0, 1);
+    }
+}
+void FUN_0212be48(void) { FUN_overlay_4__0212be48(); }
+
 void FUN_overlay_4__0212be58(u8 *self, s32 target_id) {
     u8 buf[136];
     s32 cnt, i;

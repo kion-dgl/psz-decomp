@@ -297,7 +297,7 @@ static uint32_t psz_gpu_hash_ds_tex(const uint8_t *ram, const GxTexCtx *ctx) {
     else if (ctx->fmt == 3) byte_len = total_px >> 1;
     else if (ctx->fmt == 5) byte_len = total_px >> 2;
     else if (ctx->fmt == 7) byte_len = total_px << 1;
-    uint32_t step = (byte_len > 64u) ? (byte_len >> 5) : 4u;
+    uint32_t step = (byte_len > 256u) ? (byte_len >> 7) : 4u;
     if (step < 4u) step = 4u;
     for (uint32_t o = 0; o < byte_len; o += step) {
         h = (h ^ gx_ctx_tex_u32(ctx, ctx->vram_off + o)) * 16777619u;
@@ -305,7 +305,7 @@ static uint32_t psz_gpu_hash_ds_tex(const uint8_t *ram, const GxTexCtx *ctx) {
     if (ctx->fmt == 5) {
         /* Format 5 (4x4 compressed): hash the palette-index table block too */
         uint32_t num_blks = total_px >> 4;
-        uint32_t bstep = (num_blks > 32u) ? (num_blks >> 5) : 1u;
+        uint32_t bstep = (num_blks > 64u) ? (num_blks >> 6) : 1u;
         if (bstep < 1u) bstep = 1u;
         for (uint32_t bi = 0; bi < num_blks; bi += bstep) {
             uint32_t tex_addr = ctx->vram_off + bi * 4u;
@@ -320,9 +320,10 @@ static uint32_t psz_gpu_hash_ds_tex(const uint8_t *ram, const GxTexCtx *ctx) {
             h = (h ^ (uint32_t)gx_ctx_pltt_u16(ctx, poffs + 6u)) * 16777619u;
         }
     } else if (ctx->fmt != 7) {
+        /* Hash full palette (256 entries max = 512 bytes) so Dressing Room color swaps
+         * and dynamic UI/title palettes never hit stale GPU texture cache entries (#79/#80). */
         uint32_t plen = (ctx->fmt == 4) ? 512u : ((ctx->fmt == 1) ? 64u : 32u);
-        uint32_t pstep = (plen > 64u) ? (plen >> 4) : 2u;
-        for (uint32_t o = 0; o < plen; o += pstep) {
+        for (uint32_t o = 0; o < plen; o += 2u) {
             h = (h ^ (uint32_t)gx_ctx_pltt_u16(ctx, ctx->pbase + o)) * 16777619u;
         }
     }

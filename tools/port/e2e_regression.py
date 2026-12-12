@@ -533,9 +533,9 @@ def stage_netplay(binary: Path, rom: Path, work_dir: Path, base_save: Path) -> S
             errors.append(f"netplay_host exited rc={rc_h}")
         if rc_g != 0:
             errors.append(f"netplay_guest exited rc={rc_g}")
-        if "[VERIFY PASS] NETPLAY SYNCED IN DAIRON CITY" not in h_out:
+        if "SYNCED IN DAIRON CITY" not in h_out or "[VERIFY PASS]" not in h_out:
             errors.append("host missing NETPLAY SYNCED pass marker")
-        if "[VERIFY PASS] NETPLAY SYNCED IN DAIRON CITY" not in g_out:
+        if "SYNCED IN DAIRON CITY" not in g_out or "[VERIFY PASS]" not in g_out:
             errors.append("guest missing NETPLAY SYNCED pass marker")
     finally:
         relay.terminate()

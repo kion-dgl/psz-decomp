@@ -53,37 +53,91 @@ u64 FUN_02067e0c(void) {
     return ((u64)hi << 32) | (u64)lo;
 }
 
-/* NitroSDK RTC_GetTime (0x02068be8) & RTC_GetDate (0x02068b3c):
- * Derived from monotonic host DS ticks (523,656 Hz) so Mag hunger timers
- * (FUN_020a8f68 / FUN_020a8b1c) and time-based mechanics advance in real time. */
-int FUN_02068be8(void *out_time) {
-    if (out_time) {
-        u64 secs = FUN_02067e0c() / 523656ULL;
-        u32 rem = (u32)(secs % 86400ULL);
-        u32 *t = (u32 *)out_time;
-        t[0] = rem / 3600u;
-        t[1] = (rem % 3600u) / 60u;
-        t[2] = rem % 60u;
-    }
-    return 0;
-}
-
-int FUN_02068b3c(void *out_date) {
-    if (out_date) {
+/* NitroSDK RTC_GetTime (0x02068be8), RTC_GetDate (0x02068b3c), & RTC_GetDateTime (0x02068c9c):
+ * Reads real host local date/time written by psz_ds_update_entropy() into SysWork 0x027ffd40..0x027ffd47,
+ * falling back to monotonic host DS ticks (523,656 Hz) when running without wall-clock injection (#77). */
+static void psz_rtc_fill_date(u32 *d) {
+    const volatile u8 *rtc = (const volatile u8 *)0x027ffd40u;
+    if (rtc[7] == 0x5Au && rtc[1] >= 1u && rtc[1] <= 12u && rtc[2] >= 1u && rtc[2] <= 31u) {
+        d[0] = (u32)rtc[0];
+        d[1] = (u32)rtc[1];
+        d[2] = (u32)rtc[2];
+        d[3] = (u32)(rtc[3] % 7u);
+    } else {
         u64 secs = FUN_02067e0c() / 523656ULL;
         u32 day_off = (u32)(secs / 86400ULL);
-        u32 *d = (u32 *)out_date;
         d[0] = 26u;
         d[1] = 1u;
         d[2] = 1u + (day_off % 27u);
         d[3] = day_off % 7u;
     }
+}
+
+static void psz_rtc_fill_time(u32 *t) {
+    const volatile u8 *rtc = (const volatile u8 *)0x027ffd40u;
+    if (rtc[7] == 0x5Au && rtc[4] < 24u && rtc[5] < 60u && rtc[6] < 60u) {
+        t[0] = (u32)rtc[4];
+        t[1] = (u32)rtc[5];
+        t[2] = (u32)rtc[6];
+    } else {
+        u64 secs = FUN_02067e0c() / 523656ULL;
+        u32 rem = (u32)(secs % 86400ULL);
+        t[0] = rem / 3600u;
+        t[1] = (rem % 3600u) / 60u;
+        t[2] = rem % 60u;
+    }
+}
+
+int FUN_02068be8(void *out_time) {
+    if (out_time) psz_rtc_fill_time((u32 *)out_time);
     return 0;
+}
+
+int FUN_02068b3c(void *out_date) {
+    if (out_date) psz_rtc_fill_date((u32 *)out_date);
+    return 0;
+}
+
+int FUN_02068c9c(void *out_date, void *out_time) {
+    if (out_date) psz_rtc_fill_date((u32 *)out_date);
+    if (out_time) psz_rtc_fill_time((u32 *)out_time);
+    return 0;
+}
+
+/* Override 0x0200d064 (Playtime millisecond accumulator):
+ * Keeps prev_ticks & fractional remainder in static storage to eliminate both the wasm32
+ * 8-byte alignment overlap at DAT_02101dd4+0x18 (which collided with FUN_0200d058) and
+ * per-frame integer truncation loss at 60 FPS / uncapped refresh rates (#77). */
+extern int FUN_02084bf8(void *);
+extern u8  DAT_0211a51c[];
+extern volatile u32 DAT_02101dd4[];
+
+static u64 g_playtime_prev_ticks = 0ULL;
+static u64 g_playtime_tick_rem   = 0ULL;
+static int g_playtime_inited     = 0;
+
+void FUN_0200d064(void) {
+    u64 now = FUN_02067e0c();
+    if (!g_playtime_inited) {
+        g_playtime_prev_ticks = now;
+        g_playtime_tick_rem   = 0ULL;
+        g_playtime_inited     = 1;
+        return;
+    }
+    u64 dt = (now >= g_playtime_prev_ticks) ? (now - g_playtime_prev_ticks) : 0ULL;
+    g_playtime_prev_ticks = now;
+    if (DAT_02101dd4[2] / 1000u <= 0x0036ee44u) {
+        if (FUN_02084bf8(DAT_0211a51c) != 0 || DAT_02101dd4[4] == 0u) {
+            u64 scaled = (dt << 6) + g_playtime_tick_rem;
+            u32 dms = (u32)(scaled / 33514ULL);
+            g_playtime_tick_rem = scaled % 33514ULL;
+            DAT_02101dd4[2] += dms;
+        }
+    }
 }
 
 extern void FUN_020bafe8(void);
 extern void FUN_0202057c(void);
-extern volatile u32 DAT_02101dd4[];
 
 static void (*g_pending_card_cb)(u32) = (void (*)(u32))0;
 static u32 g_pending_card_arg = 0;
@@ -98,10 +152,12 @@ static void flush_pending_card_cb(void) {
 }
 
 extern void psz_net_wm_poll(void);
+static void psz_font_sync_mode(void);
 
 void FUN_0200cc44(void) { /* Real VBlank IRQ handler (0x0200cc44) */
     flush_pending_card_cb();
     psz_net_wm_poll();
+    psz_font_sync_mode();
     FUN_020bafe8();
     FUN_0202057c();
     DAT_02101dd4[1] += 1u;
@@ -668,6 +724,304 @@ s32 FUN_020b5e54(void *s, void *p, s32 idx) {
     } else {
         return FUN_020b5eec(s, a, c, p, arr);
     }
+}
+
+/* ---- Live Readable / OCR In-Game NFTR Font Mode (#87) ----
+ * Watches SysWork byte 0x027ffd48: 0 = Classic DS NFTR, 1 = Clean Sans-Serif (OCR / MORT).
+ * Patches ASCII 0x20..0x7E in the decompressed RTFN CGLP/CWDH buffers live (restorable anytime). */
+extern int  FUN_020c39e4(void *);
+extern u32  FUN_020ba288(const void *);
+extern u32  FUN_020ba2d4(const void *, void *);
+extern void *FUN_020ba8bc(u32, int);
+extern void FUN_02016cc8(void *, void *);
+
+/* Crisp 5x8 mixed-case sans-serif ASCII bitmap font (0x20..0x7E, bit4=left .. bit0=right).
+ * Designed for maximum readability and OCR/MORT accuracy (distinct 0/O, 1/l/I, open counters). */
+static const u8 k_clean_ascii_5x8[95][8] = {
+    {0x00,0x00,0x00,0x00,0x00,0x00,0x00,0x00}, /* ' ' */
+    {0x04,0x04,0x04,0x04,0x04,0x00,0x04,0x00}, /* '!' */
+    {0x0a,0x0a,0x0a,0x00,0x00,0x00,0x00,0x00}, /* '"' */
+    {0x0a,0x1f,0x0a,0x0a,0x1f,0x0a,0x00,0x00}, /* '#' */
+    {0x04,0x0f,0x14,0x0e,0x05,0x1e,0x04,0x00}, /* '$' */
+    {0x18,0x19,0x02,0x04,0x08,0x13,0x03,0x00}, /* '%' */
+    {0x08,0x14,0x14,0x08,0x15,0x12,0x0d,0x00}, /* '&' */
+    {0x04,0x04,0x08,0x00,0x00,0x00,0x00,0x00}, /* ''' */
+    {0x02,0x04,0x08,0x08,0x08,0x04,0x02,0x00}, /* '(' */
+    {0x08,0x04,0x02,0x02,0x02,0x04,0x08,0x00}, /* ')' */
+    {0x00,0x04,0x15,0x0e,0x15,0x04,0x00,0x00}, /* '*' */
+    {0x00,0x04,0x04,0x1f,0x04,0x04,0x00,0x00}, /* '+' */
+    {0x00,0x00,0x00,0x00,0x00,0x04,0x04,0x08}, /* ',' */
+    {0x00,0x00,0x00,0x1f,0x00,0x00,0x00,0x00}, /* '-' */
+    {0x00,0x00,0x00,0x00,0x00,0x0c,0x0c,0x00}, /* '.' */
+    {0x01,0x01,0x02,0x04,0x08,0x10,0x10,0x00}, /* '/' */
+    {0x0e,0x11,0x13,0x15,0x19,0x11,0x0e,0x00}, /* '0' */
+    {0x04,0x0c,0x04,0x04,0x04,0x04,0x0e,0x00}, /* '1' */
+    {0x0e,0x11,0x01,0x06,0x08,0x10,0x1f,0x00}, /* '2' */
+    {0x0e,0x11,0x01,0x06,0x01,0x11,0x0e,0x00}, /* '3' */
+    {0x02,0x06,0x0a,0x12,0x1f,0x02,0x02,0x00}, /* '4' */
+    {0x1f,0x10,0x1e,0x01,0x01,0x11,0x0e,0x00}, /* '5' */
+    {0x06,0x08,0x10,0x1e,0x11,0x11,0x0e,0x00}, /* '6' */
+    {0x1f,0x01,0x02,0x04,0x04,0x04,0x04,0x00}, /* '7' */
+    {0x0e,0x11,0x11,0x0e,0x11,0x11,0x0e,0x00}, /* '8' */
+    {0x0e,0x11,0x11,0x0f,0x01,0x02,0x0c,0x00}, /* '9' */
+    {0x00,0x0c,0x0c,0x00,0x0c,0x0c,0x00,0x00}, /* ':' */
+    {0x00,0x04,0x04,0x00,0x04,0x04,0x08,0x00}, /* ';' */
+    {0x02,0x04,0x08,0x10,0x08,0x04,0x02,0x00}, /* '<' */
+    {0x00,0x00,0x1f,0x00,0x1f,0x00,0x00,0x00}, /* '=' */
+    {0x08,0x04,0x02,0x01,0x02,0x04,0x08,0x00}, /* '>' */
+    {0x0e,0x11,0x01,0x02,0x04,0x00,0x04,0x00}, /* '?' */
+    {0x0e,0x11,0x17,0x15,0x17,0x10,0x0e,0x00}, /* '@' */
+    {0x0e,0x11,0x11,0x1f,0x11,0x11,0x11,0x00}, /* 'A' */
+    {0x1e,0x11,0x11,0x1e,0x11,0x11,0x1e,0x00}, /* 'B' */
+    {0x0e,0x11,0x10,0x10,0x10,0x11,0x0e,0x00}, /* 'C' */
+    {0x1e,0x11,0x11,0x11,0x11,0x11,0x1e,0x00}, /* 'D' */
+    {0x1f,0x10,0x10,0x1e,0x10,0x10,0x1f,0x00}, /* 'E' */
+    {0x1f,0x10,0x10,0x1e,0x10,0x10,0x10,0x00}, /* 'F' */
+    {0x0e,0x11,0x10,0x13,0x11,0x11,0x0f,0x00}, /* 'G' */
+    {0x11,0x11,0x11,0x1f,0x11,0x11,0x11,0x00}, /* 'H' */
+    {0x0e,0x04,0x04,0x04,0x04,0x04,0x0e,0x00}, /* 'I' */
+    {0x07,0x02,0x02,0x02,0x02,0x12,0x0c,0x00}, /* 'J' */
+    {0x11,0x12,0x14,0x18,0x14,0x12,0x11,0x00}, /* 'K' */
+    {0x10,0x10,0x10,0x10,0x10,0x10,0x1f,0x00}, /* 'L' */
+    {0x11,0x1b,0x15,0x15,0x11,0x11,0x11,0x00}, /* 'M' */
+    {0x11,0x19,0x15,0x13,0x11,0x11,0x11,0x00}, /* 'N' */
+    {0x0e,0x11,0x11,0x11,0x11,0x11,0x0e,0x00}, /* 'O' */
+    {0x1e,0x11,0x11,0x1e,0x10,0x10,0x10,0x00}, /* 'P' */
+    {0x0e,0x11,0x11,0x11,0x15,0x12,0x0d,0x00}, /* 'Q' */
+    {0x1e,0x11,0x11,0x1e,0x14,0x12,0x11,0x00}, /* 'R' */
+    {0x0f,0x10,0x10,0x0e,0x01,0x01,0x1e,0x00}, /* 'S' */
+    {0x1f,0x04,0x04,0x04,0x04,0x04,0x04,0x00}, /* 'T' */
+    {0x11,0x11,0x11,0x11,0x11,0x11,0x0e,0x00}, /* 'U' */
+    {0x11,0x11,0x11,0x11,0x11,0x0a,0x04,0x00}, /* 'V' */
+    {0x11,0x11,0x11,0x15,0x15,0x1b,0x11,0x00}, /* 'W' */
+    {0x11,0x11,0x0a,0x04,0x0a,0x11,0x11,0x00}, /* 'X' */
+    {0x11,0x11,0x0a,0x04,0x04,0x04,0x04,0x00}, /* 'Y' */
+    {0x1f,0x01,0x02,0x04,0x08,0x10,0x1f,0x00}, /* 'Z' */
+    {0x0e,0x08,0x08,0x08,0x08,0x08,0x0e,0x00}, /* '[' */
+    {0x10,0x10,0x08,0x04,0x02,0x01,0x01,0x00}, /* '\' */
+    {0x0e,0x02,0x02,0x02,0x02,0x02,0x0e,0x00}, /* ']' */
+    {0x04,0x0a,0x11,0x00,0x00,0x00,0x00,0x00}, /* '^' */
+    {0x00,0x00,0x00,0x00,0x00,0x00,0x1f,0x00}, /* '_' */
+    {0x08,0x04,0x00,0x00,0x00,0x00,0x00,0x00}, /* '`' */
+    {0x00,0x00,0x0e,0x01,0x0f,0x11,0x0f,0x00}, /* 'a' */
+    {0x10,0x10,0x1e,0x11,0x11,0x11,0x1e,0x00}, /* 'b' */
+    {0x00,0x00,0x0e,0x11,0x10,0x11,0x0e,0x00}, /* 'c' */
+    {0x01,0x01,0x0f,0x11,0x11,0x11,0x0f,0x00}, /* 'd' */
+    {0x00,0x00,0x0e,0x11,0x1f,0x10,0x0e,0x00}, /* 'e' */
+    {0x06,0x08,0x1e,0x08,0x08,0x08,0x08,0x00}, /* 'f' */
+    {0x00,0x00,0x0f,0x11,0x11,0x0f,0x01,0x0e}, /* 'g' */
+    {0x10,0x10,0x1e,0x11,0x11,0x11,0x11,0x00}, /* 'h' */
+    {0x04,0x00,0x0c,0x04,0x04,0x04,0x0e,0x00}, /* 'i' */
+    {0x02,0x00,0x06,0x02,0x02,0x02,0x12,0x0c}, /* 'j' */
+    {0x10,0x10,0x12,0x14,0x18,0x14,0x12,0x00}, /* 'k' */
+    {0x0c,0x04,0x04,0x04,0x04,0x04,0x0e,0x00}, /* 'l' */
+    {0x00,0x00,0x1a,0x15,0x15,0x15,0x15,0x00}, /* 'm' */
+    {0x00,0x00,0x1e,0x11,0x11,0x11,0x11,0x00}, /* 'n' */
+    {0x00,0x00,0x0e,0x11,0x11,0x11,0x0e,0x00}, /* 'o' */
+    {0x00,0x00,0x1e,0x11,0x11,0x1e,0x10,0x10}, /* 'p' */
+    {0x00,0x00,0x0f,0x11,0x11,0x0f,0x01,0x01}, /* 'q' */
+    {0x00,0x00,0x16,0x19,0x10,0x10,0x10,0x00}, /* 'r' */
+    {0x00,0x00,0x0f,0x10,0x0e,0x01,0x1e,0x00}, /* 's' */
+    {0x08,0x08,0x1e,0x08,0x08,0x09,0x06,0x00}, /* 't' */
+    {0x00,0x00,0x11,0x11,0x11,0x11,0x0f,0x00}, /* 'u' */
+    {0x00,0x00,0x11,0x11,0x11,0x0a,0x04,0x00}, /* 'v' */
+    {0x00,0x00,0x11,0x11,0x15,0x15,0x0a,0x00}, /* 'w' */
+    {0x00,0x00,0x11,0x0a,0x04,0x0a,0x11,0x00}, /* 'x' */
+    {0x00,0x00,0x11,0x11,0x11,0x0f,0x01,0x0e}, /* 'y' */
+    {0x00,0x00,0x1f,0x02,0x04,0x08,0x1f,0x00}, /* 'z' */
+    {0x02,0x04,0x04,0x08,0x04,0x04,0x02,0x00}, /* '{' */
+    {0x04,0x04,0x04,0x04,0x04,0x04,0x04,0x00}, /* '|' */
+    {0x08,0x04,0x04,0x02,0x04,0x04,0x08,0x00}, /* '}' */
+    {0x00,0x08,0x15,0x02,0x00,0x00,0x00,0x00}, /* '~' */
+};
+
+typedef struct {
+    u8  *nftr;
+    u32  nftr_size;
+    u8  *cglp_data;
+    u8   cell_w, cell_h, bpp;
+    u16  cell_len;
+    u8  *cwdh_tbl;
+    u16  cwdh_first, cwdh_last;
+    u16  glyph_idx[95];
+    u8   orig_bmp[95][40];
+    u8   orig_wdh[95][3];
+    u8   ready;
+    u8   applied_mode;
+} PszNftrPatch;
+
+static PszNftrPatch g_nftr_patch;
+
+static u16 nftr_find_glyph(const u8 *nftr, u32 nsz, u16 code) {
+    u32 off = (u32)(*(const u16 *)(nftr + 12));
+    u16 nc  = *(const u16 *)(nftr + 14);
+    for (u16 ci = 0; ci < nc && off + 8u <= nsz; ci++) {
+        u32 csz = *(const u32 *)(nftr + off + 4);
+        if (csz < 8u || off + csz > nsz) break;
+        if (nftr[off] == 'P' && nftr[off+1] == 'A' && nftr[off+2] == 'M' && nftr[off+3] == 'C') {
+            const u8 *b = nftr + off + 8;
+            u16 c0 = *(const u16 *)(b + 0);
+            u16 c1 = *(const u16 *)(b + 2);
+            u16 typ = *(const u16 *)(b + 4);
+            if (code >= c0 && code <= c1) {
+                if (typ == 0) {
+                    return (u16)(*(const u16 *)(b + 12) + (code - c0));
+                } else if (typ == 1) {
+                    u32 idx_off = 12u + (u32)(code - c0) * 2u;
+                    if (off + 8u + idx_off + 2u <= nsz) return *(const u16 *)(b + idx_off);
+                } else if (typ == 2) {
+                    u16 cnt = *(const u16 *)(b + 12);
+                    for (u16 j = 0; j < cnt; j++) {
+                        u32 po = 14u + (u32)j * 4u;
+                        if (off + 8u + po + 4u > nsz) break;
+                        if (*(const u16 *)(b + po) == code) return *(const u16 *)(b + po + 2);
+                    }
+                }
+            }
+        }
+        off += csz;
+    }
+    return 0xffffu;
+}
+
+static void psz_nftr_init_patch(u8 *nftr, u32 nsz) {
+    memset(&g_nftr_patch, 0, sizeof(g_nftr_patch));
+    if (!nftr || nsz < 32u) return;
+    if (nftr[0] != 'R' || nftr[1] != 'T' || nftr[2] != 'F' || nftr[3] != 'N') return;
+    u32 off = (u32)(*(const u16 *)(nftr + 12));
+    u16 nc  = *(const u16 *)(nftr + 14);
+    for (u16 ci = 0; ci < nc && off + 8u <= nsz; ci++) {
+        u32 csz = *(const u32 *)(nftr + off + 4);
+        if (csz < 8u || off + csz > nsz) break;
+        if (nftr[off] == 'P' && nftr[off+1] == 'L' && nftr[off+2] == 'G' && nftr[off+3] == 'C') {
+            g_nftr_patch.cell_w   = nftr[off + 8];
+            g_nftr_patch.cell_h   = nftr[off + 9];
+            g_nftr_patch.cell_len = *(const u16 *)(nftr + off + 10);
+            g_nftr_patch.bpp      = nftr[off + 14];
+            g_nftr_patch.cglp_data = nftr + off + 16;
+        } else if (nftr[off] == 'H' && nftr[off+1] == 'D' && nftr[off+2] == 'W' && nftr[off+3] == 'C') {
+            if (!g_nftr_patch.cwdh_tbl) {
+                g_nftr_patch.cwdh_first = *(const u16 *)(nftr + off + 8);
+                g_nftr_patch.cwdh_last  = *(const u16 *)(nftr + off + 10);
+                g_nftr_patch.cwdh_tbl   = nftr + off + 16;
+            }
+        }
+        off += csz;
+    }
+    if (!g_nftr_patch.cglp_data || g_nftr_patch.cell_len == 0 || g_nftr_patch.cell_len > 40u ||
+        (g_nftr_patch.bpp != 1u && g_nftr_patch.bpp != 2u)) {
+        return;
+    }
+    g_nftr_patch.nftr = nftr;
+    g_nftr_patch.nftr_size = nsz;
+    for (int i = 0; i < 95; i++) {
+        u16 gi = nftr_find_glyph(nftr, nsz, (u16)(0x20 + i));
+        g_nftr_patch.glyph_idx[i] = gi;
+        if (gi != 0xffffu) {
+            u8 *src = g_nftr_patch.cglp_data + (u32)gi * (u32)g_nftr_patch.cell_len;
+            if (src + g_nftr_patch.cell_len <= nftr + nsz) {
+                for (u16 k = 0; k < g_nftr_patch.cell_len; k++) g_nftr_patch.orig_bmp[i][k] = src[k];
+            }
+            if (g_nftr_patch.cwdh_tbl && gi >= g_nftr_patch.cwdh_first && gi <= g_nftr_patch.cwdh_last) {
+                u8 *w = g_nftr_patch.cwdh_tbl + (u32)(gi - g_nftr_patch.cwdh_first) * 3u;
+                g_nftr_patch.orig_wdh[i][0] = w[0];
+                g_nftr_patch.orig_wdh[i][1] = w[1];
+                g_nftr_patch.orig_wdh[i][2] = w[2];
+            }
+        }
+    }
+    g_nftr_patch.ready = 1;
+    g_nftr_patch.applied_mode = 0;
+}
+
+static void psz_nftr_apply_mode(u8 mode) {
+    if (!g_nftr_patch.ready || g_nftr_patch.applied_mode == mode) return;
+    u32 cw = g_nftr_patch.cell_w;
+    u32 ch = g_nftr_patch.cell_h;
+    u32 bpp = g_nftr_patch.bpp;
+    u32 clen = g_nftr_patch.cell_len;
+    u32 max_px = (bpp == 2u) ? 3u : 1u;
+    int y_off = (ch >= 10u) ? 1 : 0;
+    for (int i = 0; i < 95; i++) {
+        u16 gi = g_nftr_patch.glyph_idx[i];
+        if (gi == 0xffffu) continue;
+        u8 *dst = g_nftr_patch.cglp_data + (u32)gi * clen;
+        if (dst + clen > g_nftr_patch.nftr + g_nftr_patch.nftr_size) continue;
+        if (mode == 0u) {
+            for (u32 k = 0; k < clen; k++) dst[k] = g_nftr_patch.orig_bmp[i][k];
+            if (g_nftr_patch.cwdh_tbl && gi >= g_nftr_patch.cwdh_first && gi <= g_nftr_patch.cwdh_last) {
+                u8 *w = g_nftr_patch.cwdh_tbl + (u32)(gi - g_nftr_patch.cwdh_first) * 3u;
+                w[0] = g_nftr_patch.orig_wdh[i][0];
+                w[1] = g_nftr_patch.orig_wdh[i][1];
+                w[2] = g_nftr_patch.orig_wdh[i][2];
+            }
+        } else {
+            /* Compute tight horizontal bounds of the 5x8 glyph for proportional spacing so
+             * long dialog lines never clip past DS text boxes while keeping 1px OCR gaps (#87). */
+            int min_x = 5, max_x = -1;
+            for (int gy = 0; gy < 8; gy++) {
+                u8 row = k_clean_ascii_5x8[i][gy];
+                for (int gx = 0; gx < 5; gx++) {
+                    if (row & (1u << (4 - gx))) {
+                        if (gx < min_x) min_x = gx;
+                        if (gx > max_x) max_x = gx;
+                    }
+                }
+            }
+            int glyph_w = (max_x >= min_x) ? (max_x - min_x + 1) : 0;
+            if (min_x > 4) min_x = 0;
+            for (u32 k = 0; k < clen; k++) dst[k] = 0u;
+            u32 bitpos = 0;
+            for (u32 y = 0; y < ch; y++) {
+                int gy = (int)y - y_off;
+                u8 row = (gy >= 0 && gy < 8) ? k_clean_ascii_5x8[i][gy] : 0u;
+                for (u32 x = 0; x < cw; x++) {
+                    u32 val = 0u;
+                    int gx = (int)x + min_x;
+                    if (gx >= 0 && gx < 5 && (row & (1u << (4 - gx)))) val = max_px;
+                    u32 byte_i = bitpos >> 3;
+                    u32 shift = 8u - bpp - (bitpos & 7u);
+                    if (byte_i < clen) dst[byte_i] |= (u8)(val << shift);
+                    bitpos += bpp;
+                }
+            }
+            if (g_nftr_patch.cwdh_tbl && gi >= g_nftr_patch.cwdh_first && gi <= g_nftr_patch.cwdh_last) {
+                u8 *w = g_nftr_patch.cwdh_tbl + (u32)(gi - g_nftr_patch.cwdh_first) * 3u;
+                u8 gw = (i == 0) ? 3u : (u8)(glyph_w > 0 ? glyph_w : 4);
+                u8 adv = (i == 0) ? 3u : (u8)(gw + 1u);
+                if (adv < 3u) adv = 3u;
+                w[0] = 0u;    /* left bearing */
+                w[1] = gw;    /* exact glyph width */
+                w[2] = adv;   /* crisp proportional advance (1px OCR separation) */
+            }
+        }
+    }
+    g_nftr_patch.applied_mode = mode;
+}
+
+static void psz_font_sync_mode(void) {
+    if (!g_nftr_patch.ready) return;
+    u8 want = (*(const volatile u8 *)0x027ffd48u) ? 1u : 0u;
+    if (want != g_nftr_patch.applied_mode) {
+        psz_nftr_apply_mode(want);
+    }
+}
+
+int FUN_020c3968(unsigned char *self, const void *path) {
+    u32 size;
+    if (FUN_020c39e4(self) == 1) return 1;
+    size = FUN_020ba288(path);
+    if (size != ~0u) {
+        *(void **)(self + 12) = (void *)0;
+        *(void **)(self + 12) = FUN_020ba8bc(size, 32);
+        if (FUN_020ba2d4(path, *(void **)(self + 12)) != ~0u) {
+            psz_nftr_init_patch((u8 *)*(void **)(self + 12), size);
+            psz_font_sync_mode();
+            FUN_02016cc8(self + 4, *(void **)(self + 12));
+            return 1;
+        }
+    }
+    return 0;
 }
 
 /* ---- Non-extern duplicate data fixes (FUN_020bac04, FUN_020bac54, FUN_020bd0dc) ----

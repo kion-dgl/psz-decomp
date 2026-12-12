@@ -88,6 +88,12 @@ void psz_net_wm_poll(void) {
             if (slot >= 1 && slot <= 3) {
                 g_wm_aid = (u16)slot;
                 g_wm_state = 4;
+                if (DAT_0211b2bc) {
+                    /* Mark Host slot 0 and local slot active immediately so ov013 never kicks
+                     * Guest on a race before Host's first cat=0,sub=1 slot bitmap arrives (#74). */
+                    DAT_0211b2bc[12] = 1;
+                    DAT_0211b2bc[12 + slot] = 1;
+                }
                 psz_host_log_hex((u32)(unsigned long)"[net/wm] Joined room as slot", (u32)slot, 0);
             }
         } else if (ev == PSZ_NET_EV_PEER_JOIN) {

@@ -258,9 +258,33 @@ public class MainActivity extends Activity {
         showOverlay = !hasPhysicalGamepad;
 
         romFile = new File(getFilesDir(), "psz-us.nds");
-        saveFile = new File(getFilesDir(), "psz_save.sav");
+        /* Store saves in external app data {data}/saves/ so RecompLauncher auto-detects
+         * psz_save.sav + psz_save_ext.sav for backup & cloud sync (#81). Migrate any legacy
+         * internal saves transparently so existing players never lose progress. */
+        File extDir = getExternalFilesDir(null);
+        File saveDir = (extDir != null) ? new File(extDir, "saves") : new File(getFilesDir(), "saves");
+        if (!saveDir.isDirectory()) saveDir.mkdirs();
+        saveFile = new File(saveDir, "psz_save.sav");
+        if (!saveFile.isFile()) {
+            File[] legacyCandidates = {
+                new File(getFilesDir(), "psz_save.sav"),
+                extDir != null ? new File(extDir, "psz_save.sav") : null
+            };
+            for (File cand : legacyCandidates) {
+                if (cand != null && cand.isFile() && cand.length() > 0) {
+                    try {
+                        copyFile(cand, saveFile);
+                        File candExt = new File(cand.getParentFile(), "psz_save_ext.sav");
+                        File dstExt  = new File(saveDir, "psz_save_ext.sav");
+                        if (candExt.isFile() && candExt.length() > 0 && !dstExt.isFile()) {
+                            copyFile(candExt, dstExt);
+                        }
+                        break;
+                    } catch (Exception ignored) {}
+                }
+            }
+        }
         if (!romFile.isFile() || romFile.length() < 0x100000) {
-            File extDir = getExternalFilesDir(null);
             if (extDir != null) {
                 File extRom = new File(extDir, "psz-us.nds");
                 if (!extRom.isFile() || extRom.length() < 0x100000) {
@@ -277,6 +301,18 @@ public class MainActivity extends Activity {
         } else {
             showSetupUi("Select your legally obtained Phantasy Star 0 (USA).nds ROM (game code C24E).\n"
                     + "It will be verified and stored inside the app so future launches boot straight in.");
+        }
+    }
+
+    private static void copyFile(File src, File dst) throws Exception {
+        File parent = dst.getParentFile();
+        if (parent != null && !parent.isDirectory()) parent.mkdirs();
+        try (InputStream in = new FileInputStream(src);
+             OutputStream out = new FileOutputStream(dst)) {
+            byte[] buf = new byte[8192];
+            int n;
+            while ((n = in.read(buf)) > 0) out.write(buf, 0, n);
+            out.flush();
         }
     }
 
@@ -344,6 +380,9 @@ public class MainActivity extends Activity {
         private volatile boolean botReady = false;
         private final Rect botDrawRect = new Rect();
         private final Paint botPaint = new Paint();
+        {
+            botPaint.setFilterBitmap(false);
+        }
 
         SecondaryScreenPresentation(Context ctx, Display display) {
             super(ctx, display);
@@ -978,7 +1017,7 @@ public class MainActivity extends Activity {
 
     // [sx, sy, sw, sh, dx, dy, dw, dh] in 960x544 PSO L-Menu space (exact parity with Vita & Web)
     private static final int[][] SUB_BLITS_ITEMS = {
-            {0, 37, 166, 134,  234, 276, 286, 231},
+            {0, 37, 166, 130,  234, 276, 286, 224},
             {166, 37, 90, 154, 532, 260, 155, 265}
     };
     private static final int[][] SUB_BLITS_PALETTE = {
@@ -1018,7 +1057,7 @@ public class MainActivity extends Activity {
         private final Bitmap eng1AlphaBmp = Bitmap.createBitmap(DS_W, DS_H, Bitmap.Config.ARGB_8888);
 
         private final int[] feInts = new int[96];
-        private final byte[] feNames = new byte[208];
+        private final byte[] feNames = new byte[464];
         private volatile boolean hasFe = false;
         private final int[] fmapHdr = new int[10];
         private final byte[] fmapRooms = new byte[36 * 8];
@@ -1645,7 +1684,7 @@ public class MainActivity extends Activity {
 
             // Multi-Play Lobby (GS 4/5/6): True Single-Screen glass panel over full-bleed 3D Party Showcase!
             if (gs == 4 || gs == 5 || gs == 6) {
-                c.drawBitmap(eng0Bmp, null, topRect, bmpPaint);
+                c.drawBitmap(eng0Bmp, null, topRect, resScale <= 1 ? crispPaint : bmpPaint);
                 c.save();
                 c.translate(topRect.left, topRect.top);
                 c.scale(topRect.width() / VW, topRect.height() / VH);
@@ -1697,8 +1736,9 @@ public class MainActivity extends Activity {
                 return;
             }
 
-            // Base full-bleed Engine 0 HD canvas (crisp nearest-neighbor in GS 8 Shops/Quest/Bank so text is never blurry!)
-            c.drawBitmap(eng0Bmp, null, topRect, gs == 8 ? crispPaint : bmpPaint);
+            // Base full-bleed Engine 0 HD canvas (crisp nearest-neighbor at 1x, GS 8 Shops, and GS 12 VN text, #86)
+            boolean useCrisp = (resScale <= 1 || gs == 8 || gs == 12);
+            c.drawBitmap(eng0Bmp, null, topRect, useCrisp ? crispPaint : bmpPaint);
 
             // GS 9 Page 2 (Character Name Keyboard): centered touchable DS keyboard + hint bar
             if (gs == 9 && pg == 2) {
@@ -1711,12 +1751,42 @@ public class MainActivity extends Activity {
                 return;
             }
 
-            // GS 1 NPC Dialog / Info Box (HUD 14 / 15): bottom-centered touchable DS dialog
-            if (gs == 1 && (hud == 14 || hud == 15)) {
+            // GS 1 Online Assembly Gate Panel (HUD 14): bottom-centered touchable DS dialog
+            if (gs == 1 && hud == 14) {
                 c.drawBitmap(eng1Bmp, null, dialogRect, crispPaint);
                 pStroke.setColor(Color.argb(200, 92, 174, 238));
                 pStroke.setStrokeWidth(2f);
                 c.drawRect(dialogRect, pStroke);
+                return;
+            }
+            // GS 1 Native Single-Screen Message Pack / Quest Notice Dialog (HUD 15 / 16, #83)
+            if (gs == 1 && (hud == 15 || hud == 16)) {
+                c.save();
+                c.translate(topRect.left, topRect.top);
+                c.scale(topRect.width() / VW, topRect.height() / VH);
+                String title = (hud == 16) ? "QUEST NOTICE" : "MESSAGE PACK";
+                String body = readCstr(feNames, 208, 256);
+                if (body.isEmpty()) body = "Reading data...";
+                drawGlassWindow(c, 170f, VH - 254f, 620f, 208f, title);
+                drawRoundBox(c, 186f, VH - 202f, 588f, 118f, 8f,
+                        Color.argb(242, 240, 246, 254), Color.argb(220, 120, 158, 200), 1.4f);
+                String[] rawLines = body.split("\n");
+                float ly = VH - 178f;
+                for (String rl : rawLines) {
+                    int pos = 0;
+                    while (pos < rl.length() && ly <= VH - 94f) {
+                        int end = Math.min(rl.length(), pos + 52);
+                        if (end < rl.length()) {
+                            int sp = rl.lastIndexOf(' ', end);
+                            if (sp > pos) end = sp;
+                        }
+                        drawTxt(c, rl.substring(pos, end).trim(), 202f, ly, 14f, Color.rgb(20, 34, 58), Paint.Align.LEFT);
+                        ly += 21f;
+                        pos = (end < rl.length() && rl.charAt(end) == ' ') ? end + 1 : end;
+                    }
+                }
+                drawHintBar(c, okLbl + " / " + backLbl + ": CLOSE");
+                c.restore();
                 return;
             }
 
@@ -1852,16 +1922,26 @@ public class MainActivity extends Activity {
                     boolean dress = feInts[6] != 0;
                     String cn = (cid >= 0 && cid < CLASS_NAMES.length) ? CLASS_NAMES[cid] : "Hunter";
                     drawGlassWindow(c, 28f, 36f, 392f, 460f, (dress ? "DRESSING ROOM · " : "CUSTOMIZE · ") + cn);
+                    boolean isCast = (cid >= 10 && cid <= 13);
                     int[] vals = {feInts[9], feInts[10], feInts[12], feInts[11], feInts[13], feInts[14]};
-                    int[] maxv = {3, 2, 4, 2, 8, 4};
-                    String[] labels = {"Head / Hair Style", "Hair Color", "Costume Color", "Skin / Sub Color",
-                            "Voice Type", "Mag Color", "Next: Enter Name >"};
+                    int[] maxv = {4, 3, 5, 3, 8, 5};
+                    String[] labels = isCast
+                            ? new String[]{"Head Parts", "Body Color A", "Body Color B", "Body Color C", "Voice Type", "Mag Color", "Next: Enter Name >"}
+                            : new String[]{"Hair Style", "Hair Color", "Costume Color", "Skin Tone", "Voice Type", "Mag Color", "Next: Enter Name >"};
                     int nrows = dress ? 6 : 7;
                     for (int i = 0; i < nrows; i++) {
                         boolean isSave = (i == 5 && dress);
                         boolean isAction = (i == 6 || isSave);
                         String lbl = isSave ? "Save Changes >" : labels[i];
-                        String tag = !isAction ? ("◀ " + ((Math.max(0, vals[i]) % maxv[i]) + 1) + " / " + maxv[i] + " ▶") : "";
+                        String tag = "";
+                        if (!isAction) {
+                            if (i == 4 && vals[i] >= 8) {
+                                tag = "◀ None ▶";
+                            } else {
+                                int v = Math.max(0, Math.min(maxv[i] - 1, vals[i]));
+                                tag = "◀ " + (v + 1) + " / " + maxv[i] + " ▶";
+                            }
+                        }
                         drawGlassPill(c, 40f, 84f + i * 56f, 368f, 49f, cur == i, lbl, tag, "");
                     }
                     drawHintBar(c, "◀▶: CHANGE   ·   " + okLbl + ": NEXT   ·   Y: VOICE   ·   L/R: ROTATE   ·   " + backLbl + ": BACK");
@@ -1878,7 +1958,10 @@ public class MainActivity extends Activity {
                             Color.argb(232, 208, 228, 246), Color.argb(190, 122, 162, 202), 1.4f);
                     drawTxt(c, cname, 56f, 148f, 21f, Color.rgb(14, 34, 68), Paint.Align.LEFT);
                     drawTxt(c, cn + " (" + cr + " " + ca + ")", 56f, 178f, 14.5f, Color.rgb(36, 78, 132), Paint.Align.LEFT);
-                    drawTxt(c, "Voice " + ((Math.max(0, feInts[13]) % 8) + 1) + "/8  ·  Mag Color " + ((Math.max(0, feInts[14]) % 4) + 1) + "/4",
+                    String vStr = (feInts[13] >= 8) ? "None" : ((Math.max(0, feInts[13]) + 1) + "/8");
+                    int mVal = Math.max(0, Math.min(4, feInts[14]));
+                    String vmLine = (feInts[6] != 0) ? ("Voice " + vStr) : ("Voice " + vStr + "  ·  Mag Color " + (mVal + 1) + "/5");
+                    drawTxt(c, vmLine,
                             56f, 204f, 13f, Color.rgb(66, 98, 138), Paint.Align.LEFT);
                     drawTxt(c, "Create this character and save?", 56f, 232f, 13.5f, Color.rgb(184, 96, 12), Paint.Align.LEFT);
                     drawGlassPill(c, 40f, 266f, 368f, 56f, cur == 0, "YES — BEGIN ADVENTURE", "", "");
@@ -2632,10 +2715,12 @@ public class MainActivity extends Activity {
                     if (singleScreen) {
                         drawSingleScreen(c, swap);
                     } else if (secondaryPres != null) {
-                        c.drawBitmap(swap ? eng0Bmp : eng1Bmp, null, topRect, bmpPaint);
+                        Paint topP = (resScale <= 1) ? crispPaint : bmpPaint;
+                        c.drawBitmap(swap ? eng0Bmp : eng1Bmp, null, topRect, topP);
                         secondaryPres.drawBottomBitmap(swap ? eng1Bmp : eng0Bmp);
                     } else {
-                        c.drawBitmap(swap ? eng0Bmp : eng1Bmp, null, topRect, bmpPaint);
+                        Paint topP = (resScale <= 1) ? crispPaint : bmpPaint;
+                        c.drawBitmap(swap ? eng0Bmp : eng1Bmp, null, topRect, topP);
                         c.drawBitmap(swap ? eng1Bmp : eng0Bmp, null, botRect, crispPaint);
                     }
 

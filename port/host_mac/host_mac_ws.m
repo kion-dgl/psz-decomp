@@ -21,6 +21,7 @@ static int g_room_count = 0;
 static int g_role = 0; /* 0=idle, 1=scan, 2=host, 3=client */
 
 static NSMutableArray<NSData *> *g_ev_queue = nil;
+static CFAbsoluteTime g_last_ping_ts = 0.0;
 
 static void ws_ensure_init(void) {
     static dispatch_once_t onceToken;
@@ -28,7 +29,9 @@ static void ws_ensure_init(void) {
         g_lock = [[NSLock alloc] init];
         g_ev_queue = [[NSMutableArray alloc] initWithCapacity:WS_Q_CAP];
         NSURLSessionConfiguration *cfg = [NSURLSessionConfiguration ephemeralSessionConfiguration];
-        cfg.timeoutIntervalForRequest = 15.0;
+        /* Long idle timeouts so lobby WebSockets never drop after 15s of inactivity (#74) */
+        cfg.timeoutIntervalForRequest = 600.0;
+        cfg.timeoutIntervalForResource = 0.0;
         g_session = [NSURLSession sessionWithConfiguration:cfg];
     });
 }
@@ -281,14 +284,33 @@ int psz_ws_send_binary(const uint8_t *data, uint32_t len) {
 int psz_ws_poll_event(uint8_t *out, uint32_t max_len) {
     ws_ensure_init();
     if (!out || max_len == 0) return 0;
+
+    /* Periodic keepalive ping every 12s while connected so Cloudflare LobbyDO ROOM_TTL_MS (30s)
+     * and NAT/proxy idle timers never drop hosted rooms or active sessions (#74). */
+    CFAbsoluteTime now = CFAbsoluteTimeGetCurrent();
+    NSURLSessionWebSocketTask *ping_task = nil;
+    int ping_role = 0;
     [g_lock lock];
+    if (g_task && (g_role == 2 || g_role == 3) && (now - g_last_ping_ts) >= 12.0) {
+        g_last_ping_ts = now;
+        ping_task = g_task;
+        ping_role = g_role;
+    }
     if (g_ev_queue.count == 0) {
         [g_lock unlock];
+        if (ping_task) {
+            if (ping_role == 2) ws_send_json_task(ping_task, @{ @"t": @"ping" });
+            else [ping_task sendPingWithPongReceiveHandler:^(NSError * _Nullable e) { (void)e; }];
+        }
         return 0;
     }
     NSData *d = g_ev_queue[0];
     [g_ev_queue removeObjectAtIndex:0];
     [g_lock unlock];
+    if (ping_task) {
+        if (ping_role == 2) ws_send_json_task(ping_task, @{ @"t": @"ping" });
+        else [ping_task sendPingWithPongReceiveHandler:^(NSError * _Nullable e) { (void)e; }];
+    }
 
     uint32_t n = (uint32_t)d.length;
     if (n > max_len) n = max_len;
