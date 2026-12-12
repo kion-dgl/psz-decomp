@@ -565,15 +565,28 @@ static uint32_t gxm_hash_ds_tex(const GxTexCtx *ctx) {
     else if (ctx->fmt == 3) byte_len = total_px >> 1;
     else if (ctx->fmt == 5) byte_len = total_px >> 2;
     else if (ctx->fmt == 7) byte_len = total_px << 1;
-    uint32_t step = (byte_len > 64u) ? (byte_len >> 5) : 4u;
+    uint32_t step = (byte_len > 256u) ? (byte_len >> 7) : 4u;
     if (step < 4u) step = 4u;
     for (uint32_t o = 0; o < byte_len; o += step) {
         h = (h ^ gx_ctx_tex_u32(ctx, ctx->vram_off + o)) * 16777619u;
     }
-    if (ctx->fmt != 7) {
+    if (ctx->fmt == 5) {
+        uint32_t num_blks = total_px >> 4;
+        uint32_t bstep = (num_blks > 64u) ? (num_blks >> 6) : 1u;
+        if (bstep < 1u) bstep = 1u;
+        for (uint32_t bi = 0; bi < num_blks; bi += bstep) {
+            uint32_t tex_addr = ctx->vram_off + bi * 4u;
+            uint32_t pal_idx_addr = 0x20000u + ((tex_addr & 0x1ffffu) >> 1);
+            if (tex_addr >= 0x40000u) pal_idx_addr += 0x10000u;
+            uint16_t pinfo = gx_ctx_tex_u16(ctx, pal_idx_addr);
+            h = (h ^ (uint32_t)pinfo) * 16777619u;
+            uint32_t poffs = ctx->pbase + (uint32_t)(pinfo & 0x3fffu) * 4u;
+            h = (h ^ (uint32_t)gx_ctx_pltt_u16(ctx, poffs + 0u)) * 16777619u;
+            h = (h ^ (uint32_t)gx_ctx_pltt_u16(ctx, poffs + 2u)) * 16777619u;
+        }
+    } else if (ctx->fmt != 7) {
         uint32_t plen = (ctx->fmt == 4) ? 512u : ((ctx->fmt == 1) ? 64u : 32u);
-        uint32_t pstep = (plen > 64u) ? (plen >> 4) : 2u;
-        for (uint32_t o = 0; o < plen; o += pstep) {
+        for (uint32_t o = 0; o < plen; o += 2u) {
             h = (h ^ (uint32_t)gx_ctx_pltt_u16(ctx, ctx->pbase + o)) * 16777619u;
         }
     }

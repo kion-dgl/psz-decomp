@@ -58,6 +58,48 @@ extern int   FUN_020c2608(void *, int);
 extern void  FUN_020c2624(void *, void *);
 extern void  FUN_020c193c(int, int, int, int, int);
 extern void *FUN_020c3564(void *);
+extern void  FUN_0206557c(u32, void *, s32);
+
+/* Captured UTF-8/ASCII text for Single-Screen native Message Pack / Info Dialog UI (HUD[15] & HUD[16], #83) */
+char g_psz_hud_msg_text[256];
+
+static void hud_capture_msg_text(const void *raw) {
+    const u8 *s = (const u8 *)raw;
+    int oi = 0;
+    if (!s) { g_psz_hud_msg_text[0] = '\0'; return; }
+    while (*s && oi < 254) {
+        u8 c = *s++;
+        if (c == '\r') continue;
+        if (c == '\n') {
+            g_psz_hud_msg_text[oi++] = '\n';
+        } else if (c >= 0x20u && c <= 0x7eu) {
+            g_psz_hud_msg_text[oi++] = (char)c;
+        } else if (c == 0x81u && *s) {
+            /* Common Shift-JIS punctuation -> clean ASCII */
+            u8 c2 = *s++;
+            if (c2 == 0x40u) g_psz_hud_msg_text[oi++] = ' ';
+            else if (c2 == 0x42u) g_psz_hud_msg_text[oi++] = '.';
+            else if (c2 == 0x41u || c2 == 0x43u) g_psz_hud_msg_text[oi++] = ',';
+            else if (c2 == 0x46u) g_psz_hud_msg_text[oi++] = ':';
+            else if (c2 == 0x48u) g_psz_hud_msg_text[oi++] = '?';
+            else if (c2 == 0x49u) g_psz_hud_msg_text[oi++] = '!';
+            else if (c2 == 0x5bu || c2 == 0x5cu || c2 == 0x7cu) g_psz_hud_msg_text[oi++] = '-';
+            else if (c2 == 0x66u || c2 == 0x67u) g_psz_hud_msg_text[oi++] = '\'';
+            else if (c2 == 0x68u || c2 == 0x69u) g_psz_hud_msg_text[oi++] = '"';
+            else if (c2 == 0x69u || c2 == 0x6au) g_psz_hud_msg_text[oi++] = '(';
+            else if (c2 == 0x6bu) g_psz_hud_msg_text[oi++] = ')';
+        } else if (c == 0x82u && *s) {
+            u8 c2 = *s++;
+            if (c2 >= 0x4fu && c2 <= 0x58u) g_psz_hud_msg_text[oi++] = (char)('0' + (c2 - 0x4fu));
+            else if (c2 >= 0x60u && c2 <= 0x79u) g_psz_hud_msg_text[oi++] = (char)('A' + (c2 - 0x60u));
+            else if (c2 >= 0x81u && c2 <= 0x9au) g_psz_hud_msg_text[oi++] = (char)('a' + (c2 - 0x81u));
+        } else if (c >= 0x80u && *s) {
+            s++; /* skip unknown 2-byte Shift-JIS */
+        }
+    }
+    while (oi > 0 && (g_psz_hud_msg_text[oi - 1] == ' ' || g_psz_hud_msg_text[oi - 1] == '\n')) oi--;
+    g_psz_hud_msg_text[oi] = '\0';
+}
 extern void  FUN_020c3578(void *);
 extern void  FUN_020c35ac(void *, int);
 extern void  FUN_020c35d4(void *, const void *);
@@ -125,7 +167,6 @@ extern void  FUN_02033400(void *, int);
 extern void *FUN_0205e0c4(void);
 extern void *FUN_0205e260(void);
 extern void *FUN_0205e464(void);
-extern void  FUN_0206557c(u32, void *, u32);
 extern void  FUN_0200c938(void *, int);
 
 /* ov004 HUD status-icon buffer singleton (0x02129920 / 0x02129958 / 0x0212997c) */
@@ -1576,6 +1617,10 @@ void FUN_overlay_4__0212ab38(void) {
  * ============================================================================ */
 void FUN_overlay_4__0212c138(void) {
     hud_lock_player(1);
+    g_psz_hud_msg_text[0] = '\0';
+    /* Clear stale Sub-screen BG0/BG1 text & tile VRAM before loading bgs_msg so Dual-Screen
+     * never bleeds garbled text/tiles behind Message Packs like LMA Report 04 (#83). */
+    FUN_0206557c(0u, (void *)0x06200000u, 0x10000);
     OV4_U32(0x02197f58u) = 0u;
     if (!OV4_PV(0x02197f5cu)) {
         void *p = FUN_020ba894(4);
@@ -1602,6 +1647,7 @@ void FUN_overlay_4__0212c224(void) {
             FUN_020c35d4(tb, OV4_PTR(0x0212e528u));
             FUN_020c38f0(tb, 0);
             void *msg = FUN_02077e08(FUN_02077930());
+            hud_capture_msg_text(msg);
             if (msg) FUN_020c3788(tb, msg, 0, 0, 2);
         }
         OV4_U32(0x02197f58u) = 1u;
@@ -1618,6 +1664,7 @@ void FUN_overlay_4__0212c224(void) {
 }
 
 void FUN_overlay_4__0212c1c8(void) {
+    g_psz_hud_msg_text[0] = '\0';
     FUN_02077dd4(FUN_02077930());
     hud_vcall_dtor((void **)OV4_PTR(0x02197f50u));
     hud_destroy_bg((void **)OV4_PTR(0x02197f5cu));
@@ -1628,6 +1675,8 @@ void FUN_overlay_4__0212c1c8(void) {
  * HUD[16]: Quest Stage Message Box (0x0212c2d4..0x0212c4ee)
  * ============================================================================ */
 void FUN_overlay_4__0212c2d4(void) {
+    g_psz_hud_msg_text[0] = '\0';
+    FUN_0206557c(0u, (void *)0x06200000u, 0x10000);
     if (!OV4_PV(0x02197f60u)) {
         void *p = FUN_020ba894(4);
         if (p) p = FUN_020c2b50(p);
@@ -1664,6 +1713,7 @@ void FUN_overlay_4__0212c3a8(void) {
                     char buf[256];
                     void *qname = FUN_02032134(qm);
                     FUN_020c3f90(buf, 256, fmt, qname);
+                    hud_capture_msg_text(buf);
                     FUN_020c3788(tb, buf, 0, 0, 2);
                     FUN_020c193c(0, (idx == 2u) ? 6 : 4, 0, 0, -1);
                 }
@@ -1685,6 +1735,7 @@ void FUN_overlay_4__0212c3a8(void) {
 }
 
 void FUN_overlay_4__0212c354(void) {
+    g_psz_hud_msg_text[0] = '\0';
     hud_vcall_dtor((void **)OV4_PTR(0x02197f6cu));
     hud_destroy_bg((void **)OV4_PTR(0x02197f60u));
     hud_restore_player();

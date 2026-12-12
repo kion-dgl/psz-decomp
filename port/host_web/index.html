@@ -1463,7 +1463,7 @@
     if (hudId === 4 || hudId === 5 || hudId === 6) {
       // Items (4), Equip (5), Mags (6): Left list card + Middle L/R detail/Use-Discard card (uniform 1.72x!)
       return [
-        [0, 37, 166, 134,   234, 276, 286, 231],
+        [0, 37, 166, 130,   234, 276, 286, 224],
         [166, 37, 90, 154,  532, 260, 155, 265],
       ];
     }
@@ -1489,7 +1489,7 @@
     ];
   }
   function updateStartSubmenuTouch(e) {
-    if (!lastFeSnap || lastFeSnap.gs !== 1 || lastFeSnap.hud_id < 2 || lastFeSnap.hud_id === 14 || lastFeSnap.hud_id === 15) {
+    if (!lastFeSnap || lastFeSnap.gs !== 1 || lastFeSnap.hud_id < 2 || lastFeSnap.hud_id === 14 || lastFeSnap.hud_id === 15 || lastFeSnap.hud_id === 16) {
       return false;
     }
     const rect = topCanvas.getBoundingClientRect();
@@ -2838,8 +2838,8 @@
 
     function readFrontendUi() {
       if (!feUiPtr) return null;
-      const dv = new DataView(wasmMem.buffer, feUiPtr, 592);
-      const u8 = new Uint8Array(wasmMem.buffer, feUiPtr, 592);
+      const dv = new DataView(wasmMem.buffer, feUiPtr, 848);
+      const u8 = new Uint8Array(wasmMem.buffer, feUiPtr, 848);
       const slots = [];
       for (let i = 0; i < 3; i++) {
         const o = 80 + i * 36;
@@ -2925,6 +2925,7 @@
         party_count,
         party,
         save_page: dv.getInt32(588, true),
+        msg_text: readCstr(u8, 592, 256),
       };
     }
 
@@ -3744,9 +3745,26 @@
           return { active: true, subMode: "" };
         }
         lastShopSnap = null;
-        if (fe.hud_id === 14 || fe.hud_id === 15) {
+        if (fe.hud_id === 14) {
           if (lastFeSig !== "") { lastFeSig = ""; frontendUi.innerHTML = ""; }
           return { active: false, subMode: "dialog" };
+        }
+        if (fe.hud_id === 15 || fe.hud_id === 16) {
+          const okIc = confirmSouth ? "south" : "east";
+          const backIc = confirmSouth ? "east" : "south";
+          const sig = `1:msg:${fe.hud_id}:${fe.msg_text}:${promptStyle}:${confirmSouth}`;
+          if (sig !== lastFeSig) {
+            lastFeSig = sig;
+            const title = (fe.hud_id === 16) ? "QUEST NOTICE" : "MESSAGE PACK";
+            const body = escHtml(fe.msg_text || "Reading data...").replace(/\n/g, "<br>");
+            frontendUi.innerHTML = `
+              <div class="psz-win" style="position:absolute;left:50%;bottom:54px;transform:translateX(-50%);width:min(620px,88%);pointer-events:auto;">
+                <div class="psz-ribbon">${title}</div>
+                <div class="psz-inset" style="font-size:15px;line-height:1.5;color:#14223a;white-space:pre-wrap;min-height:84px;">${body}</div>
+              </div>
+              ${hintBarHtml([[okIc, "CLOSE"], [backIc, "CLOSE"]])}`;
+          }
+          return { active: true, subMode: "" };
         }
         if (fe.hud_id === 1) {
           const sig = `1:sm:${fe.sm_state}:${fe.sm_cursor}:${fe.sm_sub_cursor}:${fe.sm_count}:${fe.sm_ids.join(",")}:${fe.sm_enabled.join(",")}:${psoInfoPage}:${fe.play_lv}:${fe.play_hp}:${fe.play_pp}:${fe.play_meseta}:${fe.play_atp}:${fe.play_dfp}`;
@@ -3998,16 +4016,26 @@
           if (sig !== lastFeSig) {
             lastFeSig = sig;
             const cn = CLASS_NAMES[fe.cc_class_id] || "Hunter";
+            const isCast = (fe.cc_class_id >= 10 && fe.cc_class_id <= 13);
             const vals = [fe.cc_head, fe.cc_hair_col, fe.cc_costume, fe.cc_skin, fe.cc_voice, fe.cc_mag_col];
-            const maxv = [3, 2, 4, 2, 8, 4];
-            const labels = ["Head / Hair Style", "Hair Color", "Costume Color", "Skin / Sub Color", "Voice Type", "Mag Color", "Next: Enter Name >"];
+            const maxv = [4, 3, 5, 3, 8, 5];
+            const labels = isCast
+              ? ["Head Parts", "Body Color A", "Body Color B", "Body Color C", "Voice Type", "Mag Color", "Next: Enter Name >"]
+              : ["Hair Style", "Hair Color", "Costume Color", "Skin Tone", "Voice Type", "Mag Color", "Next: Enter Name >"];
             const nrows = fe.dressing_room ? 6 : 7;
             const rows = [];
             for (let i = 0; i < nrows; i++) {
               const isSave = (i === 5 && fe.dressing_room);
               const isAction = (i === 6 || isSave);
               const lbl = isSave ? "Save Changes >" : labels[i];
-              const tag = !isAction ? `${(vals[i] % maxv[i]) + 1} / ${maxv[i]}` : "";
+              let tag = "";
+              if (!isAction) {
+                if (i === 4 && vals[i] >= 8) tag = "None";
+                else {
+                  const v = Math.max(0, Math.min(maxv[i] - 1, vals[i]));
+                  tag = `${v + 1} / ${maxv[i]}`;
+                }
+              }
               rows.push(pillHtml(fe.cursor === i, lbl, tag, "", i, isAction, !isAction));
             }
             frontendUi.innerHTML = `
@@ -4046,7 +4074,7 @@
                 <div class="psz-inset">
                   <div style="font-size:17px;font-weight:800;color:#122038">${escHtml(fe.cc_name || "HUNTER")}</div>
                   <div style="color:#2b5082;font-weight:700;margin-top:4px">${escHtml(cn)} (${escHtml(cr)} ${escHtml(ca)})</div>
-                  <div style="color:#47658a;margin-top:4px">Voice ${(fe.cc_voice % 8) + 1}/8 · Mag Color ${(fe.cc_mag_col % 4) + 1}/4</div>
+                  <div style="color:#47658a;margin-top:4px">Voice ${fe.cc_voice >= 8 ? "None" : `${Math.max(0, fe.cc_voice) + 1}/8`}${fe.dressing_room ? "" : ` · Mag Color ${Math.max(0, Math.min(4, fe.cc_mag_col)) + 1}/5`}</div>
                   <div style="color:#b86a08;font-weight:700;margin-top:8px">Create this character and save?</div>
                 </div>
                 <div class="psz-list">

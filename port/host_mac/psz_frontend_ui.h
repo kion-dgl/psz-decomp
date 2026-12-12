@@ -413,16 +413,31 @@ static int psz_draw_single_screen_frontend(SDL_Renderer *ren, SDL_Rect vp,
             if (row_h > 46) row_h = 46;
             if (row_h < 30) row_h = 30;
 
-            static const char *const k_rows[7] = {
-                "HEAD / HAIR STYLE", "HAIR COLOR", "COSTUME COLOR",
-                "SKIN / SUB COLOR", "VOICE TYPE", "MAG COLOR", "NEXT: ENTER NAME >"
+            int is_cast = (st->cc_class_id >= 10 && st->cc_class_id <= 13);
+            static const char *const k_rows_org[7] = {
+                "HAIR STYLE", "HAIR COLOR", "COSTUME COLOR",
+                "SKIN TONE", "VOICE TYPE", "MAG COLOR", "NEXT: ENTER NAME >"
             };
+            static const char *const k_rows_cast[7] = {
+                "HEAD PARTS", "BODY COLOR A", "BODY COLOR B",
+                "BODY COLOR C", "VOICE TYPE", "MAG COLOR", "NEXT: ENTER NAME >"
+            };
+            const char *const *k_rows = is_cast ? k_rows_cast : k_rows_org;
             const int vals[6] = { st->cc_head, st->cc_hair_col, st->cc_costume, st->cc_skin, st->cc_voice, st->cc_mag_col };
-            const int maxv[6] = { 3, 2, 4, 2, 8, 4 };
+            const int maxv[6] = { 4, 3, 5, 3, 8, 5 };
             for (int i = 0; i < nrows; i++) {
                 char val_buf[24];
-                if (i < 6) {
-                    snprintf(val_buf, sizeof(val_buf), "< %d / %d >", (vals[i] % maxv[i]) + 1, maxv[i]);
+                if (i == 4) {
+                    if (vals[i] >= 8) snprintf(val_buf, sizeof(val_buf), "< NONE >");
+                    else {
+                        int v = vals[i] < 0 ? 0 : vals[i];
+                        snprintf(val_buf, sizeof(val_buf), "< %d / 8 >", v + 1);
+                    }
+                } else if (i < 6) {
+                    int v = vals[i];
+                    if (v < 0) v = 0;
+                    if (v >= maxv[i]) v = maxv[i] - 1;
+                    snprintf(val_buf, sizeof(val_buf), "< %d / %d >", v + 1, maxv[i]);
                 } else {
                     val_buf[0] = '\0';
                 }
@@ -460,8 +475,17 @@ static int psz_draw_single_screen_frontend(SDL_Renderer *ren, SDL_Rect vp,
                      psz_class_name_safe(st->cc_class_id),
                      psz_class_race_safe(st->cc_class_id),
                      psz_class_arch_safe(st->cc_class_id));
-            snprintf(l3, sizeof(l3), "VOICE: %d/8   |   MAG COLOR: %d/4",
-                     (st->cc_voice % 8) + 1, (st->cc_mag_col % 4) + 1);
+            {
+                char vbuf[16];
+                int mv = st->cc_mag_col < 0 ? 0 : (st->cc_mag_col > 4 ? 4 : st->cc_mag_col);
+                if (st->cc_voice >= 8) snprintf(vbuf, sizeof(vbuf), "NONE");
+                else snprintf(vbuf, sizeof(vbuf), "%d/8", (st->cc_voice < 0 ? 0 : st->cc_voice) + 1);
+                if (st->dressing_room) {
+                    snprintf(l3, sizeof(l3), "VOICE: %s", vbuf);
+                } else {
+                    snprintf(l3, sizeof(l3), "VOICE: %s   |   MAG COLOR: %d/5", vbuf, mv + 1);
+                }
+            }
             psz_ui_draw_text(ren, inner_x + 14, cur_y + 16, tsc, 20, 32, 54, 255, l1);
             psz_ui_draw_text(ren, inner_x + 14, cur_y + 52, 1, 42, 74, 118, 255, l2);
             psz_ui_draw_text(ren, inner_x + 14, cur_y + 76, 1, 56, 86, 122, 255, l3);
@@ -884,6 +908,66 @@ static void psz_draw_desktop_start_submenu_chrome(SDL_Renderer *ren, SDL_Rect vp
         psz_ui_draw_text(ren, fx, fy + (ic - 7 * fsc) / 2, fsc, 212, 232, 252, 240, items[i].label);
         fx += psz_ui_text_width(items[i].label, fsc) + 14;
     }
+}
+
+/* Native Single-Screen Message Pack / Info Dialog card (HUD[15] & HUD[16], #83).
+ * Renders the decoded message cleanly over the live 3D field with zero DS bottom-screen crop! */
+static void psz_draw_desktop_msg_dialog(SDL_Renderer *ren, SDL_Rect vp, SDL_Texture *prompts[4][8],
+                                        int plat, int confirm_south, const PszFrontendUiState *fe) {
+    int cw = fe_vw(vp, 620);
+    int ch = fe_vh(vp, 210);
+    int cx = vp.x + (vp.w - cw) / 2;
+    int cy = vp.y + vp.h - ch - fe_vh(vp, 44);
+    int tsc = (vp.h >= 600) ? 2 : 1;
+    const char *hdr = (fe->hud_id == 16) ? "QUEST NOTICE" : "MESSAGE PACK";
+    fe_draw_psz_window(ren, cx, cy, cw, ch, tsc, hdr);
+
+    int pad = fe_vw(vp, 18);
+    int bx = cx + pad;
+    int by = cy + (tsc * 7 + 18) + fe_vh(vp, 10);
+    int bw = cw - pad * 2;
+    int bh = ch - (by - cy) - fe_vh(vp, 38);
+    fe_fill_rect(ren, bx, by, bw, bh, 240, 246, 254, 244);
+    fe_draw_rect(ren, bx, by, bw, bh, 120, 158, 200, 235);
+
+    const char *src = fe->msg_text[0] ? fe->msg_text : "READING DATA...";
+    int fsc = (vp.h >= 700) ? 2 : 1;
+    int char_w = 6 * fsc;
+    int max_cols = (bw - 24) / (char_w > 0 ? char_w : 6);
+    if (max_cols < 16) max_cols = 16;
+    if (max_cols > 72) max_cols = 72;
+    int line_h = 10 * fsc + 4;
+    int ly = by + 12;
+    int max_y = by + bh - line_h;
+
+    const char *p = src;
+    while (*p && ly <= max_y) {
+        char line[80];
+        int len = 0, last_sp = -1;
+        while (p[len] && p[len] != '\n' && len < max_cols) {
+            if (p[len] == ' ') last_sp = len;
+            len++;
+        }
+        int take = len;
+        if (p[len] && p[len] != '\n' && last_sp > 0) take = last_sp;
+        memcpy(line, p, (size_t)take);
+        line[take] = '\0';
+        psz_ui_draw_text(ren, bx + 12, ly, fsc, 20, 34, 58, 255, line);
+        ly += line_h;
+        p += take;
+        if (*p == '\n' || *p == ' ') p++;
+    }
+
+    int ok_ic   = confirm_south ? PSZ_PROMPT_SOUTH : PSZ_PROMPT_EAST;
+    int back_ic = confirm_south ? PSZ_PROMPT_EAST  : PSZ_PROMPT_SOUTH;
+    int ic = (vp.h >= 620) ? 18 : 14;
+    int fy = cy + ch - ic - fe_vh(vp, 10);
+    int fx = cx + cw - fe_vw(vp, 172);
+    psz_draw_prompt_icon(ren, prompts, plat, ok_ic, fx, fy, ic);
+    fx += ic + 4;
+    psz_draw_prompt_icon(ren, prompts, plat, back_ic, fx, fy, ic);
+    fx += ic + 6;
+    psz_ui_draw_text(ren, fx, fy + (ic - 7) / 2, 1, 22, 42, 74, 255, "CLOSE");
 }
 
 /* Draw positional button badges (West / South / East) anchored on the 3 Action Palette octagons.
@@ -1710,7 +1794,7 @@ static void psz_draw_desktop_shop_chrome(SDL_Renderer *ren, SDL_Rect vp, SDL_Tex
 static void psz_draw_desktop_options(SDL_Renderer *ren, SDL_Rect vp, SDL_Texture *prompts[4][8],
                                      int plat, int confirm_south, int live_menu_walk, int cursor,
                                      int screen_mode, int aspect_mode, int ctrl_style,
-                                     int res_scale, int fps_mode, int gpu_backend,
+                                     int res_scale, int fps_mode, int gpu_backend, int font_mode,
                                      int skip_intro, int cam_auto_follow, int cam_rstick_sens,
                                      const char *gpu_tag) {
     SDL_SetRenderDrawBlendMode(ren, SDL_BLENDMODE_BLEND);
@@ -1726,7 +1810,7 @@ static void psz_draw_desktop_options(SDL_Renderer *ren, SDL_Rect vp, SDL_Texture
     int rib_h = 24 + tsc * 6;
     fe_draw_psz_window(ren, card_x, card_y, card_w, card_h, tsc, "OPTIONS - CONTROLS, CAMERA & DISPLAY");
 
-    const char *labels[12] = {
+    const char *labels[13] = {
         "BUTTON PROMPTS",
         "CONFIRM & INTERACT",
         "LIVE MENU WALK",
@@ -1736,33 +1820,35 @@ static void psz_draw_desktop_options(SDL_Renderer *ren, SDL_Rect vp, SDL_Texture
         "3D RESOLUTION",
         "FRAME RATE",
         "GRAPHICS API",
+        "TEXT FONT",
         "SCREEN LAYOUT",
         "ASPECT RATIO",
         "RETURN TO SELECT FILE"
     };
-    char vals[12][64];
+    char vals[13][64];
     snprintf(vals[0], 64, "< %s >", psz_ctrl_label(ctrl_style));
     snprintf(vals[1], 64, "< %s >", confirm_south ? "WESTERN (SOUTH = OK/INTERACT)" : "JAPANESE (EAST = OK/INTERACT)");
     snprintf(vals[2], 64, "< %s >", live_menu_walk ? "ON (ANALOG WALK + D-PAD MENU)" : "OFF (CLASSIC)");
     snprintf(vals[3], 64, "< %s >", cam_auto_follow ? "ON (CLASSIC)" : "OFF (FREE CAMERA)");
     snprintf(vals[4], 64, "< %d%% SPEED >", cam_rstick_sens > 0 ? cam_rstick_sens : 100);
     snprintf(vals[5], 64, "< %s >", skip_intro ? "ON" : "OFF");
-    snprintf(vals[6], 64, "< %dX HD >", res_scale);
+    snprintf(vals[6], 64, "< %s >", psz_res_scale_label(res_scale));
     snprintf(vals[7], 64, "< %d FPS >", fps_mode == 60 ? 60 : 30);
     snprintf(vals[8], 64, "< %s [%s] >", psz_gpu_label(gpu_backend), gpu_tag ? gpu_tag : "AUTO");
-    snprintf(vals[9], 64, "< %s >", psz_layout_label(screen_mode));
-    snprintf(vals[10], 64, "< %s >", psz_aspect_label(aspect_mode));
-    snprintf(vals[11], 64, "SAVE & BACK");
+    snprintf(vals[9], 64, "< %s >", font_mode ? "CLEAN SANS (OCR)" : "CLASSIC DS");
+    snprintf(vals[10], 64, "< %s >", psz_layout_label(screen_mode));
+    snprintf(vals[11], 64, "< %s >", psz_aspect_label(aspect_mode));
+    snprintf(vals[12], 64, "SAVE & BACK");
 
     int inner_x = card_x + 12;
     int inner_w = card_w - 24;
     int cur_y = card_y + 12 + rib_h;
     int avail_h = card_h - rib_h - 24;
-    int row_h = (avail_h - 11 * 3) / 12;
-    if (row_h < 20) row_h = 20;
-    if (row_h > 38) row_h = 38;
+    int row_h = (avail_h - 12 * 3) / 13;
+    if (row_h < 18) row_h = 18;
+    if (row_h > 36) row_h = 36;
 
-    for (int i = 0; i < 12; i++) {
+    for (int i = 0; i < 13; i++) {
         fe_draw_pill(ren, inner_x, cur_y, inner_w, row_h, cursor == i,
                      (row_h >= 34 && tsc == 2) ? 2 : 1, labels[i], vals[i], NULL);
         cur_y += row_h + 3;

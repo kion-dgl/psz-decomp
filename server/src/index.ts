@@ -29,6 +29,8 @@ interface WsAttachment {
   role: "host" | "client" | "scanner";
   roomId?: string;
   channel?: string;
+  beacon?: string;
+  allowEntry?: boolean;
 }
 
 const ROOM_TTL_MS = 30_000;
@@ -240,9 +242,32 @@ export class RoomDO implements DurableObject {
     return map;
   }
 
+  private rehydrateFromHost(sockets: Map<number, WebSocket>): void {
+    const hostWs = sockets.get(0);
+    if (!hostWs) return;
+    const att = hostWs.deserializeAttachment() as WsAttachment | null;
+    if (!att) return;
+    if (!this.roomId && att.roomId) this.roomId = att.roomId;
+    if (att.channel) this.channel = att.channel;
+    if (!this.beacon && att.beacon) this.beacon = att.beacon;
+    if (typeof att.allowEntry === "boolean") this.allowEntry = att.allowEntry;
+  }
+
+  private persistHostState(hostWs: WebSocket): void {
+    hostWs.serializeAttachment({
+      slot: 0,
+      role: "host",
+      roomId: this.roomId,
+      channel: this.channel,
+      beacon: this.beacon,
+      allowEntry: this.allowEntry,
+    } satisfies WsAttachment);
+  }
+
   private async syncLobby(): Promise<void> {
-    if (!this.roomId) return;
     const sockets = this.getSocketsBySlot();
+    this.rehydrateFromHost(sockets);
+    if (!this.roomId) return;
     const hasHost = sockets.has(0);
     const lobby = this.getLobby();
     if (!hasHost || !this.beacon) {
@@ -287,6 +312,7 @@ export class RoomDO implements DurableObject {
     }
 
     if (url.pathname === "/join") {
+      this.rehydrateFromHost(sockets);
       const hostWs = sockets.get(0);
       if (!hostWs || !this.allowEntry) {
         return new Response("Room closed or unavailable", { status: 410 });
@@ -325,9 +351,11 @@ export class RoomDO implements DurableObject {
         const msg = JSON.parse(message) as { t?: string; beacon?: string; allow?: boolean };
         if (att.slot === 0 && msg.t === "beacon" && typeof msg.beacon === "string") {
           this.beacon = msg.beacon;
+          this.persistHostState(ws);
           await this.syncLobby();
         } else if (att.slot === 0 && msg.t === "entry" && typeof msg.allow === "boolean") {
           this.allowEntry = msg.allow;
+          this.persistHostState(ws);
           await this.syncLobby();
         } else if (att.slot === 0 && msg.t === "ping") {
           await this.syncLobby();

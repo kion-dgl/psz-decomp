@@ -1282,7 +1282,7 @@ static void draw_pso_info_panel(uint32_t *fb, const PszFrontendUiState *fe, int 
 
 static int get_start_submenu_blits(int hud_id, int out[3][8]) {
     if (hud_id == 4 || hud_id == 5 || hud_id == 6) {
-        int b0[8] = { 0, 37, 166, 134,  234, 276, 286, 231 };
+        int b0[8] = { 0, 37, 166, 130,  234, 276, 286, 224 };
         int b1[8] = { 166, 37, 90, 154, 532, 260, 155, 265 };
         memcpy(out[0], b0, sizeof(b0)); memcpy(out[1], b1, sizeof(b1)); return 2;
     }
@@ -1448,15 +1448,24 @@ static void render_vita_overlays(uint32_t *fb, const PszFrontendUiState *fe, uin
             return;
         }
         if (fe->page_id == 1) {
-            const char *lbls[7] = { "HEAD STYLE", "HAIR COLOR", "COSTUME", "SKIN COLOR", "VOICE TYPE", "MAG COLOR", "NEXT: NAME >" };
+            int is_cast = (fe->cc_class_id >= 10 && fe->cc_class_id <= 13);
+            const char *lbls_org[7]  = { "HAIR STYLE", "HAIR COLOR", "COSTUME COLOR", "SKIN TONE", "VOICE TYPE", "MAG COLOR", "NEXT: NAME >" };
+            const char *lbls_cast[7] = { "HEAD PARTS", "BODY COLOR A", "BODY COLOR B", "BODY COLOR C", "VOICE TYPE", "MAG COLOR", "NEXT: NAME >" };
+            const char **lbls = is_cast ? lbls_cast : lbls_org;
             int vals[6] = { fe->cc_head, fe->cc_hair_col, fe->cc_costume, fe->cc_skin, fe->cc_voice, fe->cc_mag_col };
-            int maxv[6] = { 3, 2, 4, 2, 8, 4 };
+            int maxv[6] = { 4, 3, 5, 3, 8, 5 };
             int nrows = fe->dressing_room ? 6 : 7;
             draw_psz_win(fb, 24, 24, 400, 74 + nrows * 48, fe->dressing_room ? "DRESSING ROOM" : "CUSTOMIZE");
             for (int i = 0; i < nrows; i++) {
                 int is_act = (i == 6 || (fe->dressing_room && i == 5));
                 char tag[16] = "";
-                if (!is_act) snprintf(tag, sizeof(tag), "< %d/%d >", (vals[i] % maxv[i]) + 1, maxv[i]);
+                if (!is_act) {
+                    if (i == 4 && vals[i] >= 8) snprintf(tag, sizeof(tag), "< NONE >");
+                    else {
+                        int v = vals[i] < 0 ? 0 : (vals[i] >= maxv[i] ? maxv[i] - 1 : vals[i]);
+                        snprintf(tag, sizeof(tag), "< %d/%d >", v + 1, maxv[i]);
+                    }
+                }
                 draw_psz_pill(fb, 34, 70 + i * 46, 380, 40, fe->cursor == i,
                               (fe->dressing_room && i == 5) ? "SAVE CHANGES >" : lbls[i], tag, "");
             }
@@ -1873,11 +1882,39 @@ static void render_vita_overlays(uint32_t *fb, const PszFrontendUiState *fe, uin
     }
 
     if (fe->gs == 1) {
-        if (fe->hud_id == 14 || fe->hud_id == 15) {
+        if (fe->hud_id == 14) {
             int dw = 460, dh = 345;
             int dx = (VITA_W - dw) / 2, dy = VITA_H - dh - 18;
             fb_fill_rect(fb, dx - 2, dy - 2, dw + 4, dh + 4, 104, 200, 255, 200);
             gxm_blit_256(&g_gxm.e1_tex[slot], 0, 0, 0, DS_W, DS_H, dx, dy, dw, dh);
+            return;
+        }
+        if (fe->hud_id == 15 || fe->hud_id == 16) {
+            /* Native Single-Screen Message Pack / Quest Notice Dialog (HUD[15/16], #83) */
+            const char *hdr = (fe->hud_id == 16) ? "QUEST NOTICE" : "MESSAGE PACK";
+            const char *src = fe->msg_text[0] ? fe->msg_text : "READING DATA...";
+            draw_psz_win(fb, 170, VITA_H - 252, 620, 204, hdr);
+            fb_fill_rect(fb, 186, VITA_H - 202, 588, 120, 240, 246, 254, 244);
+            fb_draw_rect(fb, 186, VITA_H - 202, 588, 120, 120, 158, 200, 235);
+            const char *p = src;
+            int ly = VITA_H - 190;
+            while (*p && ly <= VITA_H - 100) {
+                char line[64];
+                int len = 0, last_sp = -1;
+                while (p[len] && p[len] != '\n' && len < 46) {
+                    if (p[len] == ' ') last_sp = len;
+                    len++;
+                }
+                int take = len;
+                if (p[len] && p[len] != '\n' && last_sp > 0) take = last_sp;
+                memcpy(line, p, (size_t)take);
+                line[take] = '\0';
+                fb_draw_text(fb, 198, ly, 2, 20, 34, 58, 255, line);
+                ly += 18;
+                p += take;
+                if (*p == '\n' || *p == ' ') p++;
+            }
+            draw_hint_bar(fb, "X / O: CLOSE");
             return;
         }
         if (fe->hud_id == 1) {
@@ -3413,7 +3450,7 @@ int main(int argc, char *argv[]) {
     show_status_screen("PHANTASY STAR ZERO - LOADING",
                        "DECOMPRESSING ARM9 + 32 OVERLAYS...",
                        rom_path,
-                       "SINGLE-SCREEN PS VITA EDITION V0.9.1",
+                       "SINGLE-SCREEN PS VITA EDITION V0.9.2",
                        "PLEASE WAIT...");
 
     g_aud_mtx = sceKernelCreateMutex("psz_aud_mtx", 0, 0, NULL);

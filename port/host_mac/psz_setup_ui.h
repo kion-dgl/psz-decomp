@@ -144,6 +144,7 @@ typedef struct {
     int res_scale;         /* 1..GX_MAX_SCALE */
     int fps_mode;          /* 60 or 30 */
     int gpu_backend;       /* PSZ_GPU_AUTO / D3D11 / D3D12 / VULKAN / OPENGL / METAL / SOFTWARE */
+    int font_mode;         /* 0 = Classic DS NFTR, 1 = Clean Sans-Serif (OCR / MORT) (#87) */
     int skip_intro;        /* 1 = skip boot logos (GS 14) straight to Title Screen */
     int rom_ready;         /* 1 if a valid ROM is already configured */
     int in_game_overlay;   /* 1 if opened via F1 / Start Menu while game is running */
@@ -154,6 +155,18 @@ typedef struct {
 
 typedef int (*PszRomCandidateCb)(void *userdata, const char *path, char *err_out, size_t err_cap);
 typedef int (*PszRomBrowseCb)(void *userdata, char *out_path, size_t out_cap);
+
+static const char *psz_res_scale_label(int sc) {
+    switch (sc) {
+        case 1:  return "1X DS (256X192)";
+        case 2:  return "2X HD (512X384)";
+        case 3:  return "3X HD (768X576)";
+        case 4:  return "4X 720P (1024X768)";
+        case 5:  return "5X 1080P (1280X960)";
+        case 6:  return "6X 1440P (1536X1152)";
+        default: return "2X HD (512X384)";
+    }
+}
 
 static const char *psz_layout_label(int m) {
     if (m == PSZ_LAYOUT_SINGLE) return "SINGLE SCREEN";
@@ -309,6 +322,7 @@ static int psz_run_setup_screen(SDL_Window *win, SDL_Renderer *ren, SDL_GameCont
         ROW_RES_SCALE,
         ROW_FPS,
         ROW_GRAPHICS_API,
+        ROW_TEXT_FONT,
         ROW_SKIP_INTRO,
         ROW_LAUNCH,
         ROW_COUNT
@@ -537,6 +551,9 @@ static int psz_run_setup_screen(SDL_Window *win, SDL_Renderer *ren, SDL_GameCont
             case ROW_GRAPHICS_API:
                 st->gpu_backend = psz_gpu_cycle_option(st->gpu_backend, dir);
                 break;
+            case ROW_TEXT_FONT:
+                st->font_mode = !st->font_mode;
+                break;
             case ROW_SKIP_INTRO:
                 st->skip_intro = !st->skip_intro;
                 break;
@@ -686,7 +703,7 @@ static int psz_run_setup_screen(SDL_Window *win, SDL_Renderer *ren, SDL_GameCont
                 break;
             case ROW_RES_SCALE:
                 lbl = "3D RESOLUTION";
-                snprintf(val_buf, sizeof(val_buf), "< %dX HD >", st->res_scale);
+                snprintf(val_buf, sizeof(val_buf), "< %s >", psz_res_scale_label(st->res_scale));
                 break;
             case ROW_FPS:
                 lbl = "FRAME RATE";
@@ -695,6 +712,10 @@ static int psz_run_setup_screen(SDL_Window *win, SDL_Renderer *ren, SDL_GameCont
             case ROW_GRAPHICS_API:
                 lbl = "GRAPHICS API";
                 snprintf(val_buf, sizeof(val_buf), "< %s >", psz_gpu_label(st->gpu_backend));
+                break;
+            case ROW_TEXT_FONT:
+                lbl = "TEXT FONT";
+                snprintf(val_buf, sizeof(val_buf), "< %s >", st->font_mode ? "CLEAN SANS (OCR)" : "CLASSIC DS");
                 break;
             case ROW_SKIP_INTRO:
                 lbl = "SKIP INTRO LOGOS";

@@ -65,6 +65,7 @@
         "res_scale": "2",
         "fps": "60",
         "renderer": "auto",
+        "font_mode": "classic",
         "volume": "100",
         "mute": "false"
       }
@@ -78,27 +79,39 @@
       "help": "Internal 3D rendering resolution scale. Press F6 (or F3) in-game to cycle live.",
       "choices": [
         {
-          "label": "1x Native (256x192)",
+          "label": "1x Native DS (256x192)",
           "set": {
             "res_scale": "1"
           }
         },
         {
-          "label": "2x HD (512x384)",
+          "label": "2x HD (512x384 / 684x384 wide)",
           "set": {
             "res_scale": "2"
           }
         },
         {
-          "label": "3x Full HD (768x576)",
+          "label": "3x Full HD (768x576 / 1026x576 wide)",
           "set": {
             "res_scale": "3"
           }
         },
         {
-          "label": "4x Ultra (1024x768)",
+          "label": "4x 720p+ (1024x768 / 1368x768 wide)",
           "set": {
             "res_scale": "4"
+          }
+        },
+        {
+          "label": "5x 1080p (1280x960 / 1710x960 wide)",
+          "set": {
+            "res_scale": "5"
+          }
+        },
+        {
+          "label": "6x 1440p (1536x1152 / 2052x1152 wide)",
+          "set": {
+            "res_scale": "6"
           }
         }
       ],
@@ -343,6 +356,29 @@
       ],
       "defaults": {
         "confirm_south": "true"
+      }
+    },
+    {
+      "id": "font_mode",
+      "label": "In-Game Text Font",
+      "group": "Display",
+      "help": "Choose between the original DS pixel font or a clean sans-serif font with uniform spacing for improved readability and OCR tools like MORT. You can also place a custom font.nftr inside the game data folder.",
+      "choices": [
+        {
+          "label": "Classic DS Font",
+          "set": {
+            "font_mode": "classic"
+          }
+        },
+        {
+          "label": "Clean Sans-Serif (High Readability / OCR)",
+          "set": {
+            "font_mode": "clean"
+          }
+        }
+      ],
+      "defaults": {
+        "font_mode": "classic"
       }
     },
     {

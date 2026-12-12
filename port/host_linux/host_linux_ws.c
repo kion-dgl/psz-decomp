@@ -168,51 +168,53 @@ static void handle_text_msg(const char *json_str) {
     pthread_mutex_lock(&g_mu);
     if (strcmp(t->valuestring, "rooms") == 0) {
         const cJSON *rooms = cJSON_GetObjectItemCaseSensitive(root, "rooms");
-        uint8_t ev[2 + 8 * 84];
+        uint8_t ev[2 + 4 * 80];
         memset(ev, 0, sizeof(ev));
         ev[0] = PSZ_WS_EV_ROOMS;
         int cnt = 0;
         if (cJSON_IsArray(rooms)) {
             int n = cJSON_GetArraySize(rooms);
-            if (n > 8) n = 8;
+            if (n > 4) n = 4;
             for (int i = 0; i < n; i++) {
                 const cJSON *r = cJSON_GetArrayItem(rooms, i);
                 const cJSON *id = cJSON_GetObjectItemCaseSensitive(r, "id");
-                const cJSON *ch = cJSON_GetObjectItemCaseSensitive(r, "channel");
-                const cJSON *pl = cJSON_GetObjectItemCaseSensitive(r, "players");
                 const cJSON *bc = cJSON_GetObjectItemCaseSensitive(r, "beacon");
-                if (!cJSON_IsString(id)) continue;
+                if (!cJSON_IsString(id) || !cJSON_IsString(bc)) continue;
                 snprintf(g_room_ids[cnt], sizeof(g_room_ids[cnt]), "%s", id->valuestring);
-                uint8_t *dst = ev + 2 + cnt * 84;
-                dst[0] = (uint8_t)(cJSON_IsNumber(ch) ? ch->valueint : 1);
-                dst[1] = (uint8_t)(cJSON_IsNumber(pl) ? pl->valueint : 1);
-                if (cJSON_IsString(bc)) b64_decode(bc->valuestring, dst + 4, 80);
+                b64_decode(bc->valuestring, ev + 2 + cnt * 80, 80);
                 cnt++;
             }
         }
         g_room_count = cnt;
         ev[1] = (uint8_t)cnt;
-        q_push_locked(ev, (uint32_t)(2 + cnt * 84));
+        q_push_locked(ev, (uint32_t)(2 + cnt * 80));
     } else if (strcmp(t->valuestring, "hosted") == 0) {
-        const cJSON *ch = cJSON_GetObjectItemCaseSensitive(root, "channel");
-        uint8_t ev[2] = { PSZ_WS_EV_HOSTED, (uint8_t)(cJSON_IsNumber(ch) ? ch->valueint : 1) };
+        uint8_t ev[2] = { PSZ_WS_EV_HOSTED, 0 };
         q_push_locked(ev, 2);
+        if (g_host_beacon_len > 0) {
+            char b64[160];
+            char json[256];
+            b64_encode(g_host_beacon, g_host_beacon_len, b64);
+            int jn = snprintf(json, sizeof(json), "{\"t\":\"beacon\",\"beacon\":\"%s\"}", b64);
+            if (jn > 0 && jn < (int)sizeof(json)) ws_send_frame_locked(0x1, (const uint8_t *)json, (size_t)jn);
+        }
     } else if (strcmp(t->valuestring, "joined") == 0) {
-        const cJSON *aid = cJSON_GetObjectItemCaseSensitive(root, "aid");
-        const cJSON *ch  = cJSON_GetObjectItemCaseSensitive(root, "channel");
-        uint8_t ev[3] = {
+        const cJSON *slot = cJSON_GetObjectItemCaseSensitive(root, "slot");
+        if (!cJSON_IsNumber(slot)) slot = cJSON_GetObjectItemCaseSensitive(root, "aid");
+        uint8_t ev[2] = {
             PSZ_WS_EV_JOINED,
-            (uint8_t)(cJSON_IsNumber(aid) ? aid->valueint : 1),
-            (uint8_t)(cJSON_IsNumber(ch) ? ch->valueint : 1)
+            (uint8_t)(cJSON_IsNumber(slot) ? slot->valueint : 1)
         };
-        q_push_locked(ev, 3);
+        q_push_locked(ev, 2);
     } else if (strcmp(t->valuestring, "peer_join") == 0) {
-        const cJSON *aid = cJSON_GetObjectItemCaseSensitive(root, "aid");
-        uint8_t ev[2] = { PSZ_WS_EV_PEER_JOIN, (uint8_t)(cJSON_IsNumber(aid) ? aid->valueint : 1) };
+        const cJSON *slot = cJSON_GetObjectItemCaseSensitive(root, "slot");
+        if (!cJSON_IsNumber(slot)) slot = cJSON_GetObjectItemCaseSensitive(root, "aid");
+        uint8_t ev[2] = { PSZ_WS_EV_PEER_JOIN, (uint8_t)(cJSON_IsNumber(slot) ? slot->valueint : 1) };
         q_push_locked(ev, 2);
     } else if (strcmp(t->valuestring, "peer_leave") == 0) {
-        const cJSON *aid = cJSON_GetObjectItemCaseSensitive(root, "aid");
-        uint8_t ev[2] = { PSZ_WS_EV_PEER_LEAVE, (uint8_t)(cJSON_IsNumber(aid) ? aid->valueint : 1) };
+        const cJSON *slot = cJSON_GetObjectItemCaseSensitive(root, "slot");
+        if (!cJSON_IsNumber(slot)) slot = cJSON_GetObjectItemCaseSensitive(root, "aid");
+        uint8_t ev[2] = { PSZ_WS_EV_PEER_LEAVE, (uint8_t)(cJSON_IsNumber(slot) ? slot->valueint : 1) };
         q_push_locked(ev, 2);
     }
     pthread_mutex_unlock(&g_mu);
@@ -363,12 +365,18 @@ static void *ws_thread_fn(void *arg) {
                 msg[plen] = '\0';
                 handle_text_msg((const char *)msg);
             } else if (opcode == 0x2) {
+                /* Wire format from relay: [from_slot, ...payload].
+                 * net_wm_shim.c expects [PSZ_WS_EV_DATA, from_slot, dlen_lo, dlen_hi, ...payload] (#74). */
                 uint8_t ev[WS_EV_MAX];
-                if (plen + 1 <= WS_EV_MAX) {
+                if (plen >= 2 && plen + 3 <= WS_EV_MAX) {
+                    uint16_t dlen = (uint16_t)(plen - 1);
                     ev[0] = PSZ_WS_EV_DATA;
-                    memcpy(ev + 1, msg, (size_t)plen);
+                    ev[1] = msg[0];
+                    ev[2] = (uint8_t)(dlen & 0xffu);
+                    ev[3] = (uint8_t)((dlen >> 8) & 0xffu);
+                    memcpy(ev + 4, msg + 1, (size_t)dlen);
                     pthread_mutex_lock(&g_mu);
-                    q_push_locked(ev, (uint32_t)(plen + 1));
+                    q_push_locked(ev, (uint32_t)(4u + dlen));
                     pthread_mutex_unlock(&g_mu);
                 }
             } else if (opcode == 0x8) {

@@ -83,6 +83,8 @@ static int gles_ensure_fbo(int w, int h) {
     glGenTextures(1, &s_gles.color_tex);
     glBindTexture(GL_TEXTURE_2D, s_gles.color_tex);
     glTexImage2D(GL_TEXTURE_2D, 0, GL_RGBA8, w, h, 0, GL_RGBA, GL_UNSIGNED_BYTE, NULL);
+    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_BASE_LEVEL, 0);
+    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAX_LEVEL, 0);
     glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_NEAREST);
     glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_NEAREST);
     glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_S, GL_CLAMP_TO_EDGE);
@@ -91,8 +93,8 @@ static int gles_ensure_fbo(int w, int h) {
 
     glGenRenderbuffers(1, &s_gles.depth_rb);
     glBindRenderbuffer(GL_RENDERBUFFER, s_gles.depth_rb);
-    glRenderbufferStorage(GL_RENDERBUFFER, GL_DEPTH24_STENCIL8, w, h);
-    glFramebufferRenderbuffer(GL_FRAMEBUFFER, GL_DEPTH_STENCIL_ATTACHMENT, GL_RENDERBUFFER, s_gles.depth_rb);
+    glRenderbufferStorage(GL_RENDERBUFFER, GL_DEPTH_COMPONENT24, w, h);
+    glFramebufferRenderbuffer(GL_FRAMEBUFFER, GL_DEPTH_ATTACHMENT, GL_RENDERBUFFER, s_gles.depth_rb);
 
     if (glCheckFramebufferStatus(GL_FRAMEBUFFER) != GL_FRAMEBUFFER_COMPLETE) {
         GLES_LOGE("FBO incomplete (%dx%d)", w, h);
@@ -169,8 +171,11 @@ static int gles_init(void) {
         return 0;
     }
 
+    /* Use highp float in BOTH VS and FS: ARM Mali-G52 (Helio G88) implements mediump as true FP16,
+     * which quantizes DS repeated UVs and alpha threshold 0.004 and causes varying mismatch artifacts (#86). */
     static const char *k_vs =
         "#version 300 es\n"
+        "precision highp float;\n"
         "layout(location = 0) in vec4 a_pos;\n"
         "layout(location = 1) in vec2 a_uv;\n"
         "layout(location = 2) in vec4 a_col;\n"
@@ -185,7 +190,7 @@ static int gles_init(void) {
     /* Swap B/R so GL_RGBA readPixels writes premultiplied ARGB8888 directly into g_gx.fb_front */
     static const char *k_fs =
         "#version 300 es\n"
-        "precision mediump float;\n"
+        "precision highp float;\n"
         "uniform sampler2D u_tex;\n"
         "in vec2 v_uv;\n"
         "in vec4 v_col;\n"
@@ -237,6 +242,8 @@ static int gles_init(void) {
     glTexImage2D(GL_TEXTURE_2D, 0, GL_RGBA8, 1, 1, 0, GL_RGBA, GL_UNSIGNED_BYTE, &white);
     glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_NEAREST);
     glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_NEAREST);
+    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_BASE_LEVEL, 0);
+    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAX_LEVEL, 0);
     glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_S, GL_CLAMP_TO_EDGE);
     glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_T, GL_CLAMP_TO_EDGE);
 
@@ -253,7 +260,11 @@ static void gles_upload_texture(int slot, int w, int h, const uint32_t *rgba,
     if (!s_gles.tex_ids[slot]) glGenTextures(1, &s_gles.tex_ids[slot]);
     glActiveTexture(GL_TEXTURE0);
     glBindTexture(GL_TEXTURE_2D, s_gles.tex_ids[slot]);
+    glPixelStorei(GL_UNPACK_ALIGNMENT, 4);
+    glPixelStorei(GL_UNPACK_ROW_LENGTH, 0);
     glTexImage2D(GL_TEXTURE_2D, 0, GL_RGBA8, w, h, 0, GL_RGBA, GL_UNSIGNED_BYTE, rgba);
+    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_BASE_LEVEL, 0);
+    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAX_LEVEL, 0);
     glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_NEAREST);
     glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_NEAREST);
     glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_S, gles_wrap_mode(addr_u));
@@ -327,6 +338,9 @@ static int gles_render_frame(int w, int h, uint32_t clear_argb,
         }
     }
 
+    glPixelStorei(GL_PACK_ALIGNMENT, 4);
+    glPixelStorei(GL_PACK_ROW_LENGTH, 0);
+    glFinish();
     glReadPixels(0, 0, w, h, GL_RGBA, GL_UNSIGNED_BYTE, out_argb);
     return 1;
 }

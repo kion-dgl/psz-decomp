@@ -293,6 +293,10 @@ typedef struct {
     uint32_t handle_key; /* guest handle pointer */
     int      is_bgm;     /* 1 = BGM handle (0xb8), 0 = SFX/SE */
     int      sdat_slot;
+    uint8_t  sdat_ply;   /* SDAT player ID (ent[9]) for seqMax enforcement */
+    uint8_t  prio;       /* SDAT player priority (ent[8]) */
+    uint32_t start_off;  /* SSAR start offset (identifies identical SFX repeats) */
+    uint32_t start_seq;  /* monotonic launch serial for oldest-eviction */
     uint16_t bank_id;
     uint16_t war_ids[4];
 
@@ -848,6 +852,24 @@ static int16_t *sseq_var_ptr(PszSeqPlayer *pl, uint8_t idx) {
     return NULL;
 }
 
+static inline int aud_clamp127(int v) {
+    return (v < 0) ? 0 : ((v > 127) ? 127 : v);
+}
+
+static void sseq_finish_track(int pidx, int tidx) {
+    PszSeqPlayer *pl = &g_audio.players[pidx];
+    pl->tracks[tidx].active = 0;
+    /* NitroSDK SND_FinishTrack: immediately release all voices (incl. tied gate_ticks==-1)
+     * owned by this track so looping SWAV/PSG voices never stick forever (#82). */
+    for (int vi = 0; vi < PSZ_AUDIO_MAX_VOICES; vi++) {
+        PszVoice *ev = &g_audio.voices[vi];
+        if (ev->active && ev->player_idx == pidx && ev->track_idx == tidx && ev->env_stage < 3) {
+            ev->env_stage = 3;
+            ev->gate_ticks = 0;
+        }
+    }
+}
+
 static void sseq_step_track(int pidx, int tidx) {
     PszSeqPlayer *pl = &g_audio.players[pidx];
     PszTrack *tr = &pl->tracks[tidx];
@@ -871,7 +893,7 @@ static void sseq_step_track(int pidx, int tidx) {
             if (op == 0xA0) use_rand = 1;
             else if (op == 0xA1) use_var = 1;
             else if (op == 0xA2) use_if = 1;
-            if (tr->pc >= sz) { tr->active = 0; return; }
+            if (tr->pc >= sz) { sseq_finish_track(pidx, tidx); return; }
             op = d[tr->pc++];
         }
 
@@ -898,33 +920,33 @@ static void sseq_step_track(int pidx, int tidx) {
         /* Helper to read an operand that may be modified by 0xA0 (rand) / 0xA1 (var) */
         #define READ_ARG(kind, out_val) do { \
             if (use_rand) { \
-                if (tr->pc + 4 > sz) { tr->active = 0; return; } \
+                if (tr->pc + 4 > sz) { sseq_finish_track(pidx, tidx); return; } \
                 int16_t lo = aud_rs16(d + tr->pc); \
                 int16_t hi = aud_rs16(d + tr->pc + 2); \
                 tr->pc += 4; \
                 int span = (int)hi - (int)lo + 1; \
                 (out_val) = (span > 0) ? (lo + (int)(aud_rand() % (uint32_t)span)) : lo; \
             } else if (use_var) { \
-                if (tr->pc >= sz) { tr->active = 0; return; } \
+                if (tr->pc >= sz) { sseq_finish_track(pidx, tidx); return; } \
                 int16_t *vp = sseq_var_ptr(pl, d[tr->pc++]); \
                 (out_val) = vp ? *vp : 0; \
             } else if ((kind) == 0) { \
                 (out_val) = (int)sseq_read_vlq(d, sz, &tr->pc); \
             } else if ((kind) == 1) { \
-                if (tr->pc >= sz) { tr->active = 0; return; } \
+                if (tr->pc >= sz) { sseq_finish_track(pidx, tidx); return; } \
                 (out_val) = (int)d[tr->pc++]; \
             } else if ((kind) == 2) { \
-                if (tr->pc >= sz) { tr->active = 0; return; } \
+                if (tr->pc >= sz) { sseq_finish_track(pidx, tidx); return; } \
                 (out_val) = (int)(int8_t)d[tr->pc++]; \
             } else { \
-                if (tr->pc + 2 > sz) { tr->active = 0; return; } \
+                if (tr->pc + 2 > sz) { sseq_finish_track(pidx, tidx); return; } \
                 (out_val) = (int)aud_rs16(d + tr->pc); \
                 tr->pc += 2; \
             } \
         } while (0)
 
         if (op < 0x80) { /* Note On */
-            if (tr->pc >= sz) { tr->active = 0; return; }
+            if (tr->pc >= sz) { sseq_finish_track(pidx, tidx); return; }
             uint8_t vel = d[tr->pc++];
             int dur = 0;
             READ_ARG(0, dur);
@@ -940,7 +962,7 @@ static void sseq_step_track(int pidx, int tidx) {
             READ_ARG(0, prg);
             tr->prg = (uint16_t)(prg & 0x3fff);
         } else if (op == 0x93) { /* Open Track */
-            if (tr->pc + 4 > sz) { tr->active = 0; return; }
+            if (tr->pc + 4 > sz) { sseq_finish_track(pidx, tidx); return; }
             uint8_t tno = d[tr->pc++];
             uint32_t off = aud_r24(d + tr->pc);
             tr->pc += 3;
@@ -948,11 +970,11 @@ static void sseq_step_track(int pidx, int tidx) {
                 sseq_init_track(&pl->tracks[tno], off);
             }
         } else if (op == 0x94) { /* Jump */
-            if (tr->pc + 3 > sz) { tr->active = 0; return; }
+            if (tr->pc + 3 > sz) { sseq_finish_track(pidx, tidx); return; }
             uint32_t off = aud_r24(d + tr->pc);
             tr->pc = (off < sz) ? off : sz;
         } else if (op == 0x95) { /* Call */
-            if (tr->pc + 3 > sz) { tr->active = 0; return; }
+            if (tr->pc + 3 > sz) { sseq_finish_track(pidx, tidx); return; }
             uint32_t off = aud_r24(d + tr->pc);
             tr->pc += 3;
             if (tr->call_sp < 4 && off < sz) {
@@ -960,7 +982,7 @@ static void sseq_step_track(int pidx, int tidx) {
                 tr->pc = off;
             }
         } else if (op >= 0xB0 && op <= 0xBD) { /* Variable Ops */
-            if (tr->pc >= sz) { tr->active = 0; return; }
+            if (tr->pc >= sz) { sseq_finish_track(pidx, tidx); return; }
             uint8_t vno = d[tr->pc++];
             int rhs = 0;
             READ_ARG(3, rhs);
@@ -987,9 +1009,9 @@ static void sseq_step_track(int pidx, int tidx) {
             int is_signed = (op == 0xC3 || op == 0xC4);
             READ_ARG(is_signed ? 2 : 1, val);
             switch (op) {
-                case 0xC0: tr->pan = (uint8_t)(val & 127); break;
-                case 0xC1: tr->vol = (uint8_t)(val & 127); break;
-                case 0xC2: pl->master_vol = (uint8_t)(val & 127); break;
+                case 0xC0: tr->pan = (uint8_t)aud_clamp127(val); break;
+                case 0xC1: tr->vol = (uint8_t)aud_clamp127(val); break;
+                case 0xC2: pl->master_vol = (uint8_t)aud_clamp127(val); break;
                 case 0xC3: tr->transpose = (int8_t)val; break;
                 case 0xC4: tr->pitch_bend = (int8_t)val; break;
                 case 0xC5: tr->bend_range = (uint8_t)val; break;
@@ -1009,17 +1031,17 @@ static void sseq_step_track(int pidx, int tidx) {
                     tr->tie = new_tie;
                     break;
                 }
-                case 0xC9: tr->porta_key = (uint8_t)(val & 127); tr->porta_key_set = 1; break;
+                case 0xC9: tr->porta_key = (uint8_t)aud_clamp127(val); tr->porta_key_set = 1; break;
                 case 0xCA: tr->mod_depth = (uint8_t)val; break;
                 case 0xCB: tr->mod_speed = (uint8_t)val; break;
                 case 0xCC: tr->mod_type  = (uint8_t)val; break;
                 case 0xCD: tr->mod_range = (uint8_t)val; break;
                 case 0xCE: tr->porta_on  = (uint8_t)(val != 0); break;
-                case 0xCF: tr->porta_time = (uint8_t)(val & 127); break;
-                case 0xD0: tr->ov_atk = val & 127; break;
-                case 0xD1: tr->ov_dec = val & 127; break;
-                case 0xD2: tr->ov_sus = val & 127; break;
-                case 0xD3: tr->ov_rel = val & 127; break;
+                case 0xCF: tr->porta_time = (uint8_t)aud_clamp127(val); break;
+                case 0xD0: tr->ov_atk = (val < 0 || val == 0xff) ? -1 : aud_clamp127(val); break;
+                case 0xD1: tr->ov_dec = (val < 0 || val == 0xff) ? -1 : aud_clamp127(val); break;
+                case 0xD2: tr->ov_sus = (val < 0 || val == 0xff) ? -1 : aud_clamp127(val); break;
+                case 0xD3: tr->ov_rel = (val < 0 || val == 0xff) ? -1 : aud_clamp127(val); break;
                 case 0xD4:
                     if (tr->loop_sp < 4) {
                         tr->loop_stack[tr->loop_sp] = tr->pc;
@@ -1027,7 +1049,7 @@ static void sseq_step_track(int pidx, int tidx) {
                         tr->loop_sp++;
                     }
                     break;
-                case 0xD5: tr->expr = (uint8_t)(val & 127); break;
+                case 0xD5: tr->expr = (uint8_t)aud_clamp127(val); break;
                 default: break;
             }
         } else if (op >= 0xE0 && op <= 0xE3) {
@@ -1049,17 +1071,20 @@ static void sseq_step_track(int pidx, int tidx) {
             }
         } else if (op == 0xFD) { /* Return */
             if (tr->call_sp > 0) tr->pc = tr->call_stack[--tr->call_sp];
-            else tr->active = 0;
+            else sseq_finish_track(pidx, tidx);
         } else if (op == 0xFE) { /* Alloc Tracks */
             if (tr->pc + 2 <= sz) tr->pc += 2;
         } else if (op == 0xFF) { /* End of Track */
-            tr->active = 0;
+            sseq_finish_track(pidx, tidx);
         } else {
             /* Unknown opcode: record diagnostic and stop track safely */
             g_audio.dbg_unk_opcodes++;
-            tr->active = 0;
+            sseq_finish_track(pidx, tidx);
         }
         #undef READ_ARG
+    }
+    if (tr->active && tr->pc >= sz) {
+        sseq_finish_track(pidx, tidx);
     }
 }
 
@@ -1087,6 +1112,37 @@ static void psz_audio_stop_player_idx(int pidx, int fade_frames) {
 }
 
 static void psz_audio_stop_handle(uint32_t handle_key, int fade_frames) {
+    /* Sentinel handle keys from snd_shim.c for NNS_SndHeapLoadState / Clear / StopSlotSE (#82) */
+    if (handle_key == 0xFFFFFFDFu) {
+        for (int i = 1; i < PSZ_AUDIO_MAX_PLAYERS; i++) {
+            if (g_audio.players[i].active && !g_audio.players[i].is_bgm) {
+                psz_audio_stop_player_idx(i, fade_frames);
+            }
+        }
+        return;
+    }
+    if ((handle_key & 0xFFFFFFF8u) == 0xFFFFFFF0u) {
+        int slot = (int)(handle_key & 7u);
+        for (int i = 1; i < PSZ_AUDIO_MAX_PLAYERS; i++) {
+            if (g_audio.players[i].active && !g_audio.players[i].is_bgm &&
+                g_audio.players[i].sdat_slot == slot) {
+                psz_audio_stop_player_idx(i, fade_frames);
+            }
+        }
+        return;
+    }
+    if ((handle_key & 0xFFFFFFF8u) == 0xFFFFFFE0u) {
+        int slot = (int)(handle_key & 7u);
+        if (g_audio.strm.active && g_audio.strm.sdat_slot == slot) {
+            g_audio.strm.active = 0;
+        }
+        for (int i = 0; i < PSZ_AUDIO_MAX_PLAYERS; i++) {
+            if (g_audio.players[i].active && g_audio.players[i].sdat_slot == slot) {
+                psz_audio_stop_player_idx(i, fade_frames);
+            }
+        }
+        return;
+    }
     if (g_audio.strm.active && g_audio.strm.handle_key == handle_key) {
         g_audio.strm.active = 0;
     }
@@ -1106,7 +1162,8 @@ static void psz_audio_stop_all(int fade_frames) {
 
 static int psz_audio_start_seq_internal(uint32_t handle_key, int is_bgm, int sdat_slot,
                                         const uint8_t *seq_data, uint32_t seq_size, uint32_t start_off,
-                                        uint16_t bank_id, uint8_t seq_vol) {
+                                        uint16_t bank_id, uint8_t seq_vol,
+                                        uint8_t sdat_ply, uint8_t prio, uint8_t seq_max) {
     if (sdat_slot < 0 || sdat_slot >= PSZ_AUDIO_MAX_SDATS) return 0;
     PszSdat *sd = &g_audio.sdats[sdat_slot];
     if (!sd->loaded || !seq_data || start_off >= seq_size) return 0;
@@ -1130,6 +1187,38 @@ static int psz_audio_start_seq_internal(uint32_t handle_key, int is_bgm, int sda
         }
     }
 
+    /* Enforce NitroSDK SDAT Player seqMax & identical-SFX repeat cap so repeated
+     * Photon Blast SFX (Midgul/Pacifal/Flozir) never stack 6-10x into clipping (#82). */
+    if (!is_bgm) {
+        int ply_cnt = 0, ply_victim = -1;
+        int dup_cnt = 0, dup_victim = -1;
+        for (int i = 1; i < PSZ_AUDIO_MAX_PLAYERS; i++) {
+            PszSeqPlayer *ep = &g_audio.players[i];
+            if (!ep->active) continue;
+            if (ep->sdat_slot == sdat_slot && ep->sdat_ply == sdat_ply) {
+                ply_cnt++;
+                if (ply_victim < 0 || ep->prio < g_audio.players[ply_victim].prio ||
+                    (ep->prio == g_audio.players[ply_victim].prio &&
+                     ep->start_seq < g_audio.players[ply_victim].start_seq)) {
+                    ply_victim = i;
+                }
+            }
+            if (ep->sdat_slot == sdat_slot && ep->seq_data == seq_data && ep->start_off == start_off) {
+                dup_cnt++;
+                if (dup_victim < 0 || ep->start_seq < g_audio.players[dup_victim].start_seq) {
+                    dup_victim = i;
+                }
+            }
+        }
+        int lim = (seq_max > 0) ? (int)seq_max : 2;
+        if (ply_cnt >= lim && ply_victim >= 1) {
+            if (prio < g_audio.players[ply_victim].prio) return 0;
+            psz_audio_stop_player_idx(ply_victim, 0);
+        } else if (dup_cnt >= 2 && dup_victim >= 1) {
+            psz_audio_stop_player_idx(dup_victim, 0);
+        }
+    }
+
     int pidx = is_bgm ? 0 : -1;
     if (!is_bgm) {
         for (int i = 1; i < PSZ_AUDIO_MAX_PLAYERS; i++) {
@@ -1145,6 +1234,10 @@ static int psz_audio_start_seq_internal(uint32_t handle_key, int is_bgm, int sda
     pl->handle_key = handle_key;
     pl->is_bgm = is_bgm;
     pl->sdat_slot = sdat_slot;
+    pl->sdat_ply = sdat_ply;
+    pl->prio = prio;
+    pl->start_off = start_off;
+    pl->start_seq = g_audio.dbg_seq_starts + g_audio.dbg_se_starts + 1u;
     pl->bank_id = bank_id;
     for (int w = 0; w < 4; w++) pl->war_ids[w] = aud_r16(brec + 4 + w * 2);
     pl->seq_data = seq_data;
@@ -1169,12 +1262,15 @@ static int psz_audio_start_seq(uint32_t handle_key, uint32_t seq_no) {
     uint16_t fid     = aud_r16(srec + 0);
     uint16_t bank_id = aud_r16(srec + 4);
     uint8_t  vol     = srec[6];
+    uint8_t  ppr     = srec[8];
+    uint8_t  ply     = srec[9];
     uint32_t ssz = 0;
     const uint8_t *sdata = sdat_get_file(sd, fid, &ssz);
     if (!sdata || ssz < 0x1c || memcmp(sdata, "SSEQ", 4) != 0) return 0;
     uint32_t data_off = aud_r32(sdata + 0x18);
     if (data_off >= ssz) return 0;
-    int ok = psz_audio_start_seq_internal(handle_key, 1, slot, sdata + data_off, ssz - data_off, 0, bank_id, vol);
+    int ok = psz_audio_start_seq_internal(handle_key, 1, slot, sdata + data_off, ssz - data_off, 0,
+                                          bank_id, vol, ply, ppr, 1);
     if (ok) {
         g_audio.last_bgm_seq = (int)seq_no;
         aud_copy_str(g_audio.last_bgm_sdat, sizeof(g_audio.last_bgm_sdat), sd->path);
@@ -1198,8 +1294,13 @@ static int psz_audio_start_seqarc(uint32_t handle_key, uint32_t arc_no, uint32_t
     uint32_t sym_off = aud_r32(ent + 0);
     uint16_t bank_id = aud_r16(ent + 4);
     uint8_t  vol     = ent[6];
+    uint8_t  ppr     = ent[8];
+    uint8_t  ply     = ent[9];
     if (sym_off == 0xffffffffu || data_off + sym_off >= asz) return 0;
-    return psz_audio_start_seq_internal(handle_key, 0, slot, adata + data_off, asz - data_off, sym_off, bank_id, vol);
+    const uint8_t *prec = sdat_get_info(sd, 4, ply);
+    uint8_t seq_max = (prec && prec[0] > 0) ? prec[0] : 2;
+    return psz_audio_start_seq_internal(handle_key, 0, slot, adata + data_off, asz - data_off, sym_off,
+                                        bank_id, vol, ply, ppr, seq_max);
 }
 
 static int psz_audio_start_strm(uint32_t handle_key, uint32_t strm_no, uint32_t start_pos) {
@@ -1573,20 +1674,24 @@ static void psz_audio_mix_s16(int16_t *out_stereo, int num_frames) {
                     }
                 }
                 vc->pos = (double)pos_fp * (1.0 / 65536.0);
-            } else if (vc->type == 2) { /* PSG Pulse (DS SPU full-scale square wave) */
-                int thresh = (vc->duty < 7) ? (vc->duty + 1) : 7;
-                float pl_hi = 0.85f * gl, pr_hi = 0.85f * gr;
+            } else if (vc->type == 2) { /* PSG Pulse (NDS duty 7 = 0% silence) */
+                int thresh = (vc->duty < 7) ? (vc->duty + 1) : 0;
+                float pl_hi = 0.50f * gl, pr_hi = 0.50f * gr;
                 uint32_t pos_fp  = (uint32_t)((vc->pos >= 0.0 ? vc->pos : 0.0) * 65536.0) & 0x7ffffu;
                 uint32_t step_fp = (vc->step > 0.0) ? (uint32_t)(vc->step * 65536.0 + 0.5) : 0u;
-                for (int i = 0; i < chunk; i++) {
-                    int phase8 = (int)(pos_fp >> 16) & 7;
-                    if (phase8 < thresh) { buf_l[i] += pl_hi; buf_r[i] += pr_hi; }
-                    else                 { buf_l[i] -= pl_hi; buf_r[i] -= pr_hi; }
-                    pos_fp = (pos_fp + step_fp) & 0x7ffffu;
+                if (thresh > 0) {
+                    for (int i = 0; i < chunk; i++) {
+                        int phase8 = (int)(pos_fp >> 16) & 7;
+                        if (phase8 < thresh) { buf_l[i] += pl_hi; buf_r[i] += pr_hi; }
+                        else                 { buf_l[i] -= pl_hi; buf_r[i] -= pr_hi; }
+                        pos_fp = (pos_fp + step_fp) & 0x7ffffu;
+                    }
+                } else {
+                    pos_fp = (pos_fp + step_fp * (uint32_t)chunk) & 0x7ffffu;
                 }
                 vc->pos = (double)pos_fp * (1.0 / 65536.0);
             } else if (vc->type == 3) { /* PSG Noise (15-bit DS LFSR) */
-                float nl_hi = 0.75f * gl, nr_hi = 0.75f * gr;
+                float nl_hi = 0.45f * gl, nr_hi = 0.45f * gr;
                 uint16_t lfsr = vc->lfsr;
                 uint64_t pos_fp  = (uint64_t)((vc->pos >= 0.0 ? vc->pos : 0.0) * 65536.0);
                 uint64_t step_fp = (vc->step > 0.0) ? (uint64_t)(vc->step * 65536.0 + 0.5) : 0ULL;

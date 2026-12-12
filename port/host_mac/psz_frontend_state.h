@@ -24,7 +24,7 @@ typedef struct {
     psz_i32_t occupied;      /* 1 if slot has a saved character */
     psz_i32_t class_id;      /* 0..13 (HUmar..RAcaseal) */
     psz_i32_t level;         /* 1..100 */
-    psz_i32_t playtime_sec;  /* raw playtime word from save record */
+    psz_i32_t playtime_sec;  /* raw playtime word from save record (slot + 104, in minutes) */
     psz_i32_t meseta;        /* meseta (populated for active slot / preview) */
     char      name[16];      /* UTF-8/ASCII NUL-terminated character name */
 } PszFrontendSlot;           /* 36 bytes */
@@ -47,13 +47,13 @@ typedef struct {
     psz_i32_t dressing_room; /* 1 if ov011 is in Dressing Room edit mode */
     psz_i32_t can_input;     /* 1 if current menu page is settled and accepting input */
     /* Live ov011 Character Creation / Dressing Room appearance (GS == 9) */
-    psz_i32_t cc_class_id;   /* 0..13 (settings[36]) */
-    psz_i32_t cc_head;       /* 0..2  (settings[37]) */
-    psz_i32_t cc_hair_col;   /* 0..1  (settings[38]) */
-    psz_i32_t cc_skin;       /* 0..1  (settings[39]) */
-    psz_i32_t cc_costume;    /* 0..3  (settings[40]) */
-    psz_i32_t cc_voice;      /* 0..7  (resolved voice index) */
-    psz_i32_t cc_mag_col;    /* 0..3  (settings[44]) */
+    psz_i32_t cc_class_id;   /* 0..13 (settings[36]; 10..13 = CAST) */
+    psz_i32_t cc_head;       /* 0..3  (settings[37], 4 options) */
+    psz_i32_t cc_hair_col;   /* 0..2  (settings[38], 3 options) */
+    psz_i32_t cc_skin;       /* 0..2  (settings[39], 3 options) */
+    psz_i32_t cc_costume;    /* 0..4  (settings[40], 5 options) */
+    psz_i32_t cc_voice;      /* 0..8  (0..7 = Voice 1..8, 8 = None) */
+    psz_i32_t cc_mag_col;    /* 0..4  (settings[44], 5 options) */
     psz_i32_t frame_tick;    /* Monotonic frame counter for blinking prompts */
     char      cc_name[16];   /* Live character name from ov011 */
     PszFrontendSlot slots[3]; /* 3 * 36 = 108 bytes */
@@ -97,7 +97,9 @@ typedef struct {
     PszPartyMember party[3];    /* 3 * 32 = 96 bytes */
     /* Extended Save Bank Page (0..4 = 5 pages x 3 slots = 15 character slots) — offset 588 */
     psz_i32_t      save_page;
-} PszFrontendUiState;        /* 592 bytes */
+    /* Live Message Pack / Info / Quest Stage Notice text (HUD[15] & HUD[16]) — offsets 592..847 (#83) */
+    char           msg_text[256];
+} PszFrontendUiState;        /* 848 bytes */
 
 /* Class ID 0..13 metadata (exact NTR-C24E retail ROM ordering) */
 static const char *const k_psz_class_names[14] = {
@@ -439,12 +441,13 @@ static inline void psz_extract_eng1_start_submenu(const psz_u32_t *src256x192,
     int x, y, i;
 
     for (i = 0; i < 256 * 192; i++) bg_mask[i] = 0;
-    /* Clear top header strip y=0..35 and full bottom-left DS '[START] Close [Y] Info' tab (x<124 && y>=170) */
+    /* Clear top header strip y=0..35 and full bottom-left DS '[START] Close [Y] Info' tab
+     * (x<166 && y>=167 covers the entire footer tab + shadow below Item/Equip/Mag lists, #83). */
     for (y = 0; y < 36; y++) {
         for (x = 0; x < 256; x++) bg_mask[y * 256 + x] = 1;
     }
-    for (y = 170; y < 192; y++) {
-        for (x = 0; x < 124; x++) bg_mask[y * 256 + x] = 1;
+    for (y = 167; y < 192; y++) {
+        for (x = 0; x < 166; x++) bg_mask[y * 256 + x] = 1;
     }
 
     /* Seed 4-connected flood-fill along outer perimeter of the content zone (y=36..191)
@@ -452,20 +455,20 @@ static inline void psz_extract_eng1_start_submenu(const psz_u32_t *src256x192,
     for (x = 0; x < 256; x++) {
         int idx_t = 36 * 256 + x;
         if (!bg_mask[idx_t]) { bg_mask[idx_t] = 1; q[qt++] = (unsigned short)idx_t; }
-        if (x >= 124) {
+        if (x >= 166) {
             int idx_b = 191 * 256 + x;
             if (!bg_mask[idx_b]) { bg_mask[idx_b] = 1; q[qt++] = (unsigned short)idx_b; }
         } else {
-            int idx_bt = 169 * 256 + x;
+            int idx_bt = 166 * 256 + x;
             if (!bg_mask[idx_bt]) { bg_mask[idx_bt] = 1; q[qt++] = (unsigned short)idx_bt; }
         }
     }
     for (y = 37; y < 191; y++) {
-        if (y < 170) {
+        if (y < 167) {
             int idx_l = y * 256 + 0;
             if (!bg_mask[idx_l]) { bg_mask[idx_l] = 1; q[qt++] = (unsigned short)idx_l; }
         } else {
-            int idx_tr = y * 256 + 124;
+            int idx_tr = y * 256 + 166;
             if (!bg_mask[idx_tr]) { bg_mask[idx_tr] = 1; q[qt++] = (unsigned short)idx_tr; }
         }
         int idx_r = y * 256 + 255;
@@ -540,7 +543,7 @@ static inline void psz_extract_eng1_start_submenu(const psz_u32_t *src256x192,
                 vis_mask[cur + 256] = 1; q[ct++] = (unsigned short)(cur + 256);
             }
         }
-        if (ct < 120) {
+        if (ct < 220) {
             int j;
             for (j = 0; j < ct; j++) bg_mask[q[j]] = 1;
         }
@@ -569,9 +572,13 @@ static inline void psz_extract_eng1_start_submenu(const psz_u32_t *src256x192,
 }
 
 #ifndef PSZ_PORT_HOST_API_H
+#if !defined(__wasm__)
+#include <time.h>
+#endif
 /* Feed authentic Nintendo DS hardware entropy registers read by OS_GetLowEntropyData (FUN_02068658)
  * -> SHA-1 seed (FUN_020c3e90) -> global RNG init (FUN_020c1450) & per-field map seed (FUN_02078158).
- * Keeps 0x027fffa8 (EXTKEYIN X/Y buttons) untouched. */
+ * Keeps 0x027fffa8 (EXTKEYIN X/Y buttons) untouched.
+ * Also populates real host local date/time at unused SysWork 0x027ffd40..0x027ffd47 for NitroSDK RTC (#77). */
 static inline void psz_ds_update_entropy(uint8_t *ram, uint64_t wall_sec,
                                          uint64_t hi_res_us, uint32_t frame_cnt, int is_boot) {
     if (!ram) return;
@@ -620,6 +627,62 @@ static inline void psz_ds_update_entropy(uint8_t *ram, uint64_t wall_sec,
     ram[0x027fff90u] = (uint8_t)(w2 & 0xffu);       ram[0x027fff91u] = (uint8_t)((w2 >> 8) & 0xffu);
     ram[0x027fff92u] = (uint8_t)((w2 >> 16) & 0xffu); ram[0x027fff93u] = (uint8_t)((w2 >> 24) & 0xffu);
     ram[0x027fff94u] = (uint8_t)(w3 & 0xffu);       ram[0x027fff95u] = (uint8_t)(w3 >> 8);
+
+    /* 0x027ffd40..0x027ffd47: Host local wall-clock date/time for RTC_GetDateTime / RTC_GetDate / RTC_GetTime (#77) */
+    if (wall_sec > 946684800ULL) {
+#if defined(__wasm__)
+        /* Freestanding WASM has no <time.h>: compute UTC civil date/time directly from Unix epoch */
+        uint64_t days = wall_sec / 86400ULL;
+        uint32_t rem  = (uint32_t)(wall_sec % 86400ULL);
+        uint32_t wday = (uint32_t)((days + 4ULL) % 7ULL);
+        int64_t z     = (int64_t)days + 719468LL;
+        int64_t era   = (z >= 0 ? z : z - 146096LL) / 146097LL;
+        uint32_t doe  = (uint32_t)(z - era * 146097LL);
+        uint32_t yoe  = (doe - doe / 1460u + doe / 36524u - doe / 146096u) / 365u;
+        int64_t y     = (int64_t)yoe + era * 400LL;
+        uint32_t doy  = doe - (365u * yoe + yoe / 4u - yoe / 100u);
+        uint32_t mp   = (5u * doy + 2u) / 153u;
+        uint32_t day  = doy - (153u * mp + 2u) / 5u + 1u;
+        uint32_t mon  = (mp < 10u) ? (mp + 3u) : (mp - 9u);
+        if (mon <= 2u) y += 1;
+        int yr = (int)(y - 2000LL);
+        if (yr < 0) yr = 0;
+        if (yr > 99) yr = 99;
+        ram[0x027ffd40u] = (uint8_t)yr;
+        ram[0x027ffd41u] = (uint8_t)mon;
+        ram[0x027ffd42u] = (uint8_t)day;
+        ram[0x027ffd43u] = (uint8_t)(wday & 7u);
+        ram[0x027ffd44u] = (uint8_t)(rem / 3600u);
+        ram[0x027ffd45u] = (uint8_t)((rem % 3600u) / 60u);
+        ram[0x027ffd46u] = (uint8_t)(rem % 60u);
+        ram[0x027ffd47u] = 0x5Au;
+#else
+        time_t tt = (time_t)wall_sec;
+        struct tm *ltm = NULL;
+#ifdef _WIN32
+        struct tm ltm_buf;
+        if (localtime_s(&ltm_buf, &tt) == 0) ltm = &ltm_buf;
+#elif defined(__vita__) || defined(__EMSCRIPTEN__)
+        ltm = localtime(&tt);
+#else
+        struct tm ltm_buf;
+        ltm = localtime_r(&tt, &ltm_buf);
+#endif
+        if (ltm) {
+            int yr = ltm->tm_year - 100; /* years since 2000 */
+            if (yr < 0) yr = 0;
+            if (yr > 99) yr = 99;
+            ram[0x027ffd40u] = (uint8_t)yr;
+            ram[0x027ffd41u] = (uint8_t)(ltm->tm_mon + 1);
+            ram[0x027ffd42u] = (uint8_t)ltm->tm_mday;
+            ram[0x027ffd43u] = (uint8_t)(ltm->tm_wday & 7);
+            ram[0x027ffd44u] = (uint8_t)ltm->tm_hour;
+            ram[0x027ffd45u] = (uint8_t)ltm->tm_min;
+            ram[0x027ffd46u] = (uint8_t)ltm->tm_sec;
+            ram[0x027ffd47u] = 0x5Au; /* valid host localtime marker */
+        }
+#endif
+    }
 }
 #endif
 

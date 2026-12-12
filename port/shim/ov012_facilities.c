@@ -42,6 +42,7 @@ extern void  FUN_02084a1c(void *, int);
 extern int   FUN_02084be4(void *);
 extern int   FUN_02084be8(void *);
 extern int   FUN_02084c1c(void *);
+extern void *FUN_02086150(int);
 extern void *FUN_02086e3c(void);
 extern void *FUN_020870c4(void *);
 extern void *FUN_0208724c(void *);
@@ -73,6 +74,7 @@ extern void  FUN_020c32b4(void *, int);
 extern void  FUN_020c3788(void *, const void *, int, int, u32);
 
 /* ---- External ov012 functions already in src/ov012/ ---- */
+extern int   FUN_overlay_12__021206e0(void *, int);
 extern void *FUN_overlay_12__021209d8(void *);
 extern void *FUN_overlay_12__021209f4(void *);
 extern void *FUN_overlay_12__021209f8(void *);
@@ -2517,6 +2519,59 @@ typedef struct {
     InlineQuestList lists[3];
 } InlineQuestOwner;
 
+/* ---- Multiplayer Eternal Tower (#84) overrides ----
+ * 1) Keep quest_text_single.bin (qm+60) open in Multi-Play so Eternal Tower (qid=21100)
+ *    title & description always resolve in both Quest Counter and Field HUD.
+ * 2) Guard id -= 120000 with id >= 120000 in FUN_020a14c4 & FUN_overlay_12__0212d3b8 so
+ *    qid=21100 matches DAT_020f4c4c[14] cleanly in both Single-Play and Multi-Play. */
+extern int  FUN_0208ef48(void *, const void *, int);
+extern const char DAT_020f6cac[];
+extern const char DAT_020f6cd0[];
+extern const char DAT_020f6cf4[];
+extern u8   DAT_020f4c4c[];
+extern int  FUN_overlay_12__0212d394(void *, int, int);
+
+void FUN_02032018(void *sp, int both) {
+    char *s = (char *)sp;
+    void *m = FUN_0208f068();
+    if (m != 0) {
+        if (FUN_02084bf8(DAT_0211a51c)) {
+            *(int *)(s + 56) = FUN_0208ef48(m, DAT_020f6cac, 2);
+            *(int *)(s + 60) = FUN_0208ef48(m, DAT_020f6cd0, 3); /* always keep single text open for MP Tower (#84) */
+        } else {
+            *(int *)(s + 60) = FUN_0208ef48(m, DAT_020f6cd0, 3);
+            if (both) {
+                *(int *)(s + 56) = FUN_0208ef48(m, DAT_020f6cac, 2);
+            }
+        }
+        *(int *)(s + 72) = FUN_0208ef48(m, DAT_020f6cf4, 15);
+    }
+}
+
+void FUN_020a14c4(char *s, int id, int category) {
+    int i;
+    if (category < 0 || category > 2) return;
+    if (FUN_02084bf8(DAT_0211a51c) && id >= 120000) id -= 120000;
+    for (i = 0; i < 29; i++) {
+        if (id == ((const s16 *)DAT_020f4c4c)[i]) {
+            s16 *p = (s16 *)(s + 14 + 58 * category);
+            if (p[i] < 9999) p[i]++;
+            return;
+        }
+    }
+}
+
+int FUN_overlay_12__0212d3b8(void *p, int id, int category) {
+    int i;
+    if (FUN_02084bf8(DAT_0211a51c) && id >= 120000) id -= 120000;
+    for (i = 0; i < 29; i++) {
+        if (id == ((const s16 *)DAT_020f4c4c)[i]) {
+            return FUN_overlay_12__0212d394(p, i, category);
+        }
+    }
+    return 0;
+}
+
 static void ishop_rebuild_quest_list(void) {
     u8 *sm = (u8 *)FUN_02086e3c();
     u8 *qm = (u8 *)FUN_02031a74();
@@ -2531,10 +2586,21 @@ static void ishop_rebuild_quest_list(void) {
 
     {
         u8 *sv = (u8 *)FUN_020a0ce8();
-        u16 fl = sv ? *(u16 *)(sv + 4) : 0u;
         int dcnt = 1;
-        if (fl & 1u) dcnt = 2;
-        if (fl & 2u) dcnt = 3;
+        /* Retail ov012 difficulty unlock check (FUN_overlay_12__021206e0):
+         * - Single-Play: character progress bits 41 (Hard) and 42 (Super Hard)
+         * - Multi-Play:  party unlocked flags OR level >= 30 (Hard) / >= 60 (Super Hard) */
+        if (!FUN_02084be8(DAT_0211a51c) && !FUN_02086150(0)) {
+            u8 *p0 = (u8 *)FUN_020870c4(sm);
+            u8 lv = p0 ? p0[86] : 1u;
+            if (lv >= 30u || FUN_overlay_12__021204e4(p0 + 3368, 41)) {
+                dcnt = 2;
+                if (lv >= 60u || FUN_overlay_12__021204e4(p0 + 3368, 42)) dcnt = 3;
+            }
+        } else if (FUN_overlay_12__021206e0((void *)0, 1)) {
+            dcnt = 2;
+            if (FUN_overlay_12__021206e0((void *)0, 2)) dcnt = 3;
+        }
         g_inline_shop.quest_diff_cnt = dcnt;
         if (diff >= dcnt) { diff = 0; g_inline_shop.quest_diff = 0; }
         save_rec = sv ? (sv + 404) : (u8 *)0;
@@ -2585,6 +2651,31 @@ static void ishop_rebuild_quest_list(void) {
                     e->stars = (u8)((dinfo && dinfo[9] >= 1 && dinfo[9] <= 7) ? dinfo[9] : 1u);
                     e->cleared = (u8)((save_rec && FUN_overlay_12__0212d3b8(save_rec, e->id, diff) != 0) ? 1u : 0u);
                     e->row_ptr = row;
+                }
+            }
+        }
+        /* Multiplayer Eternal Tower (#84): expose qid=21100 from quest_counter_single.rel
+         * in Multi-Play whenever Dark Shrine (progress bit 49) or post-story (story_lv >= 8000) is reached. */
+        if (FUN_02084bf8(DAT_0211a51c) && g_inline_shop.quest_cnt < 48) {
+            const InlineQuestOwner *single_owner = ((const InlineQuestOwner **)(qm + 12))[1];
+            if (single_owner && single_owner->lists[2].rows) {
+                int i, n = single_owner->lists[2].count;
+                for (i = 0; i < n && g_inline_shop.quest_cnt < 48; i++) {
+                    const u8 *row = single_owner->lists[2].rows + i * 56;
+                    s32 qid = *(const s32 *)(row + 36);
+                    if (qid != 21100) continue;
+                    if (FUN_overlay_12__021204e4(progress, 49) || story_lv >= 8000) {
+                        InlineQuestEntry *e = &g_inline_shop.quests[g_inline_shop.quest_cnt++];
+                        const u8 *dinfo = (const u8 *)FUN_020942dc((void *)row, diff);
+                        e->id = qid;
+                        e->cat = 2;
+                        e->title_idx = (s8)row[50];
+                        e->desc_idx = (s8)row[51];
+                        e->stars = (u8)((dinfo && dinfo[9] >= 1 && dinfo[9] <= 7) ? dinfo[9] : 3u);
+                        e->cleared = (u8)((save_rec && FUN_overlay_12__0212d3b8(save_rec, qid, diff) != 0) ? 1u : 0u);
+                        e->row_ptr = row;
+                    }
+                    break;
                 }
             }
         }
@@ -2992,11 +3083,21 @@ void psz_inline_shop_tick(void) {
                 if (g_inline_shop.buy_sel >= 0 && g_inline_shop.buy_sel < cnt) {
                     u8 *row = (u8 *)FUN_overlay_12__021344bc(g_inline_shop.buy_sel);
                     s32 price = *(s32 *)(row + 16);
+                    /* Retail shop catalog rows store quantity=0 for stackable items; set qty=1
+                     * before FUN_020b028c so consumables/materials/grinders never add x0 (#76). */
+                    u8 buy_item[16];
+                    {
+                        int bi;
+                        for (bi = 0; bi < 16; bi++) buy_item[bi] = row[bi];
+                    }
+                    if (FUN_020849d4(buy_item) == 0) {
+                        FUN_02084a1c(buy_item, 1);
+                    }
                     if (g_inline_shop.mode == 5) {
                         /* Sewer Photon Collector (mode 5): Photon Drop Exchange */
                         s32 pds = FUN_overlay_12__0213220c();
                         if (pds < price) { ishop_show_info("Not enough Photon Drops."); return; }
-                        if (FUN_020b028c(sm + 16, row, 0) == -1) { ishop_show_info("Your pack is full."); return; }
+                        if (FUN_020b028c(sm + 16, buy_item, 0) == -1) { ishop_show_info("Your pack is full."); return; }
                         {
                             u8 pd_key[16];
                             int pd_idx;
@@ -3012,7 +3113,7 @@ void psz_inline_shop_tick(void) {
                     } else {
                         s32 meseta = pdata ? *(s32 *)(pdata + 52) : 0;
                         if (meseta < price) { ishop_show_info("Not enough Meseta."); return; }
-                        if (FUN_020b028c(sm + 16, row, 0) == -1) { ishop_show_info("Your pack is full."); return; }
+                        if (FUN_020b028c(sm + 16, buy_item, 0) == -1) { ishop_show_info("Your pack is full."); return; }
                         if (pdata) *(s32 *)(pdata + 52) = meseta - price;
                         FUN_020c193c(5u, 3u, 0, 0u, -1);
                         g_inline_shop.toast_ticks = 90;

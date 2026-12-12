@@ -781,6 +781,7 @@ static void render_ds_eng0_hd(struct w2c_env *env, const uint8_t *mem, uint32_t 
         uint32_t bg_rgba = argb_to_rgba(bg);
         int do_fade = ((mb_mode == 1 || mb_mode == 2) && evy > 0u);
         int npix = hd_w * hd_h;
+        int premul = g_gx.fb_premul;
         const uint32_t *gxp = g_gx.fb_front;
         for (int i = 0; i < npix; i++) {
             uint32_t px3 = gxp[i];
@@ -789,14 +790,8 @@ static void render_ds_eng0_hd(struct w2c_env *env, const uint8_t *mem, uint32_t 
             if (a == 0u) {
                 if (!do_fade) { out_hd[i] = bg_rgba; continue; }
                 p = bg;
-            } else if (a >= 250u) {
-                p = 0xff000000u | (px3 & 0x00ffffffu);
             } else {
-                uint32_t ia = 255u - a;
-                uint32_t r = (((px3 >> 16) & 0xffu) * a + ((bg >> 16) & 0xffu) * ia) / 255u;
-                uint32_t g = (((px3 >> 8) & 0xffu) * a + ((bg >> 8) & 0xffu) * ia) / 255u;
-                uint32_t b = ((px3 & 0xffu) * a + (bg & 0xffu) * ia) / 255u;
-                p = 0xff000000u | (r << 16) | (g << 8) | b;
+                p = and_composite_3d_over_bg(px3, bg, premul);
             }
             if (do_fade) {
                 uint32_t r = (p >> 16) & 0xffu, g = (p >> 8) & 0xffu, b = p & 0xffu;
@@ -1561,6 +1556,11 @@ Java_com_dashgl_psz_MainActivity_nativeSetWidescreen(JNIEnv *jenv, jobject thiz,
 JNIEXPORT jint JNICALL
 Java_com_dashgl_psz_MainActivity_nativeSetRenderer(JNIEnv *jenv, jobject thiz, jint backendId) {
     (void)jenv; (void)thiz;
+    /* Avoid redundant eglTerminate + eglInitialize on startup (Mali EGL driver hazard, #86) */
+    if ((int)backendId == g_gpu.requested_id && (g_gpu.ops != NULL || (int)backendId == PSZ_GPU_SOFTWARE)) {
+        g_env.gpu_backend = (int)backendId;
+        return (jint)g_gpu.active_id;
+    }
     g_env.gpu_backend = (int)backendId;
     int active = psz_gpu_init_backend(g_env.gpu_backend, 0);
     LOGI("Android 3D Renderer switched: requested=%s -> active=%s",
@@ -1606,7 +1606,7 @@ JNIEXPORT jint JNICALL
 Java_com_dashgl_psz_MainActivity_nativeGetFrontendUi(JNIEnv *jenv, jobject thiz, jintArray jOutInts, jbyteArray jOutNames) {
     (void)thiz;
     if (!g_booted || !jOutInts || !jOutNames) return 0;
-    if ((*jenv)->GetArrayLength(jenv, jOutInts) < 96 || (*jenv)->GetArrayLength(jenv, jOutNames) < 208) return 0;
+    if ((*jenv)->GetArrayLength(jenv, jOutInts) < 96 || (*jenv)->GetArrayLength(jenv, jOutNames) < 464) return 0;
     const PszFrontendUiState *fe = &g_env.cur_fe;
     jint v[96];
     v[0]  = fe->gs;
@@ -1672,7 +1672,7 @@ Java_com_dashgl_psz_MainActivity_nativeGetFrontendUi(JNIEnv *jenv, jobject thiz,
     v[95] = fe->save_page;
     (*jenv)->SetIntArrayRegion(jenv, jOutInts, 0, 96, v);
 
-    jbyte names[208];
+    jbyte names[464];
     memcpy(names +   0, fe->cc_name, 16);
     memcpy(names +  16, fe->slots[0].name, 16);
     memcpy(names +  32, fe->slots[1].name, 16);
@@ -1682,7 +1682,8 @@ Java_com_dashgl_psz_MainActivity_nativeGetFrontendUi(JNIEnv *jenv, jobject thiz,
     memcpy(names + 160, fe->party[0].name, 16);
     memcpy(names + 176, fe->party[1].name, 16);
     memcpy(names + 192, fe->party[2].name, 16);
-    (*jenv)->SetByteArrayRegion(jenv, jOutNames, 0, 208, names);
+    memcpy(names + 208, fe->msg_text, 256);
+    (*jenv)->SetByteArrayRegion(jenv, jOutNames, 0, 464, names);
     return 1;
 }
 
