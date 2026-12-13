@@ -1,0 +1,6 @@
+// FUN_overlay_23__02198fb0 - readable. matched: src/ov023/FUN_overlay_23__02198fb0.c
+/* Construct the Booma AI state host and allocate its 7 state objects. */
+#define OV_SELF_02198FB0
+#include "psz_ov023.h"
+
+void *EnemyTower_BoomaAiCtor(int *self){void *slot_ptr;StageStateHost_CtorA(self);self[0]=(OV_U32(g_EnemyTower_BoomaAiVtable));self[12]=0;self[13]=0;self[14]=0;self[15]=0;self[16]=0;self[17]=0;self[18]=0;self[19]=0;self[20]=-1;slot_ptr=psz_new(12);if(slot_ptr)slot_ptr=EnemyTower_BoomaSpawnStateCtor(slot_ptr);self[12]=OV_S32(slot_ptr);slot_ptr=psz_new(16);if(slot_ptr)slot_ptr=EnemyTower_BoomaIdleStateCtor(slot_ptr);self[13]=OV_S32(slot_ptr);slot_ptr=psz_new(28);if(slot_ptr)slot_ptr=EnemyTower_BoomaWanderStateCtor(slot_ptr);self[14]=OV_S32(slot_ptr);slot_ptr=psz_new(16);if(slot_ptr)slot_ptr=EnemyTower_BoomaChaseStateCtor(slot_ptr);self[15]=OV_S32(slot_ptr);slot_ptr=psz_new(24);if(slot_ptr)slot_ptr=EnemyTower_BoomaSwipeStateCtor(slot_ptr);self[16]=OV_S32(slot_ptr);slot_ptr=psz_new(12);if(slot_ptr)slot_ptr=EnemyTower_BoomaFlinchStateCtor(slot_ptr);self[17]=OV_S32(slot_ptr);slot_ptr=psz_new(16);if(slot_ptr)slot_ptr=EnemyTower_BoomaDeathStateCtor(slot_ptr);self[18]=OV_S32(slot_ptr);return self;}
