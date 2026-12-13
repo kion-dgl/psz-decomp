@@ -1986,7 +1986,7 @@ static void render_vita_overlays(uint32_t *fb, const PszFrontendUiState *fe, uin
         /* Live Field Gameplay (HUD[0]): Official DS Engine B HUD[0] widgets on the corners! */
         gxm_blit_256(&g_gxm.e1_tex[slot], 1, 0, 2, 128, 58, 12, 10, 256, 116);
         if (!g_fmap.visible) {
-            gxm_blit_256(&g_gxm.e1_tex[slot], 1, 128, 98, 91, 94, VITA_W - 136 - 12, 10, 136, 141);
+            gxm_blit_256(&g_gxm.e1_tex[slot], 1, 128, 96, 98, 96, VITA_W - 144 - 12, 10, 144, 141);
         }
         gxm_blit_256(&g_gxm.e1_tex[slot], 1, 128, 2, 128, 58, VITA_W - 256 - 12, VITA_H - 116 - 12, 256, 116);
         /* Positional Action Palette button badges (PS Vita: SQ / X / O) */
@@ -2135,7 +2135,7 @@ static void render_vita_overlays(uint32_t *fb, const PszFrontendUiState *fe, uin
         if (g_fmap.visible) {
             int hdr_h = 22, ftr_h = 18;
             if (!g_fmap.is_grid) {
-                int rw = 198, rh = (rw * 94) / 91, inner = 10;
+                int rw = 204, rh = (rw * 96) / 98, inner = 10;
                 int pw = rw + inner * 2, ph = hdr_h + rh + ftr_h + inner * 2;
                 int px = VITA_W - pw - 12, py = 10;
                 fb_fill_rect(fb, px, py, pw, ph, 8, 22, 48, 178);
@@ -2143,7 +2143,7 @@ static void render_vita_overlays(uint32_t *fb, const PszFrontendUiState *fe, uin
                 fb_draw_rect(fb, px, py, pw, ph, 108, 208, 255, 220);
                 fb_draw_text(fb, px + 8, py + 7, 1, 228, 246, 255, 250, "ZONE RADAR");
                 fb_draw_text(fb, px + pw - 14, py + 7, 1, 255, 224, 112, 245, "N");
-                gxm_blit_256(&g_gxm.e1_tex[slot], 1, 128, 98, 91, 94, px + inner, py + hdr_h + inner, rw, rh);
+                gxm_blit_256(&g_gxm.e1_tex[slot], 1, 128, 96, 98, 96, px + inner, py + hdr_h + inner, rw, rh);
                 const char *mhint = "SELECT: COMPACT";
                 fb_draw_text(fb, px + pw - fb_text_width(mhint, 1) - 8, py + ph - ftr_h + 5, 1,
                              178, 224, 255, 235, mhint);
@@ -2152,7 +2152,7 @@ static void render_vita_overlays(uint32_t *fb, const PszFrontendUiState *fe, uin
                 int rows = g_fmap.max_row - g_fmap.min_row + 1;
                 if (cols < 1) cols = 1;
                 if (rows < 1) rows = 1;
-                int pad_x = 12, rad_w = 148, rad_h = (rad_w * 94) / 91;
+                int pad_x = 12, rad_w = 154, rad_h = (rad_w * 96) / 98;
                 int cell = 36, gap = 10;
                 while (cell > 14) {
                     int gw = cols * cell + (cols - 1) * gap;
@@ -2250,7 +2250,7 @@ static void render_vita_overlays(uint32_t *fb, const PszFrontendUiState *fe, uin
                 int rx0 = px + pad_x + pane_gw + pad_x;
                 int ry0 = py + hdr_h + pad_x + (ch - rad_h) / 2;
                 fb_fill_rect(fb, rx0 - pad_x / 2, py + hdr_h + 6, 1, ch + pad_x * 2 - 12, 92, 178, 232, 140);
-                gxm_blit_256(&g_gxm.e1_tex[slot], 1, 128, 98, 91, 94, rx0, ry0, rad_w, rad_h);
+                gxm_blit_256(&g_gxm.e1_tex[slot], 1, 128, 96, 98, 96, rx0, ry0, rad_w, rad_h);
                 fb_draw_text(fb, rx0 + rad_w - 10, ry0 + 2, 1, 255, 224, 112, 245, "N");
             }
         }

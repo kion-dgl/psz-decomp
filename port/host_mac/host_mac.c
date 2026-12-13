@@ -2170,9 +2170,9 @@ static void pump_input_and_render(struct w2c_env *env) {
                             SDL_Rect dst_hp  = { r_main.x + pad, r_main.y + pad, bw_w, bw_h };
                             SDL_Rect src_pal = { 128, 2, 128, 58 };
                             SDL_Rect dst_pal = { r_main.x + r_main.w - bw_w - pad, r_main.y + r_main.h - bw_h - pad, bw_w, bw_h };
-                            int rw = (r_main.w * 138) / 960;
-                            int rh = (rw * 94) / 91;
-                            SDL_Rect src_rad = { 128, 98, 91, 94 };
+                            int rw = (r_main.w * 144) / 960;
+                            int rh = (rw * 96) / 98;
+                            SDL_Rect src_rad = { 128, 96, 98, 96 };
                             SDL_Rect dst_rad = { r_main.x + r_main.w - rw - pad, r_main.y + pad, rw, rh };
                             /* Query live SELECT Map overlay state so we can hide the redundant corner radar when expanded */
                             PszFieldMapState fm_hud;

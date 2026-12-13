@@ -2251,6 +2251,7 @@ static int g_bm_pp_spent = 0;
 static int g_bm_seq9_started = 0;
 static int g_bm_seq9_finished = 0;
 static int g_bm_mag_ok = 0;
+static int g_bm_resta_healed = 0;
 
 extern int  FUN_020a8298(void *, void *, int);
 extern int  FUN_020a8b1c(void *);
@@ -2261,7 +2262,10 @@ static u32 tick_verify_bossmagic(void) {
     int gs = get_cur_gs();
     u8 *stm = (u8 *)DAT_02108c64;
     g_bm_timer++;
-    keep_player_alive();
+    /* Pause auto-heal briefly during Resta heal assertion (t=698..795) */
+    if (!(g_bm_step == 3 && g_bm_timer >= 698 && g_bm_timer <= 795)) {
+        keep_player_alive();
+    }
 
     if (gs == 12 || gs == 7 || gs == 13) return advance_ov017_input(g_bm_timer);
 
@@ -2317,11 +2321,31 @@ static u32 tick_verify_bossmagic(void) {
         if (pl && (g_bm_timer == 460 || g_bm_timer == 540 || g_bm_timer == 620 || g_bm_timer == 700)) {
             static const u32 kTechs[4] = { 1u, 3u, 5u, 11u };
             u32 tid = kTechs[g_bm_techs_cast & 3];
+            int k;
+            /* Ensure live player actor technique levels (pl+0x20+0x5b[0..10]) are Lv10 */
+            for (k = 0; k < 11; k++) {
+                if (pl[32 + 0x5b + k] < 10) pl[32 + 0x5b + k] = 10;
+            }
             u8 *sm = (u8 *)FUN_02086e3c();
             if (sm) { u8 *sl = (u8 *)FUN_020870c4(sm); *(s16 *)(sl + 0x14) = 500; }
+            if (tid == 11u) {
+                /* Drop live HP to 20 right before casting Resta so we verify actual healing! */
+                *(u16 *)(pl + 0x14e) = 20u;
+            }
             FUN_0206f250(pl, *(u16 *)(pl + 0xc0), tid, 10u, 0u, 0u);
             g_bm_techs_cast++;
             vlogf_ii("[BOSSMAGIC] Cast Technique id=%d (count=%d)", (int)tid, g_bm_techs_cast);
+        }
+        if (pl && g_bm_timer >= 705 && g_bm_timer <= 790 && !g_bm_resta_healed) {
+            u16 hp_now = *(u16 *)(pl + 0x14e);
+            if (hp_now > 20u) {
+                g_bm_resta_healed = 1;
+                vlogf_iii("[BOSSMAGIC] Resta HEALED live HP at t=%d: hp=%d (was 20, max=%d)!",
+                          g_bm_timer, (int)hp_now, (int)*(u16 *)(pl + 0x5c));
+            } else if (g_bm_timer == 790) {
+                vlogf_iii("[BOSSMAGIC] Resta did NOT heal by t=%d: hp=%d (max=%d)",
+                          g_bm_timer, (int)hp_now, (int)*(u16 *)(pl + 0x5c));
+            }
         }
         if (pl && g_bm_timer == 200 && !g_bm_mag_ok) {
             /* #66 Mag Feeding + RTC hunger timer verification */
@@ -2410,8 +2434,8 @@ static u32 tick_verify_bossmagic(void) {
         if (g_bm_timer >= 1650) {
             vlogf_iii("[BOSSMAGIC] SUMMARY: seen=%d flew=%d landed=%d", g_bm_seen_boss, g_bm_boss_flew, g_bm_boss_landed);
             vlogf_iii("[BOSSMAGIC] SUMMARY: seq9_start=%d seq9_done=%d tech_exec=%d", g_bm_seq9_started, g_bm_seq9_finished, g_bm_pp_spent);
-            vlogf_ii("[BOSSMAGIC] SUMMARY: mag_feed_ok=%d tech_cast=%d", g_bm_mag_ok, g_bm_techs_cast);
-            return (g_bm_seen_boss && g_bm_boss_landed && g_bm_seq9_started && g_bm_seq9_finished && g_bm_techs_cast >= 4 && g_bm_pp_spent >= 4 && g_bm_mag_ok)
+            vlogf_iii("[BOSSMAGIC] SUMMARY: mag_feed_ok=%d tech_cast=%d resta_healed=%d", g_bm_mag_ok, g_bm_techs_cast, g_bm_resta_healed);
+            return (g_bm_seen_boss && g_bm_boss_landed && g_bm_seq9_started && g_bm_seq9_finished && g_bm_techs_cast >= 4 && g_bm_pp_spent >= 4 && g_bm_resta_healed && g_bm_mag_ok)
                    ? VERIFY_DONE_PASS : VERIFY_DONE_FAIL;
         }
         /* Walk forward slightly at start to trigger Reyburn arena fight */

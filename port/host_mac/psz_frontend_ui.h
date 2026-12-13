@@ -1218,8 +1218,8 @@ static void psz_draw_desktop_field_map(SDL_Renderer *ren, SDL_Rect area, const P
 
     if (!fm->is_grid && in_single_mode && tex_eng1_alpha) {
         /* Single-zone (Dairon City / Boss Arena): sleek 2.1x enlarged live Room Radar docked top-right */
-        int rw = (area.w * 200) / 960;
-        int rh = (rw * 94) / 91;
+        int rw = (area.w * 204) / 960;
+        int rh = (rw * 96) / 98;
         int inner = (area.w * 10) / 960; if (inner < 6) inner = 6;
         int pw = rw + inner * 2;
         int ph = hdr_h + rh + ftr_h + inner * 2;
@@ -1234,7 +1234,7 @@ static void psz_draw_desktop_field_map(SDL_Renderer *ren, SDL_Rect area, const P
         psz_ui_draw_text(ren, px + 8, py + (hdr_h - 7) / 2, 1, 228, 246, 255, 250, "ZONE RADAR");
         psz_ui_draw_text(ren, px + pw - 16, py + (hdr_h - 7) / 2, 1, 255, 224, 112, 245, "N");
 
-        SDL_Rect src_rad = { 128, 98, 91, 94 };
+        SDL_Rect src_rad = { 128, 96, 98, 96 };
         SDL_Rect dst_rad = { px + inner, py + hdr_h + inner, rw, rh };
         SDL_RenderCopy(ren, tex_eng1_alpha, &src_rad, &dst_rad);
 
@@ -1252,8 +1252,8 @@ static void psz_draw_desktop_field_map(SDL_Renderer *ren, SDL_Rect area, const P
     if (rows < 1) rows = 1;
 
     int show_radar = (in_single_mode && tex_eng1_alpha != NULL);
-    int rad_w = show_radar ? ((area.w * 150) / 960) : 0;
-    int rad_h = show_radar ? ((rad_w * 94) / 91) : 0;
+    int rad_w = show_radar ? ((area.w * 154) / 960) : 0;
+    int rad_h = show_radar ? ((rad_w * 96) / 98) : 0;
     int pad_x = (area.w * 14) / 960; if (pad_x < 8) pad_x = 8;
     int div_gap = show_radar ? pad_x : 0;
 
@@ -1396,7 +1396,7 @@ static void psz_draw_desktop_field_map(SDL_Renderer *ren, SDL_Rect area, const P
         int rx0 = px + pad_x + pane_gw + div_gap;
         int ry0 = py + hdr_h + pad_x + (content_h - rad_h) / 2;
         fe_fill_rect(ren, rx0 - div_gap / 2, py + hdr_h + 6, 1, content_h + pad_x * 2 - 12, 92, 178, 232, 140);
-        SDL_Rect src_rad = { 128, 98, 91, 94 };
+        SDL_Rect src_rad = { 128, 96, 98, 96 };
         SDL_Rect dst_rad = { rx0, ry0, rad_w, rad_h };
         SDL_RenderCopy(ren, tex_eng1_alpha, &src_rad, &dst_rad);
         psz_ui_draw_text(ren, rx0 + rad_w - 10, ry0 + 2, 1, 255, 224, 112, 245, "N");

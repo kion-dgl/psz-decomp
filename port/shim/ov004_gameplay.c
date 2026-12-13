@@ -1871,7 +1871,7 @@ void FUN_0206f054(u8 *p, u32 unused) {
  * Dispatches all 22 retail techniques (Foie, Rafoie, Barta, Rabarta, Zonde, Razonde,
  * Grants, Gimegid, Megid, Resta, Anti, Shifta, Deband, Jellen, Zalure & charged casts),
  * spawns the effect/hitbox via FUN_02046d94, fires SFX via FUN_0204f044, and consumes PP. */
-extern s32   FUN_0204dd54(s32);
+extern s32   FUN_0204dd54(s32, u32);
 extern void *FUN_020384a4(void *, u32);
 extern void  FUN_0204f044(void *, u32, void *);
 extern void  FUN_0207a358(s32, s32, s32);
@@ -1897,7 +1897,6 @@ void FUN_0206f2a8(u8 *self) {
     s8 tech;
     s32 owner, tech_lv;
     if (!self) return;
-    g_psz_tech_exec_count++;
     tech = (s8)self[320];
     switch (tech) {
     case 1:  eff_id = 16; break;
@@ -1919,8 +1918,12 @@ void FUN_0206f2a8(u8 *self) {
     default: eff_id = 149; break;
     }
     owner = *(s32 *)(self + 252);
-    tech_lv = FUN_0204dd54(owner);
+    /* Retail ARM9 0x0206f348 passes (r0=owner, r1=tech) to FUN_0204dd54; without the
+     * 2nd argument, FUN_0204dd54 receives kind=0 -> category=-1 -> returns 0 and skips
+     * every spell VFX/hitbox/damage/heal in the game! */
+    tech_lv = FUN_0204dd54(owner, (u32)(s32)tech);
     if (tech_lv > 0 && tech_lv <= 15) {
+        g_psz_tech_exec_count++;
         u8 *part = (u8 *)FUN_020384a4(self, *(u32 *)(self + 208));
         u32 p8 = part ? (u32)part[8] : 0u;
         FUN_0204f044((void *)(unsigned long)owner, (u32)(s32)(s8)self[320], (void *)(unsigned long)p8);
