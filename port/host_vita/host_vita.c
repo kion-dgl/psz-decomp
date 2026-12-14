@@ -133,7 +133,7 @@ static uint32_t  g_fps_win_frames  = 0;
 static uint32_t  g_fps_tenths      = 0;
 static int       g_show_fps        = 1;
 static int       g_swap_xo         = 0; /* 0: Western (X=Confirm+Interact, O=Cancel), 1: Japanese (O=Confirm+Interact, X=Cancel) */
-static int       g_live_menu_walk  = 0; /* 1: PSO/PSU-style left-stick walk while navigating open menus with D-Pad */
+static int       g_live_menu_walk  = 1; /* 1: PSO/PSU-style left-stick walk while navigating open menus with D-Pad (ON by default) */
 static int       g_cam_auto_follow = 1; /* 1: classic auto-follow behind movement, 0: free manual camera */
 static int       g_cam_rstick_sens = 100; /* 50..200% right-stick orbit speed */
 static int       g_skip_intro      = 0; /* 1: auto-skip GS 14 boot logos straight to Title Screen */
@@ -159,7 +159,7 @@ static void vita_cfg_load(void) {
     if ((p = strstr(buf, "swap_xo=")) != NULL && sscanf(p + 8, "%d", &v) == 1) {
         g_swap_xo = v ? 1 : 0;
     }
-    if ((p = strstr(buf, "live_menu_walk=")) != NULL && sscanf(p + 15, "%d", &v) == 1) {
+    if ((p = strstr(buf, "live_menu_walk_v2=")) != NULL && sscanf(p + 18, "%d", &v) == 1) {
         g_live_menu_walk = v ? 1 : 0;
     }
     if ((p = strstr(buf, "show_fps=")) != NULL && sscanf(p + 9, "%d", &v) == 1) {
@@ -180,7 +180,7 @@ static void vita_cfg_save(void) {
     SceUID fd = sceIoOpen(PSZ_CFG_PATH, SCE_O_WRONLY | SCE_O_CREAT | SCE_O_TRUNC, 0777);
     if (fd < 0) return;
     char buf[256];
-    int n = snprintf(buf, sizeof(buf), "swap_xo=%d\nlive_menu_walk=%d\nshow_fps=%d\nskip_intro=%d\ncam_auto_follow=%d\ncam_rstick_sens=%d\n",
+    int n = snprintf(buf, sizeof(buf), "swap_xo=%d\nlive_menu_walk_v2=%d\nshow_fps=%d\nskip_intro=%d\ncam_auto_follow=%d\ncam_rstick_sens=%d\n",
                      g_swap_xo, g_live_menu_walk, g_show_fps, g_skip_intro, g_cam_auto_follow, g_cam_rstick_sens);
     if (n > 0) sceIoWrite(fd, buf, (SceSize)n);
     sceIoClose(fd);
@@ -2131,16 +2131,16 @@ static void render_vita_overlays(uint32_t *fb, const PszFrontendUiState *fe, uin
         fb_draw_rect(fb, 174, 9, sw, 16, 132, 188, 232, 200);
         fb_draw_text(fb, 181, 14, 1, 240, 248, 255, 255, shelf);
 
-        /* Adapted SELECT Map Overlay: replaces corner radar with Zone Radar (city/boss) or Grid+Radar (dungeons) */
+        /* Adapted SELECT Map Overlay: opens centered on screen (Zone Radar in city/boss, Grid+Radar in dungeons) */
         if (g_fmap.visible) {
             int hdr_h = 22, ftr_h = 18;
             if (!g_fmap.is_grid) {
-                int rw = 204, rh = (rw * 96) / 98, inner = 10;
+                int rw = 216, rh = (rw * 96) / 98, inner = 10;
                 int pw = rw + inner * 2, ph = hdr_h + rh + ftr_h + inner * 2;
-                int px = VITA_W - pw - 12, py = 10;
-                fb_fill_rect(fb, px, py, pw, ph, 8, 22, 48, 178);
-                fb_fill_rect(fb, px + 1, py + 1, pw - 2, hdr_h, 16, 44, 88, 205);
-                fb_draw_rect(fb, px, py, pw, ph, 108, 208, 255, 220);
+                int px = (VITA_W - pw) / 2, py = (VITA_H - ph) / 2;
+                fb_fill_rect(fb, px, py, pw, ph, 8, 22, 48, 192);
+                fb_fill_rect(fb, px + 1, py + 1, pw - 2, hdr_h, 16, 44, 88, 218);
+                fb_draw_rect(fb, px, py, pw, ph, 108, 208, 255, 225);
                 fb_draw_text(fb, px + 8, py + 7, 1, 228, 246, 255, 250, "ZONE RADAR");
                 fb_draw_text(fb, px + pw - 14, py + 7, 1, 255, 224, 112, 245, "N");
                 gxm_blit_256(&g_gxm.e1_tex[slot], 1, 128, 96, 98, 96, px + inner, py + hdr_h + inner, rw, rh);
@@ -2167,7 +2167,7 @@ static void render_vita_overlays(uint32_t *fb, const PszFrontendUiState *fe, uin
                 int ch = grid_h > rad_h ? grid_h : rad_h;
                 int pw = pad_x + pane_gw + pad_x + rad_w + pad_x;
                 int ph = hdr_h + pad_x + ch + pad_x + ftr_h;
-                int px = VITA_W - pw - 12, py = 10;
+                int px = (VITA_W - pw) / 2, py = (VITA_H - ph) / 2;
                 int gx0 = px + pad_x + (pane_gw - grid_w) / 2;
                 int gy0 = py + hdr_h + pad_x + (ch - grid_h) / 2;
 
@@ -2263,9 +2263,23 @@ static uint32_t g_prev_btns = 0;
 static void poll_vita_input(struct w2c_env *env) {
     SceCtrlData pad;
     memset(&pad, 0, sizeof(pad));
-    sceCtrlPeekBufferPositive(0, &pad, 1);
+    /* Use Ext2 polling so VitaSDK separates physical L/R (SCE_CTRL_L1/R1) from L2/R2
+     * (SCE_CTRL_L2/R2 share bit masks with SCE_CTRL_LTRIGGER/RTRIGGER in standard polling!). */
+    int ext2_ok = (sceCtrlPeekBufferPositiveExt2(0, &pad, 1) >= 0);
+    if (!ext2_ok) {
+        sceCtrlPeekBufferPositive(0, &pad, 1);
+    }
 
-    uint32_t b = pad.buttons;
+    uint32_t raw_b = pad.buttons;
+    int btn_l1 = ext2_ok ? ((raw_b & SCE_CTRL_L1) != 0u) : ((raw_b & SCE_CTRL_LTRIGGER) != 0u);
+    int btn_r1 = ext2_ok ? ((raw_b & SCE_CTRL_R1) != 0u) : ((raw_b & SCE_CTRL_RTRIGGER) != 0u);
+    int btn_l2 = ext2_ok ? (((raw_b & SCE_CTRL_L2) != 0u) || (pad.lt > 64u)) : 0;
+
+    /* Normalize b so SCE_CTRL_LTRIGGER/RTRIGGER ALWAYS represent physical L/R (Lock-on / R-Palette) */
+    uint32_t b = raw_b & ~(SCE_CTRL_LTRIGGER | SCE_CTRL_RTRIGGER | SCE_CTRL_L1 | SCE_CTRL_R1);
+    if (btn_l1) b |= SCE_CTRL_LTRIGGER;
+    if (btn_r1) b |= SCE_CTRL_RTRIGGER;
+
     uint32_t newly = b & ~g_prev_btns;
     g_prev_btns = b;
     g_single_swapped = 0u; /* PS Vita is strictly Single-Screen mode! */
@@ -2665,8 +2679,8 @@ static void poll_vita_input(struct w2c_env *env) {
         {
             u32 extra_btns = 0u;
             if (!g_autotest_active && g_fe.gs == 1 && g_fe.hud_id <= 0 && !g_single_swapped && !g_vita_in_game_opt && !g_shop_ui.active) {
-                /* Direct L2 Dodge Roll: PSTV/DS4 L2 trigger OR Back Touchpad Left Half on handheld Vita */
-                if ((b & SCE_CTRL_L2) != 0u) extra_btns |= 1u;
+                /* Direct L2 Dodge Roll: true L2 trigger (PSTV/DS4/reVita via Ext2) OR Back Touchpad Left Half (Hori L2/R2 grip / handheld) */
+                if (btn_l2) extra_btns |= 1u;
                 SceTouchData btd;
                 memset(&btd, 0, sizeof(btd));
                 if (sceTouchPeek(SCE_TOUCH_PORT_BACK, &btd, 1) > 0 && btd.reportNum > 0) {
@@ -2792,8 +2806,8 @@ static void present_vita_frame_ex(struct w2c_env *env, int is_midpoint) {
                 for (int y = 2; y < 60; y++) {
                     memcpy(dst + y * DS_W, s_e1_tmp + y * DS_W, 256u * sizeof(uint32_t));
                 }
-                for (int y = 98; y < 192; y++) {
-                    memcpy(dst + y * DS_W + 128, s_e1_tmp + y * DS_W + 128, 91u * sizeof(uint32_t));
+                for (int y = 96; y < 192; y++) {
+                    memcpy(dst + y * DS_W + 128, s_e1_tmp + y * DS_W + 128, 98u * sizeof(uint32_t));
                 }
             } else if (want_sub) {
                 render_ds_screen_ex(m->data, 1, g_fb_eng1_rgba, 4u);
@@ -3407,6 +3421,7 @@ int main(int argc, char *argv[]) {
     scePowerSetGpuClockFrequency(222);
     scePowerSetGpuXbarClockFrequency(166);
     sceCtrlSetSamplingMode(SCE_CTRL_MODE_ANALOG_WIDE);
+    sceCtrlSetSamplingModeExt(SCE_CTRL_MODE_ANALOG_WIDE);
     sceTouchSetSamplingState(SCE_TOUCH_PORT_FRONT, SCE_TOUCH_SAMPLING_STATE_START);
     sceTouchSetSamplingState(SCE_TOUCH_PORT_BACK, SCE_TOUCH_SAMPLING_STATE_START);
     sceIoMkdir("ux0:data", 0777);

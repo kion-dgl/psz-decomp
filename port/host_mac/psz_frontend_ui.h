@@ -1217,14 +1217,14 @@ static void psz_draw_desktop_field_map(SDL_Renderer *ren, SDL_Rect area, const P
     SDL_SetRenderDrawBlendMode(ren, SDL_BLENDMODE_BLEND);
 
     if (!fm->is_grid && in_single_mode && tex_eng1_alpha) {
-        /* Single-zone (Dairon City / Boss Arena): sleek 2.1x enlarged live Room Radar docked top-right */
-        int rw = (area.w * 204) / 960;
+        /* Single-zone (Dairon City / Boss Arena): centered enlarged live Room Radar */
+        int rw = (area.w * 216) / 960;
         int rh = (rw * 96) / 98;
         int inner = (area.w * 10) / 960; if (inner < 6) inner = 6;
         int pw = rw + inner * 2;
         int ph = hdr_h + rh + ftr_h + inner * 2;
-        int px = area.x + area.w - pw - pad;
-        int py = area.y + pad;
+        int px = area.x + (area.w - pw) / 2;
+        int py = area.y + (area.h - ph) / 2;
 
         fe_fill_rect(ren, px, py, pw, ph, 8, 22, 48, 178);
         fe_fill_rect(ren, px + 1, py + 1, pw - 2, hdr_h, 16, 44, 88, 205);
@@ -1277,9 +1277,9 @@ static void psz_draw_desktop_field_map(SDL_Renderer *ren, SDL_Rect area, const P
     int pw = pad_x + pane_gw + (show_radar ? (div_gap + rad_w) : 0) + pad_x;
     int ph = hdr_h + pad_x + content_h + pad_x + ftr_h;
 
-    /* Dock cleanly top-right in Single-Screen (replaces corner radar without blocking player!) */
-    int px = in_single_mode ? (area.x + area.w - pw - pad) : (area.x + (area.w - pw) / 2);
-    int py = in_single_mode ? (area.y + pad) : (area.y + (area.h - ph) / 2);
+    /* Open SELECT Area Map cleanly centered on screen */
+    int px = area.x + (area.w - pw) / 2;
+    int py = area.y + (area.h - ph) / 2;
     int gx0 = px + pad_x + (pane_gw - grid_w) / 2;
     int gy0 = py + hdr_h + pad_x + (content_h - grid_h) / 2;
 

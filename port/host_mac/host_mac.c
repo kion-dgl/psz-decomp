@@ -3707,6 +3707,7 @@ int psz_app_main(int argc, char **argv) {
     env.hud_prompts = 1;                 /* Show CC0 PlayStation/Xbox/Switch/KB HUD prompts */
     env.controller_style = PSZ_CTRL_AUTO;
     env.confirm_south = 1;
+    env.live_menu_walk = 1; /* PSO/PSU-style analog walk while navigating open menus with D-Pad */
     env.setup_complete = 0;
     env.res_scale = 2;    /* Default 2x HD 3D resolution on desktop (F6 cycles 1x..4x) */
     env.fps_mode = 60;    /* Default 60 FPS interpolated at 1.0x speed */

@@ -1570,9 +1570,11 @@ u32 psz_port_query_field_map(void) {
     return (u32)(unsigned long)fm;
 }
 
-/* Exact PSZ 16-byte name record decoder (matches src/arm9/FUN_020c4500.c):
+/* Exact PSZ 16-byte name record decoder (matches src/arm9/FUN_020c4500.c & FUN_020c3788.c):
  *   rec16[0] == 1 -> single-byte ASCII at rec16 + 2 (up to 14 chars, USA default)
- *   rec16[0] == 0 -> UTF-16LE at rec16 + 2 (up to 7 chars, fullwidth/JP/symbols) */
+ *   rec16[0] == 0/2 -> UTF-16LE at rec16 + 2 (up to 7 chars, fullwidth/JP/symbols)
+ * Stops on both 0x00 and PSZ string terminator 0x01, and strips control bytes (e.g. trailing
+ * \r\n from NPC name message tables loaded by FUN_02099920 so "Sarisa\r\n" never becomes "Sarisa??"). */
 static void fe_decode_psz_name(char *dst, int cap, const u8 *rec16) {
     int out = 0;
     int i;
@@ -1582,14 +1584,16 @@ static void fe_decode_psz_name(char *dst, int cap, const u8 *rec16) {
     if (rec16[0] == 1u) {
         for (i = 0; i < 14 && out + 1 < cap; i++) {
             u8 c = rec16[2 + i];
-            if (c == 0u) break;
-            dst[out++] = (c >= 0x20u && c <= 0x7eu) ? (char)c : '?';
+            if (c == 0u || c == 1u) break;
+            if (c < 0x20u) continue;
+            dst[out++] = (c <= 0x7eu) ? (char)c : '?';
         }
     } else {
         for (i = 0; i < 7 && out + 1 < cap; i++) {
             u16 ch = (u16)(rec16[2 + i * 2] | ((u16)rec16[2 + i * 2 + 1] << 8));
-            if (ch == 0u) break;
-            if (ch >= 0x20u && ch <= 0x7eu) {
+            if (ch == 0u || ch == 1u) break;
+            if (ch < 0x20u) continue;
+            if (ch <= 0x7eu) {
                 dst[out++] = (char)ch;
             } else if (ch >= 0xff01u && ch <= 0xff5eu) {
                 /* Fullwidth ASCII -> printable ASCII */
@@ -1601,6 +1605,7 @@ static void fe_decode_psz_name(char *dst, int cap, const u8 *rec16) {
             }
         }
     }
+    while (out > 0 && dst[out - 1] == ' ') out--;
     dst[out] = '\0';
 }
 
@@ -2027,7 +2032,7 @@ static u32 g_extra_btns_prev = 0u;
 static int g_dodge_pending = 0;    /* >0 countdown frames after L2/Shift rising edge */
 static int g_interact_pending = 0; /* >0 countdown frames after PC 'E' interact rising edge */
 static int g_confirm_south = 1;    /* 1 = Western Standard (South=Confirm+Interact), 0 = JP/Nintendo (East) */
-static int g_live_menu_walk = 0;   /* 1 = PSO/PSU-style analog walk while navigating open menus with D-Pad */
+static int g_live_menu_walk = 1;   /* 1 = PSO/PSU-style analog walk while navigating open menus with D-Pad (ON by default) */
 static int g_ctx_slot = -1;        /* Action Palette slot currently holding contextual icon 0 (-1=none, 0=East, 1=South) */
 
 /* ============================================================================
@@ -3121,6 +3126,9 @@ void FUN_020adb08(char *self) {
             (((*(u16 *)((u8 *)DAT_02108c64 + 4) & 1024u) != 0u)) &&
             !FUN_0203b41c(self) && !FUN_020390f4(self) &&
             (g_analog_lx * g_analog_lx + g_analog_ly * g_analog_ly >= 26 * 26)) {
+            *(u32 *)(self + 248) &= ~128u;
+            if ((*(u32 *)(self + 248) & 16384u) == 0u)
+                *(s32 *)(self + 212) = *(s32 *)(self + 216);
             FUN_020accb8(self, 0, 2);
             return;
         }

@@ -51,7 +51,7 @@ typedef struct {
 
 typedef struct {
     int      tex_slot;    /* -1 = untextured (white tex), 0..GXM_TEX_CACHE_SLOTS-1 */
-    uint8_t  pass_mode;   /* 0 = opaque (Z-write ON), 1 = cutout/translucent blend (sorted back-to-front!) */
+    uint8_t  pass_mode;   /* 0 = opaque (Z-write ON), 2 = alpha cutout discard (Z-write ON), 1 = translucent blend (sorted back-to-front) */
     uint8_t  depth_write; /* 1 = write Z */
     uint16_t pad;
     uint32_t first_vert;
@@ -63,7 +63,7 @@ typedef struct {
     int16_t  tex_slot;
     uint8_t  depth_write;
     uint8_t  pad;
-    float    depth_key; /* average clip z/w for back-to-front painter's sort */
+    float    depth_key; /* linear view-space depth sum (w0+w1+w2) for back-to-front painter's sort */
 } GxmTransTri;
 
 typedef struct {
@@ -78,7 +78,8 @@ typedef struct {
     uint8_t        has_semi_alpha;
     uint8_t        rep_s;
     uint8_t        rep_t;
-    uint64_t       alpha_cell_mask; /* 8x8 UV cell mask: bit (cy*8+cx)=1 if cell contains any texel with alpha < 250 */
+    uint64_t       hole_cell_mask; /* 8x8 UV cell mask: bit (cy*8+cx)=1 if cell has any alpha == 0 texel */
+    uint64_t       semi_cell_mask; /* 8x8 UV cell mask: bit (cy*8+cx)=1 if cell has any 0 < alpha < 250 texel */
     uint32_t       pool_off;
     SceGxmTexture  tex;
 } GxmTexEntry;
@@ -113,13 +114,14 @@ typedef struct {
     uint32_t back_idx;
     uint32_t front_idx;
 
-    /* Shaders (100% real psp2cgc-compiled MIT shaders from vita-shader-collection) */
+    /* Shaders (100% real psp2cgc-compiled shaders: vita-shader-collection MIT + ClassiCube cutout BSD-3) */
     SceGxmShaderPatcherId clear_vid, clear_fid;
-    SceGxmShaderPatcherId ab_vid, ab_fid;
+    SceGxmShaderPatcherId ab_vid, ab_fid, ab_cutout_fid;
     SceGxmVertexProgram   *clear_vp;
     SceGxmFragmentProgram *clear_fp;
     SceGxmVertexProgram   *ab_vp;
     SceGxmFragmentProgram *ab_fp_opaque;
+    SceGxmFragmentProgram *ab_fp_cutout;
     SceGxmFragmentProgram *ab_fp_blend;
     const SceGxmProgramParameter *u_clear_color;
     const SceGxmProgramParameter *u_ab_wvp;
@@ -392,14 +394,16 @@ static int vita_gxm_init(const uint8_t font5x7[64][7]) {
     spp.fragmentUsseOffset    = pf_off;
     if (sceGxmShaderPatcherCreate(&spp, &g_gxm.patcher) < 0) return -8;
 
-    const SceGxmProgram *p_clear_v = (const SceGxmProgram *)clear_v_gxp;
-    const SceGxmProgram *p_clear_f = (const SceGxmProgram *)clear_f_gxp;
-    const SceGxmProgram *p_ab_v    = (const SceGxmProgram *)alpha_blend_v_gxp;
-    const SceGxmProgram *p_ab_f    = (const SceGxmProgram *)alpha_blend_f_gxp;
-    if (sceGxmShaderPatcherRegisterProgram(g_gxm.patcher, p_clear_v, &g_gxm.clear_vid) < 0) return -9;
-    if (sceGxmShaderPatcherRegisterProgram(g_gxm.patcher, p_clear_f, &g_gxm.clear_fid) < 0) return -10;
-    if (sceGxmShaderPatcherRegisterProgram(g_gxm.patcher, p_ab_v,    &g_gxm.ab_vid) < 0)    return -11;
-    if (sceGxmShaderPatcherRegisterProgram(g_gxm.patcher, p_ab_f,    &g_gxm.ab_fid) < 0)    return -12;
+    const SceGxmProgram *p_clear_v     = (const SceGxmProgram *)clear_v_gxp;
+    const SceGxmProgram *p_clear_f     = (const SceGxmProgram *)clear_f_gxp;
+    const SceGxmProgram *p_ab_v        = (const SceGxmProgram *)alpha_blend_v_gxp;
+    const SceGxmProgram *p_ab_f        = (const SceGxmProgram *)alpha_blend_f_gxp;
+    const SceGxmProgram *p_ab_cutout_f = (const SceGxmProgram *)textured_alpha_none_f_gxp;
+    if (sceGxmShaderPatcherRegisterProgram(g_gxm.patcher, p_clear_v,     &g_gxm.clear_vid) < 0)     return -9;
+    if (sceGxmShaderPatcherRegisterProgram(g_gxm.patcher, p_clear_f,     &g_gxm.clear_fid) < 0)     return -10;
+    if (sceGxmShaderPatcherRegisterProgram(g_gxm.patcher, p_ab_v,        &g_gxm.ab_vid) < 0)        return -11;
+    if (sceGxmShaderPatcherRegisterProgram(g_gxm.patcher, p_ab_f,        &g_gxm.ab_fid) < 0)        return -12;
+    if (sceGxmShaderPatcherRegisterProgram(g_gxm.patcher, p_ab_cutout_f, &g_gxm.ab_cutout_fid) < 0) return -12;
 
     /* Clear shader programs */
     {
@@ -454,6 +458,10 @@ static int vita_gxm_init(const uint8_t font5x7[64][7]) {
         if (sceGxmShaderPatcherCreateVertexProgram(g_gxm.patcher, g_gxm.ab_vid, attrs, 3, &strm, 1, &g_gxm.ab_vp) < 0) return -17;
         if (sceGxmShaderPatcherCreateFragmentProgram(g_gxm.patcher, g_gxm.ab_fid,
                 SCE_GXM_OUTPUT_REGISTER_FORMAT_UCHAR4, SCE_GXM_MULTISAMPLE_NONE, NULL, p_ab_v, &g_gxm.ab_fp_opaque) < 0) return -18;
+        if (sceGxmShaderPatcherCreateFragmentProgram(g_gxm.patcher, g_gxm.ab_cutout_fid,
+                SCE_GXM_OUTPUT_REGISTER_FORMAT_UCHAR4, SCE_GXM_MULTISAMPLE_NONE, NULL, p_ab_v, &g_gxm.ab_fp_cutout) < 0) {
+            g_gxm.ab_fp_cutout = g_gxm.ab_fp_opaque;
+        }
 
         SceGxmBlendInfo bi;
         memset(&bi, 0, sizeof(bi));
@@ -693,7 +701,8 @@ static int gxm_get_or_upload_ds_tex(const uint8_t *ram, uint32_t texparam, uint3
     }
     uint32_t *dst = (uint32_t *)(g_gxm.tex_pool + pool_off);
     uint8_t has_holes = 0, has_semi = 0;
-    uint64_t alpha_cell_mask = 0ULL;
+    uint64_t hole_cell_mask = 0ULL;
+    uint64_t semi_cell_mask = 0ULL;
 
     int tw = ctx.tw, th = ctx.th;
     uint32_t cx_sh = 0, cy_sh = 0;
@@ -781,9 +790,14 @@ static int gxm_get_or_upload_ds_tex(const uint8_t *ram, uint32_t texparam, uint3
             }
             uint32_t a = argb >> 24;
             if (a < 250u) {
-                if (a == 0u) has_holes = 1;
-                else has_semi = 1;
-                alpha_cell_mask |= (1ULL << (cy_bit_row + (uint32_t)(tx >> cx_sh)));
+                uint64_t cbit = 1ULL << (cy_bit_row + (uint32_t)(tx >> cx_sh));
+                if (a == 0u) {
+                    has_holes = 1;
+                    hole_cell_mask |= cbit;
+                } else {
+                    has_semi = 1;
+                    semi_cell_mask |= cbit;
+                }
             }
             row[tx] = gxm_argb_to_abgr(argb);
         }
@@ -828,7 +842,8 @@ static int gxm_get_or_upload_ds_tex(const uint8_t *ram, uint32_t texparam, uint3
     e->has_semi_alpha  = has_semi;
     e->rep_s           = (uint8_t)ctx.rep_s;
     e->rep_t           = (uint8_t)ctx.rep_t;
-    e->alpha_cell_mask = alpha_cell_mask;
+    e->hole_cell_mask  = hole_cell_mask;
+    e->semi_cell_mask  = semi_cell_mask;
     e->pool_off        = pool_off;
 
     sceGxmTextureInitSwizzled(&e->tex, dst, SCE_GXM_TEXTURE_FORMAT_U8U8U8U8_ABGR, (uint32_t)tw, (uint32_t)th, 0);
@@ -861,10 +876,10 @@ static inline uint32_t gxm_pack_rgba_f(float r, float g, float b, uint32_t a) {
     return (a << 24) | (bi << 16) | (gi << 8) | ri;
 }
 
-static inline int gxm_tri_uv_touches_alpha(const GxmTexEntry *e,
-                                           float u0, float v0, float u1, float v1, float u2, float v2) {
-    if (e->alpha_cell_mask == 0ULL) return 0;
-    if (e->alpha_cell_mask == ~0ULL) return 1;
+static inline int gxm_tri_uv_touches_mask(const GxmTexEntry *e, uint64_t cell_mask,
+                                          float u0, float v0, float u1, float v1, float u2, float v2) {
+    if (cell_mask == 0ULL) return 0;
+    if (cell_mask == ~0ULL) return 1;
     float umin = u0, umax = u0, vmin = v0, vmax = v0;
     if (u1 < umin) umin = u1; else if (u1 > umax) umax = u1;
     if (u2 < umin) umin = u2; else if (u2 > umax) umax = u2;
@@ -896,7 +911,7 @@ static inline int gxm_tri_uv_touches_alpha(const GxmTexEntry *e,
     if (cy0 < 0) cy0 = 0; if (cy1 > 7) cy1 = 7;
     uint64_t xbits = ((1ULL << (cx1 - cx0 + 1)) - 1ULL) << cx0;
     for (int cy = cy0; cy <= cy1; cy++) {
-        if (e->alpha_cell_mask & (xbits << (cy * 8))) return 1;
+        if (cell_mask & (xbits << (cy * 8))) return 1;
     }
     return 0;
 }
@@ -941,15 +956,25 @@ static void psz_gx_hw_submit_tri(const uint8_t *ram, const GxVert *v0, const GxV
     float tu2 = (tex_slot >= 0) ? (v2->u * inv_tw) : 0.5f;
     float tv2 = (tex_slot >= 0) ? (v2->v * inv_th) : 0.5f;
 
-    /* Per-triangle 8x8 UV cell opacity check: solid body/armor/wall triangles sharing a cutout
-     * texture atlas promote straight to Pass 0 (opaque, Z-write ON) so water behind them is Z-rejected! */
-    uint8_t is_trans = (poly_alpha < 250u) ? 1u : 0u;
-    if (!is_trans && (has_holes || has_semi) && tex_slot >= 0) {
-        if (gxm_tri_uv_touches_alpha(&g_gxm.tex_cache[tex_slot], tu0, tv0, tu1, tv1, tu2, tv2)) {
+    /* 3-pass hardware SGX543 classification:
+     *  - pass_mode 0: opaque (Z-write ON, Blend OFF, ab_fp_opaque — early-Z HSR fast path)
+     *  - pass_mode 2: alpha-cutout (Z-write ON, Blend OFF, ab_fp_cutout — `if (a < 0.5) discard;`)
+     *                 keeps boardwalk planks (s02_1_hasib), fences, grass, capes in the hardware depth buffer
+     *                 so Pass 1 translucent water & underwater geometry are strictly hardware Z-tested!
+     *  - pass_mode 1: genuinely semi-transparent (poly_alpha < 250 or A3I5/A5I3 semi-alpha texels),
+     *                 back-to-front sorted with Blend ON (ab_fp_blend). */
+    uint8_t is_trans  = (poly_alpha < 250u) ? 1u : 0u;
+    uint8_t is_cutout = 0u;
+    if (!is_trans && tex_slot >= 0) {
+        const GxmTexEntry *te = &g_gxm.tex_cache[tex_slot];
+        if (has_semi && gxm_tri_uv_touches_mask(te, te->semi_cell_mask, tu0, tv0, tu1, tv1, tu2, tv2)) {
             is_trans = 1u;
+        } else if (has_holes && gxm_tri_uv_touches_mask(te, te->hole_cell_mask, tu0, tv0, tu1, tv1, tu2, tv2)) {
+            is_cutout = 1u;
         }
     }
-    /* Never write depth from blended Pass 1 quads (prevents transparent shadow/cutout corners from punching Z-holes) */
+    uint8_t pass_mode = is_trans ? 1u : (is_cutout ? 2u : 0u);
+    /* Never write depth from blended Pass 1 quads (prevents transparent shadow/VFX corners from punching Z-holes) */
     uint8_t depth_write = is_trans ? 0u : 1u;
     /* Subtle clip-space Z bias for DS equal-depth decals (bit 14) and ground blob shadows (trans + bit 11)
      * so shadows never Z-fight or vanish against sloped 24-bit S8D24 terrain triangles! */
@@ -1016,7 +1041,7 @@ static void psz_gx_hw_submit_tri(const uint8_t *ram, const GxVert *v0, const GxV
 
     if (g_gxm.build_b_cnt > 0) {
         GxmBatch *prev = &g_gxm.batches_build[g_gxm.build_b_cnt - 1];
-        if (prev->tex_slot == tex_slot && prev->pass_mode == 0u &&
+        if (prev->tex_slot == tex_slot && prev->pass_mode == pass_mode &&
             prev->depth_write == 1u && prev->first_vert + prev->vert_count == vbase) {
             prev->vert_count += 3u;
             return;
@@ -1025,7 +1050,7 @@ static void psz_gx_hw_submit_tri(const uint8_t *ram, const GxVert *v0, const GxV
     if (g_gxm.build_b_cnt < GXM_MAX_3D_BATCHES) {
         GxmBatch *b = &g_gxm.batches_build[g_gxm.build_b_cnt++];
         b->tex_slot    = tex_slot;
-        b->pass_mode   = 0u;
+        b->pass_mode   = pass_mode;
         b->depth_write = 1u;
         b->pad         = 0;
         b->first_vert  = vbase;
@@ -1211,15 +1236,21 @@ static void gxm_draw_3d_scene(float vp_xoff, float vp_xscale, float vp_yoff, flo
     sceGxmSetFrontDepthFunc(g_gxm.ctx, SCE_GXM_DEPTH_FUNC_LESS_EQUAL);
     sceGxmSetBackDepthFunc(g_gxm.ctx, SCE_GXM_DEPTH_FUNC_LESS_EQUAL);
 
-    /* Pass 0: Solid opaque polygons (Z-write ON, Blend OFF)
-     * Pass 1: Back-to-front depth-sorted cutout & translucent polygons (Z-test ON, Blend ON) */
-    for (int pass = 0; pass < 2; pass++) {
-        sceGxmSetFragmentProgram(g_gxm.ctx, pass == 0 ? g_gxm.ab_fp_opaque : g_gxm.ab_fp_blend);
+    /* Pass 0: Solid opaque polygons (Z-write ON, Blend OFF, early-Z HSR)
+     * Pass 2: Binary alpha-cutout polygons (Z-write ON, Blend OFF, hardware `discard` for a < 0.5)
+     * Pass 1: Back-to-front depth-sorted translucent polygons (Z-test ON, Blend ON) */
+    static const int kPassOrder[3] = { 0, 2, 1 };
+    for (int pi = 0; pi < 3; pi++) {
+        int pass = kPassOrder[pi];
+        SceGxmFragmentProgram *fp = (pass == 0) ? g_gxm.ab_fp_opaque
+                                  : (pass == 2) ? g_gxm.ab_fp_cutout
+                                                : g_gxm.ab_fp_blend;
+        sceGxmSetFragmentProgram(g_gxm.ctx, fp);
         int last_dw = -1;
         for (uint32_t bi = 0; bi < g_gxm.front_b_cnt; bi++) {
             const GxmBatch *b = &g_gxm.batches_front[bi];
             if ((int)b->pass_mode != pass) continue;
-            int dw = (pass == 0) ? 1 : (int)b->depth_write;
+            int dw = (pass != 1) ? 1 : (int)b->depth_write;
             if (dw != last_dw) {
                 SceGxmDepthWriteMode m = dw ? SCE_GXM_DEPTH_WRITE_ENABLED : SCE_GXM_DEPTH_WRITE_DISABLED;
                 sceGxmSetFrontDepthWriteEnable(g_gxm.ctx, m);

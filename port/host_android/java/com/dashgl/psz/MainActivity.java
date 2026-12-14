@@ -246,7 +246,7 @@ public class MainActivity extends Activity {
         } else {
             confirmSouth = (detectedStyle != 3); // Switch -> East confirm; Xbox/PS/Touch -> South confirm
         }
-        liveMenuWalk = prefs.getBoolean("live_menu_walk", false);
+        liveMenuWalk = prefs.getBoolean("live_menu_walk", true);
         camAutoFollow = prefs.getBoolean("cam_auto_follow", true);
         camRstickSens = prefs.getInt("cam_rstick_sens", 100);
         if (camRstickSens < 50 || camRstickSens > 200) camRstickSens = 100;
@@ -2448,9 +2448,9 @@ public class MainActivity extends Activity {
                         boolean isGrid = fmapHdr[1] != 0;
                         float hdrH = 24f, ftrH = 18f;
                         if (!isGrid) {
-                            float rw = 204f, rh = (rw * 96f) / 98f, inner = 10f;
+                            float rw = 216f, rh = (rw * 96f) / 98f, inner = 10f;
                             float pw = rw + inner * 2f, ph = hdrH + rh + ftrH + inner * 2f;
-                            float px = VW - pw - 12f, py = 10f;
+                            float px = (VW - pw) * 0.5f, py = (VH - ph) * 0.5f;
                             drawRoundBox(c, px, py, pw, ph, 5f,
                                     Color.argb(182, 8, 22, 48), Color.argb(220, 108, 208, 255), 1.6f);
                             drawRoundBox(c, px + 1f, py + 1f, pw - 2f, hdrH, 4f,
@@ -2484,7 +2484,7 @@ public class MainActivity extends Activity {
                             float contentH = Math.max(gridH, radH);
                             float pw = padX + paneGw + padX + radW + padX;
                             float ph = hdrH + padX + contentH + padX + ftrH;
-                            float px = VW - pw - 12f, py = 10f;
+                            float px = (VW - pw) * 0.5f, py = (VH - ph) * 0.5f;
                             float gx0 = px + padX + (paneGw - gridW) * 0.5f;
                             float gy0 = py + hdrH + padX + (contentH - gridH) * 0.5f;
 
