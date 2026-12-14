@@ -2034,6 +2034,10 @@ static int g_interact_pending = 0; /* >0 countdown frames after PC 'E' interact 
 static int g_confirm_south = 1;    /* 1 = Western Standard (South=Confirm+Interact), 0 = JP/Nintendo (East) */
 static int g_live_menu_walk = 1;   /* 1 = PSO/PSU-style analog walk while navigating open menus with D-Pad (ON by default) */
 static int g_ctx_slot = -1;        /* Action Palette slot currently holding contextual icon 0 (-1=none, 0=East, 1=South) */
+static u32 g_dev_exp_mult = 1u;    /* Local-only dev/test EXP multiplier (1, 5, 20, 100); defaults to 1 (retail) */
+static int g_dev_god_mode = 0;     /* Local-only dev/test infinite HP */
+static int g_dev_inf_pp = 0;       /* Local-only dev/test infinite PP */
+static int g_dev_raw_exp_bypass = 0;
 
 /* ============================================================================
  * 15 Character Save Slots (5 Pages x 3 Slots, 100% Retail 64 KiB Compatible)
@@ -3048,8 +3052,95 @@ static int psz_try_direct_dodge(u8 *s) {
     return FUN_0208f690(s, 0, 0, 0);
 }
 
+extern void FUN_0208d7e4(void *, u32, u32, u32, u32);
+
+/* Retail FUN_0203e228 (Player AddExp + LevelUp) with optional local-only dev EXP multiplier */
+u32 FUN_0203e228(char *s, u32 amount) {
+    u8 *prof = (u8 *)FUN_020870c4(FUN_02086e3c());
+    if (!prof) return 0u;
+    u8 *record = prof + 44;
+    if (!g_dev_raw_exp_bypass && g_dev_exp_mult > 1u && amount > 0u) {
+        u64 scaled = (u64)amount * (u64)g_dev_exp_mult;
+        if (scaled > 0x60f90au) scaled = 0x60f90au;
+        amount = (u32)scaled;
+    }
+    u32 exp = *(u32 *)record + amount;
+    if (exp > 0x60f90au) exp = 0x60f90au;
+    *(u32 *)record = exp;
+    u32 changed = 0u;
+    while (*(u32 *)record >= *(u32 *)(record + 4)) {
+        if (record[42] >= 100u) break;
+        record[42] = (u8)(record[42] + 1u);
+        if (s) {
+            void (**vt)(void *) = *(void (***)(void *))s;
+            if (vt && vt[65]) vt[65](s);
+            *(u16 *)(s + 334) = *(u16 *)(record + 12);
+            *(u16 *)(s + 336) = *(u16 *)(record + 14);
+        }
+        changed = (u32)record[42];
+    }
+    if (changed && s) {
+        FUN_0208d7e4(s + 588, *(u32 *)(s + 252), (u32)record[42], 0u, 16u);
+    }
+    return changed;
+}
+
+__attribute__((export_name("psz_port_set_dev_opts")))
+void psz_port_set_dev_opts(u32 exp_mult, u32 god_mode, u32 inf_pp) {
+    if (exp_mult < 1u) exp_mult = 1u;
+    if (exp_mult > 100u) exp_mult = 100u;
+    g_dev_exp_mult = exp_mult;
+    g_dev_god_mode = god_mode ? 1 : 0;
+    g_dev_inf_pp   = inf_pp ? 1 : 0;
+}
+
+__attribute__((export_name("psz_port_dev_action")))
+u32 psz_port_dev_action(u32 action) {
+    void *sm = FUN_02086e3c();
+    u8 *prof = sm ? (u8 *)FUN_020870c4(sm) : (u8 *)0;
+    char *pl = (char *)DAT_02108d04;
+    if (!prof) return 0u;
+    if (action == 1u || action == 2u) {
+        /* 1 = +1 Level, 2 = +5 Levels using real FUN_0203e228 stat recalc + HP/PP refill */
+        if (!pl) return 0u;
+        int steps = (action == 2u) ? 5 : 1;
+        g_dev_raw_exp_bypass = 1;
+        for (int i = 0; i < steps; i++) {
+            u8 *rec = prof + 44;
+            if (rec[42] >= 100u) break;
+            u32 cur = *(u32 *)rec;
+            u32 req = *(u32 *)(rec + 4);
+            u32 need = (req > cur) ? (req - cur) : 1u;
+            FUN_0203e228(pl, need);
+        }
+        g_dev_raw_exp_bypass = 0;
+        return (u32)prof[86];
+    } else if (action == 3u) {
+        /* +100,000 Meseta (clamped to 99,999,999) */
+        s32 m = *(s32 *)(prof + 52) + 100000;
+        if (m > 99999999) m = 99999999;
+        *(s32 *)(prof + 52) = m;
+        return (u32)m;
+    } else if (action == 4u) {
+        /* Refill HP & PP to max */
+        if (!pl) return 0u;
+        *(u16 *)(pl + 334) = *(u16 *)(prof + 56);
+        *(u16 *)(pl + 336) = *(u16 *)(prof + 58);
+        return 1u;
+    }
+    return 0u;
+}
+
 void FUN_020adb08(char *self) {
     u32 item[4];
+    if (self == (char *)DAT_02108d04 && (g_dev_god_mode || g_dev_inf_pp)) {
+        void *sm = FUN_02086e3c();
+        u8 *prof = sm ? (u8 *)FUN_020870c4(sm) : (u8 *)0;
+        if (prof) {
+            if (g_dev_god_mode) *(u16 *)(self + 334) = *(u16 *)(prof + 56);
+            if (g_dev_inf_pp)   *(u16 *)(self + 336) = *(u16 *)(prof + 58);
+        }
+    }
     if (psz_inline_shop_cam_active()) {
         g_dodge_pending = 0;
         return;
