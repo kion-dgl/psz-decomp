@@ -426,14 +426,95 @@ void FUN_02034c24(u8 *obj_mgr, void *stage_info) {
     if (col) FUN_02034528(mgr3d, 2, col, 0);
 }
 
-extern void FUN_020876c8(void);
+extern void  FUN_020876c8(void);
+extern void *FUN_02046ca4(void *, int, int);
+extern void  FUN_02048578(void *, int);
+extern int   FUN_0207f4b4(void *);
+extern int   FUN_0207f45c(void *, void *);
+extern void  FUN_02032dfc(void *, void *);
+extern void  FUN_020b47c8(int, int, void *, void *);
+extern void  FUN_0203666c(void *);
+extern u8    DAT_0211aa74[];
+extern u8    DAT_0211aa8c[];
+extern u8    DAT_0211aa9e[];
+extern void *DAT_0211a4e8;
+extern s32   DAT_0211a448[];
+extern s32   DAT_0211a498[];
+
+/* 0x020b45fc: Telepipe interaction reticle init + town/field return-Telepipe respawn */
+void FUN_020b45fc(void) {
+    u32 desc[25];
+    u32 stage_id = 0;
+    void *reticle;
+    FUN_0203666c(desc);
+    desc[21] = 7u;
+    reticle = FUN_02046ca4(desc, 5, 0);
+    *(void **)(DAT_0211aa74 + 8) = reticle;
+    if (reticle) FUN_02048578(reticle, 0);
+    FUN_020316e8(&stage_id, (u8 *)DAT_02108c64 + 20);
+    if (*(void **)(DAT_0211aa74 + 20) == (void *)0 && FUN_0207f4b4(DAT_0211aa9e)) {
+        int mode = -1;
+        s32 state[5];
+        FUN_02032dfc(state, DAT_02108c64);
+        if (FUN_0206d36c(state, &mode)) {
+            if (mode == 1) {
+                s32 *tp_pos = (s32 *)DAT_0211aa8c;
+                s32 saved[3];
+                s32 zero[3] = { 0, 0, 0 };
+                saved[0] = tp_pos[0];
+                saved[1] = tp_pos[1];
+                saved[2] = tp_pos[2];
+                FUN_020b47c8(*(s32 *)(DAT_0211aa74 + 36), (int)*(u16 *)(DAT_0211aa74 + 40), zero, DAT_0211aa9e);
+                tp_pos[0] = saved[0];
+                tp_pos[1] = saved[1];
+                tp_pos[2] = saved[2];
+            }
+        } else if (FUN_0207f45c(DAT_0211aa9e, &stage_id)) {
+            FUN_020b47c8(*(s32 *)(DAT_0211aa74 + 36), (int)*(u16 *)(DAT_0211aa74 + 40), DAT_0211aa8c, DAT_0211aa9e);
+        }
+    }
+}
+
+/* 0x0208086c -> 0x020807d8: Allocate 4x28B Photon Art / Charged Attack bullet-slot table (DAT_0211a4e8) */
+void FUN_0208086c(void) {
+    if (DAT_0211a4e8 == (void *)0) {
+        u8 *p = (u8 *)FUN_020ba894(112u);
+        if (p) {
+            int i;
+            for (i = 0; i < 4; i++) {
+                u8 *rec = p + i * 28;
+                *(u32 *)(rec + 0) = 0u;
+                *(u32 *)(rec + 4) = 0u;
+                rec[23] = 0xffu;
+                rec[19] = 0xffu;
+                rec[20] = 0u;
+                rec[21] = 0u;
+            }
+        }
+        DAT_0211a4e8 = p;
+    }
+}
+
+/* 0x0207a228: Reset per-player effect/element slot table (0x0211a448 / 0x0211a498) */
+void FUN_0207a228(void) {
+    int i, j;
+    for (i = 0; i < 4; i++) {
+        for (j = 0; j < 5; j++) {
+            DAT_0211a448[i * 5 + j] = -1;
+            DAT_0211a498[i * 5 + j] = 0;
+        }
+    }
+}
 
 void FUN_0204f308(void *eff) {
     (void)eff;
     void *a = FUN_0204a580();
     if (a) FUN_0204a4f0(a);
     FUN_020b3d54(FUN_020b3d04());
+    FUN_020b45fc();
+    FUN_0208086c();
     FUN_020a9040();
+    FUN_0207a228();
     a = FUN_0204a580();
     if (a) *(u32 *)((u8 *)a + 96) = 0;
 }
@@ -1991,6 +2072,112 @@ void FUN_020703e0(u8 *self) {
     *(s32 *)(eff + 72) = 20;
     *(s32 *)(eff + 76) = -1;
     FUN_02046d94(eff, 0, 0);
+}
+
+/* 0x020707fc -> 0x020707b8: Deferred mid-mission weapon switch / equip model + VFX callback */
+extern void  FUN_0203a6f8(void *, void *);
+extern int   FUN_0203b6c4(void *);
+extern void  FUN_0204f0c4(int, void *, int);
+
+void FUN_020707fc(u8 *self) {
+    if (!self) return;
+    FUN_0203a6f8(self, self + 0x180);
+    if (FUN_0203b6c4(self) == 0) {
+        *(u32 *)(self + 0x240) = 24u;
+    }
+    if (FUN_02085880(*(s32 *)(self + 0xfc)) == 1) {
+        FUN_0204f0c4(*(s32 *)(self + 0xfc), self + 0x180, 0);
+    }
+}
+
+/* 0x0207096c -> 0x020708e8: Deferred Trap placement callback (Heal/Heat/Ice/Light Traps) */
+extern void *FUN_0206f750(void *, const void *);
+extern void  FUN_02031270(void *, int, int, void *);
+
+void FUN_0207096c(u8 *self, u32 option) {
+    u8 buf[100];
+    s32 slot_copy[5];
+    u8 *stage_mgr;
+    if (!self) return;
+    self[0x148] = (u8)option;
+    FUN_0206f750(buf, self + 0x24);
+    stage_mgr = (u8 *)DAT_02108c64;
+    if (!stage_mgr) return;
+    slot_copy[0] = *(s32 *)(stage_mgr + 0x24);
+    slot_copy[1] = *(s32 *)(stage_mgr + 0x28);
+    slot_copy[2] = *(s32 *)(stage_mgr + 0x2c);
+    slot_copy[3] = *(s32 *)(stage_mgr + 0x30);
+    slot_copy[4] = *(s32 *)(stage_mgr + 0x34);
+    if (FUN_0206d36c(slot_copy, (void *)0) != 0) return;
+    if ((s8)buf[0x20] != 2) return;
+    if (DAT_02108c58) {
+        s32 pos[3];
+        pos[0] = *(s32 *)(self + 0x9c);
+        pos[1] = *(s32 *)(self + 0xa0);
+        pos[2] = *(s32 *)(self + 0xa4);
+        FUN_02031270(DAT_02108c58, *(s32 *)(self + 0xfc), (s32)(s8)self[0x148], pos);
+    }
+}
+
+/* 0x020b5564: Deferred Rifle PA #3 shockwave burst hitbox callback (scheduled by FUN_020b551c) */
+extern void *FUN_02047ae8(void *);
+extern void *FUN_0204fc0c(int, void *, void *, int);
+
+void FUN_020b5564(s32 owner, s32 rate) {
+    char *actor = (char *)FUN_0204daa8(owner);
+    s32 pos[3];
+    u32 desc[13];
+    if (!actor) return;
+    FUN_020345f0(pos, (s32 *)(actor + 0x9c));
+    FUN_02047ae8(desc);
+    desc[0] = (u32)owner;
+    desc[3] = 7u;
+    FUN_0204fc0c(rate, desc, pos, 1 << 14);
+}
+
+/* 0x020b55ec: Deferred Mechgun PA #2 16-shot bullet barrage callback (scheduled by FUN_020b559c) */
+extern void  FUN_020b4b30(void *, void *);
+extern u32   FUN_0204630c(int, void *);
+extern int   FUN_02084684(int, void *, void *);
+extern int   FUN_0204260c(void *, u32, void *, void *);
+extern void  FUN_0204a8fc(void *, void *, void *, void *);
+extern u16   FUN_0205c9e4(int, int);
+extern void *FUN_02048d20(int, void *, u32, int, u32, u32, int, int);
+
+void FUN_020b55ec(s32 owner, s32 hand) {
+    u32 bone = (hand == 1) ? 5u : 8u;
+    u8 item_rec[16];
+    void *model = (void *)0;
+    char *actor = (char *)FUN_0204daa8(owner);
+    u32 kind, param;
+    u8 key[4];
+    u8 info[24];
+    s32 dur = 0;
+    int i;
+    for (i = 0; i < 16; i++) item_rec[i] = 0;
+    if (actor) {
+        void *comp = *(void **)(actor + 0x1b0);
+        if (comp) FUN_020b4b30(comp, item_rec);
+        model = *(void **)(actor + 0x8c);
+    }
+    kind = (u32)item_rec[1];
+    param = FUN_0204630c(owner, item_rec);
+    key[0] = item_rec[0]; key[1] = item_rec[1]; key[2] = item_rec[2]; key[3] = item_rec[3];
+    if (FUN_02084684(owner, key, info) != 0) {
+        dur = (s32)((u32)info[8] << 9);
+    }
+    if (model) {
+        s32 mat[12];
+        s32 rot[9];
+        s32 axis[3];
+        s32 out[3];
+        u32 angle;
+        FUN_0204260c(model, bone, mat, rot);
+        axis[0] = 4096; axis[1] = 0; axis[2] = 0;
+        FUN_0204a8fc(out, mat, rot, axis);
+        angle = (u32)FUN_0205c9e4(out[0] - mat[9], out[2] - mat[11]);
+        FUN_02048d20((int)kind, out, angle, owner, param, 7u, dur, 1);
+    }
 }
 
 /* Ghidra-missed Technique / Effect 3D VFX & SFX callbacks */

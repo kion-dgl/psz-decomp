@@ -806,10 +806,19 @@ void FUN_overlay_14__02121484(void) {
         /* 15 Character Save Slots (5 pages x 3 slots): L / R switches pages on Select File (pid==0) */
         if (*(s32 *)(g + 12) == 0 && ov14_can_accept_input(DAT_overlay_14__02122198)) {
             extern s32 psz_ov14_poll_save_page_switch(void);
+            extern void FUN_overlay_14__021205c8(void *);
             if (psz_ov14_poll_save_page_switch()) {
                 void (**vt_old)(void *) = *(void (***)(void *))page;
                 void *cv = FUN_overlay_14__02120078();
-                if (cv) FUN_overlay_14__02120574(cv);
+                if (cv) {
+                    /* Destroy previous page's cached 3D character models (cv+0x40[0..2]) and
+                     * reset cur_id (cv+0x4c) so slots 4..15 load their own 3D previews instead
+                     * of reusing Page 1's cached models or hiding them completely. */
+                    FUN_overlay_14__021205c8(cv);
+                    FUN_overlay_14__02120574(cv);
+                    ((u32 *)cv)[19] = ~0u;
+                    ((u32 *)cv)[36] = 0u;
+                }
                 if (vt_old && vt_old[5]) vt_old[5](page);
                 *(void **)(g + 16) = ov14_create_page(0, 0);
                 *(s32 *)(g + 12) = 0;

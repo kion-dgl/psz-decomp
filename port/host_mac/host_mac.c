@@ -3746,6 +3746,7 @@ int psz_app_main(int argc, char **argv) {
             else if (strcmp(vm, "charcreate_race2") == 0) env.verify_mode = 13;
             else if (strcmp(vm, "inlineshop") == 0) env.verify_mode = 14;
             else if (strcmp(vm, "bossmagic") == 0) env.verify_mode = 15;
+            else if (strcmp(vm, "v093") == 0) env.verify_mode = 16;
             else { fprintf(stderr, "[host] Unknown --verify suite: %s\n", vm); return 2; }
         } else if (strcmp(argv[i], "--timeout") == 0 && i + 1 < argc) {
 #ifndef _WIN32
@@ -4160,7 +4161,7 @@ int psz_app_main(int argc, char **argv) {
     HOST_LOG("[host] Runtime relocator patched %u internal data/vtable/dispatch pointers.\n", patched);
     env.arm9_arena_ptr = w2c_psz__game_psz_port_arena_ptr(game, 0);
 
-    rl_ach_set_info("psz-decomp", "0.9.2");
+    rl_ach_set_info("psz-decomp", "0.9.3");
     if (rl_ach_init("nds", psz_ach_read_ds_ram, &env)) {
         HOST_LOG("[ach] Connected to RecompLauncher Achievements.\n");
     }
