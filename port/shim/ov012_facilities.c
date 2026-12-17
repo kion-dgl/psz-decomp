@@ -1963,8 +1963,14 @@ extern void *FUN_0203955c(void *);
 extern void *FUN_02045990(void *, const void *);
 extern void  FUN_0209bf08(void *, int);
 extern void *FUN_02031c98(void *);
+extern void *FUN_02031cb8(void *, int, int);
 extern int   FUN_02032208(void *, int, int, int, int);
 extern void *FUN_020942dc(void *, int);
+extern void  FUN_02094338(void *, void *);
+extern void *FUN_02078cb8(void);
+extern int   FUN_020b025c(void *, void *);
+extern int   FUN_0209ca50(void *, void *, int);
+extern void  FUN_02080068(void *, void *);
 extern void  FUN_overlay_12__021321f4(void *);
 extern void  FUN_overlay_12__02134784(u32);
 extern u32   FUN_overlay_12__02134214(void);
@@ -2010,7 +2016,8 @@ enum {
     IDLG_ACT_STORAGE_MOVE    = 5,
     IDLG_ACT_QUEST_ACCEPT    = 6,
     IDLG_ACT_QUEST_CANCEL    = 7,
-    IDLG_ACT_ENEMY_FORGE     = 8
+    IDLG_ACT_ENEMY_FORGE     = 8,
+    IDLG_ACT_QUEST_REPORT    = 9
 };
 
 typedef struct {
@@ -2137,8 +2144,18 @@ static s32 ishop_dist_xz(s32 ax, s32 az, s32 bx, s32 bz) {
     return (s32)ishop_isqrt64((u64)(dx * dx + dz * dz));
 }
 
+static int ishop_has_pending_quest(void) {
+    s32 *pend = (s32 *)FUN_02078cb8();
+    return (pend && pend[2] >= 0) ? 1 : 0;
+}
+
 static const char *ishop_greeting(int mode) {
-    if (mode == 0) return "Welcome to the Hunters Guild! Select a quest or explore Free Field.";
+    if (mode == 0) {
+        if (ishop_has_pending_quest()) {
+            return "Quest complete! Select 'Report Quest Complete' to claim your reward.";
+        }
+        return "Welcome to the Hunters Guild! Select a quest or explore Free Field.";
+    }
     if (mode == 1) return "Welcome to Item Storage! Store or retrieve gear from your trunks.";
     if (mode == 2) return "Welcome to the Weapon & Armor Shop! Browse Weapons, Armor, or Units.";
     if (mode == 3) return "Welcome to the Item Shop! Stock up before heading out.";
@@ -2151,7 +2168,10 @@ static const char *ishop_greeting(int mode) {
 }
 
 static int ishop_root_count(int mode) {
-    if (mode == 0) return (*(s32 *)(DAT_0211a3c4 + 8) >= 0) ? 3 : 2;
+    if (mode == 0) {
+        if (ishop_has_pending_quest()) return 1;
+        return (*(s32 *)(DAT_0211a3c4 + 8) >= 0) ? 3 : 2;
+    }
     if (mode == 1) return 4;
     if (mode == 4) return 2;
     return 2;
@@ -3237,6 +3257,17 @@ void psz_inline_shop_tick(void) {
                     ishop_begin_exit();
                     return;
                 }
+            } else if (act == IDLG_ACT_QUEST_REPORT) {
+                if (ishop_has_pending_quest()) {
+                    /* Run retail quest completion & reward grant (FUN_02080068 -> FUN_02078504)
+                     * synchronously while quest_counter_single.rel is still loaded in FUN_02031a74()! */
+                    FUN_02080068((void *)0, (void *)0);
+                    FUN_020c193c(6u, 7u, 0, 0u, -1);
+                    g_inline_shop.toast_ticks = 150;
+                    shop_copy_clean(g_inline_shop.toast_text, (int)sizeof(g_inline_shop.toast_text),
+                                    "Quest complete! Rewards claimed.");
+                    g_inline_shop.root_cursor = 0;
+                }
             } else if (act == IDLG_ACT_QUEST_CANCEL) {
                 if (*(s32 *)(DAT_0211a3c4 + 8) >= 0) {
                     FUN_02033400(DAT_02108c68, 7);
@@ -3308,7 +3339,62 @@ void psz_inline_shop_tick(void) {
                 g_inline_shop.storage_tab = ishop_pick_storage_tab(is_dep);
                 g_inline_shop.phase = INLINE_STORAGE_LIST;
             } else if (g_inline_shop.mode == 0) {
-                if (g_inline_shop.root_cursor == 2) {
+                if (ishop_has_pending_quest()) {
+                    u8 *sm = (u8 *)FUN_02086e3c();
+                    u8 *pend = (u8 *)FUN_02078cb8();
+                    void *mission = pend ? FUN_02031cb8(FUN_02031a74(), *(s32 *)(pend + 8), (int)(s8)pend[12]) : (void *)0;
+                    s32 rew_meseta = 0;
+                    int rew_cnt = 0;
+                    char rbuf[128];
+                    int rp = shop_append_str(rbuf, (int)sizeof(rbuf), 0, "Report quest complete?");
+                    if (mission) {
+                        u8 *reward = (u8 *)FUN_020942dc(mission, (int)(s8)pend[13]);
+                        if (reward) {
+                            u8 *list = *(u8 **)(reward + 4);
+                            int cnt = (int)reward[8];
+                            int ri;
+                            if (cnt > 4) cnt = 4;
+                            rew_meseta = *(s32 *)reward;
+                            /* Retail inventory check (FUN_overlay_12__02136600 / 021366d4): block if pack full */
+                            if (list && cnt > 0 && sm) {
+                                for (ri = 0; ri < cnt; ri++) {
+                                    u8 item[16];
+                                    FUN_02094338(item, list + 12 * ri);
+                                    if (FUN_020b025c(sm + 16, item) == 0) {
+                                        FUN_020c193c(0u, 5u, 0, 0u, -1);
+                                        ishop_show_info("Your pack is full! Make space before reporting this quest.");
+                                        return;
+                                    }
+                                }
+                            }
+                            if (rew_meseta > 0 || (list && cnt > 0)) {
+                                rp = shop_append_str(rbuf, (int)sizeof(rbuf), rp, " Reward: ");
+                                if (rew_meseta > 0) {
+                                    rp = shop_append_int(rbuf, (int)sizeof(rbuf), rp, rew_meseta);
+                                    rp = shop_append_str(rbuf, (int)sizeof(rbuf), rp, " M");
+                                    rew_cnt++;
+                                }
+                                if (list && cnt > 0) {
+                                    for (ri = 0; ri < cnt; ri++) {
+                                        u8 item[16];
+                                        char iname[32];
+                                        FUN_02094338(item, list + 12 * ri);
+                                        iname[0] = '\0';
+                                        if (FUN_0209ca50(iname, item, 1) && iname[0]) {
+                                            if (rew_cnt > 0) rp = shop_append_str(rbuf, (int)sizeof(rbuf), rp, ", ");
+                                            rp = shop_append_str(rbuf, (int)sizeof(rbuf), rp, iname);
+                                            rew_cnt++;
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+                    g_inline_shop.dlg_mode = 2;
+                    g_inline_shop.dlg_cursor = 0;
+                    g_inline_shop.dlg_action = IDLG_ACT_QUEST_REPORT;
+                    shop_copy_clean(g_inline_shop.dlg_text, (int)sizeof(g_inline_shop.dlg_text), rbuf);
+                } else if (g_inline_shop.root_cursor == 2) {
                     g_inline_shop.dlg_mode = 2;
                     g_inline_shop.dlg_cursor = 0;
                     g_inline_shop.dlg_action = IDLG_ACT_QUEST_CANCEL;
@@ -3857,11 +3943,16 @@ void psz_inline_shop_query_ui(PszShopUiState *out) {
         out->view_mode = 1;
         out->root_cursor = g_inline_shop.root_cursor;
         if (fm == 0) {
-            int has_q = (*(s32 *)(DAT_0211a3c4 + 8) >= 0) ? 1 : 0;
-            out->root_count = has_q ? 3 : 2;
-            shop_copy_clean(out->root_labels[0], (int)sizeof(out->root_labels[0]), "Accept Quest");
-            shop_copy_clean(out->root_labels[1], (int)sizeof(out->root_labels[1]), "Free Field");
-            if (has_q) shop_copy_clean(out->root_labels[2], (int)sizeof(out->root_labels[2]), "Cancel Active Quest");
+            if (ishop_has_pending_quest()) {
+                out->root_count = 1;
+                shop_copy_clean(out->root_labels[0], (int)sizeof(out->root_labels[0]), "Report Quest Complete");
+            } else {
+                int has_q = (*(s32 *)(DAT_0211a3c4 + 8) >= 0) ? 1 : 0;
+                out->root_count = has_q ? 3 : 2;
+                shop_copy_clean(out->root_labels[0], (int)sizeof(out->root_labels[0]), "Accept Quest");
+                shop_copy_clean(out->root_labels[1], (int)sizeof(out->root_labels[1]), "Free Field");
+                if (has_q) shop_copy_clean(out->root_labels[2], (int)sizeof(out->root_labels[2]), "Cancel Active Quest");
+            }
         } else if (fm == 1) {
             int p_used = (sm && FUN_02087138(sm) != 0) ? FUN_020b0494(sm + 28) : 0;
             int j_used = (sm && FUN_02087138(sm) != 0) ? FUN_020b0494(sm + 40) : 0;

@@ -15,9 +15,9 @@
 
 #include "wasm-rt.h"
 
-/* Reserve a modest 32 MiB newlib heap so the remaining ~220+ MiB User RW RAM
- * is cleanly available for the 128 MiB DS linear memory block. */
-unsigned int _newlib_heap_size_user = 32u * 1024u * 1024u;
+/* Reserve a 64 MiB newlib heap (in High-Memory Mode ATTRIBUTE2=12 we have ~330 MiB
+ * User RW RAM, leaving plenty of room for the 128 MiB DS linear block + dedicated BGM memblock). */
+unsigned int _newlib_heap_size_user = 64u * 1024u * 1024u;
 
 WASM_RT_THREAD_LOCAL uint32_t wasm_rt_call_stack_depth = 0;
 

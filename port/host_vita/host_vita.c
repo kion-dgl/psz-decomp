@@ -3226,17 +3226,74 @@ static void aud_unlock(void) { if (g_aud_mtx >= 0) sceKernelUnlockMutex(g_aud_mt
 
 void w2c_env_psz_host_snd_init(struct w2c_env *env) { (void)env; aud_lock(); psz_audio_init_state(); aud_unlock(); }
 
+static SceUID   s_bgm_sdat_uid = -1;
+static uint8_t *s_bgm_sdat_buf = NULL;
+static uint32_t s_bgm_sdat_len = 0;
+
 u32 w2c_env_psz_host_snd_open_sdat(struct w2c_env *env, u32 slot, u32 path_ptr) {
     const char *raw = (const char *)mem_ptr(env, path_ptr);
     if (!raw || slot >= PSZ_AUDIO_MAX_SDATS) return 0;
     const char *path = raw;
     if (path[0] == 'r' && path[1] == 'o' && path[2] == 'm' && path[3] == ':') path += 4;
     while (*path == '/') path++;
+
+    /* Fast path: exact same SDAT already active in this slot (0 mallocs, 0 SD reads) */
+    aud_lock();
+    if (g_audio.sdats[slot].loaded && strcmp(g_audio.sdats[slot].path, path) == 0) {
+        g_audio.cur_sdat = (int)slot;
+        aud_unlock();
+        return 1u;
+    }
+    aud_unlock();
+
     int fid = nds_fnt_find_file_id(env, path);
     uint32_t fo = 0, fl = 0;
     if (fid < 0 || !rom_fid_bounds(env, (uint32_t)fid, &fo, &fl) || fl < 64) return 0;
+
+    /* Pin the 16.3 MiB main sound_data_bgm.sdat once in its own dedicated Vita USER_RW
+     * memblock outside newlib heap! Prevents 16 MiB malloc fragmentation/OOM when switching
+     * back from field stage SDATs to boss fights (Octo Diablo) or Dairon City, and makes
+     * every subsequent switch instant (0 ms, 0 SD I/O)! */
+    if (strcmp(path, "sound/sound_data_bgm.sdat") == 0) {
+        if (!s_bgm_sdat_buf) {
+            uint32_t alloc_sz = (fl + 4095u) & ~4095u;
+            SceUID uid = sceKernelAllocMemBlock("psz_bgm_sdat", SCE_KERNEL_MEMBLOCK_TYPE_USER_RW, alloc_sz, NULL);
+            if (uid >= 0) {
+                void *base = NULL;
+                if (sceKernelGetMemBlockBase(uid, &base) >= 0 && base) {
+                    vita_rom_read(env, fo, base, fl);
+                    s_bgm_sdat_uid = uid;
+                    s_bgm_sdat_buf = (uint8_t *)base;
+                    s_bgm_sdat_len = fl;
+                } else {
+                    sceKernelFreeMemBlock(uid);
+                }
+            }
+        }
+        if (s_bgm_sdat_buf && s_bgm_sdat_len == fl) {
+            aud_lock();
+            int ok = psz_audio_load_sdat_mem((int)slot, path, s_bgm_sdat_buf, fl, 0);
+            aud_unlock();
+            return ok ? 1u : 0u;
+        }
+    }
+
     uint8_t *buf = (uint8_t *)malloc(fl);
-    if (!buf) return 0;
+    if (!buf) {
+        /* Fallback: stop all players/voices on this slot and free its old SDAT first */
+        aud_lock();
+        psz_audio_stop_handle(0xFFFFFFE0u | (slot & 7u), 0);
+        for (int v = 0; v < PSZ_AUDIO_MAX_VOICES; v++) {
+            if (g_audio.voices[v].active && g_audio.voices[v].sdat_slot == (int)slot) {
+                g_audio.voices[v].active = 0;
+                g_audio.voices[v].wave = NULL;
+            }
+        }
+        psz_audio_free_sdat(&g_audio.sdats[slot]);
+        aud_unlock();
+        buf = (uint8_t *)malloc(fl);
+        if (!buf) return 0;
+    }
     vita_rom_read(env, fo, buf, fl);
     aud_lock();
     int ok = psz_audio_load_sdat_mem((int)slot, path, buf, fl, 1);
