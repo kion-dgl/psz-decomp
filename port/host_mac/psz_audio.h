@@ -272,6 +272,7 @@ typedef struct {
     int8_t   pitch_bend; /* -128..127 */
     uint8_t  bend_range; /* semitones, default 2 */
     uint8_t  note_wait;
+    uint8_t  note_finish_wait; /* NitroSDK track flag 0x10: wait until active voice finishes (dur == 0 one-shot SFX) */
     uint8_t  tie;
     uint8_t  porta_key;
     uint8_t  porta_key_set;
@@ -730,7 +731,7 @@ static inline void psz_voice_setup_sweep(PszVoice *vc, const PszSeqPlayer *pl, P
 }
 
 /* ---- Voice Allocation & Trigger ---- */
-static void psz_audio_trigger_note(int pidx, int tidx, uint8_t note, uint8_t vel, uint32_t dur_ticks) {
+static void psz_audio_trigger_note(int pidx, int tidx, uint8_t note, uint8_t vel, int dur_ticks) {
     PszSeqPlayer *pl = &g_audio.players[pidx];
     PszTrack *tr = &pl->tracks[tidx];
     PszSdat *sd = &g_audio.sdats[pl->sdat_slot];
@@ -747,7 +748,7 @@ static void psz_audio_trigger_note(int pidx, int tidx, uint8_t note, uint8_t vel
         for (int i = 0; i < PSZ_AUDIO_MAX_VOICES; i++) {
             PszVoice *ev = &g_audio.voices[i];
             if (ev->active && ev->player_idx == pidx && ev->track_idx == tidx && ev->env_stage < 3) {
-                psz_voice_setup_sweep(ev, pl, tr, play_note, dur_ticks);
+                psz_voice_setup_sweep(ev, pl, tr, play_note, (uint32_t)(dur_ticks > 0 ? dur_ticks : 0));
                 ev->note = (uint8_t)play_note;
                 ev->vel = vel;
                 ev->base_step = psz_voice_calc_base_step(ev->type, ev->wave, play_note, ev->base_note);
@@ -797,7 +798,9 @@ static void psz_audio_trigger_note(int pidx, int tidx, uint8_t note, uint8_t vel
     vc->note = (uint8_t)play_note;
     vc->vel  = vel;
     vc->inst_pan = ip.pan;
-    vc->gate_ticks = tr->tie ? -1 : (int)dur_ticks;
+    /* Retail ARM7 SSEQ (0x02389150): tie OR dur <= 0 sets gate_ticks = -1 so one-shot
+     * SFX samples (like SE_PLAYER_PICKUP: 3c 7f 00 ff) play their full waveform naturally! */
+    vc->gate_ticks = (tr->tie || dur_ticks <= 0) ? -1 : dur_ticks;
 
     int atk = (tr->ov_atk >= 0) ? tr->ov_atk : ip.atk;
     int dec = (tr->ov_dec >= 0) ? tr->ov_dec : ip.dec;
@@ -815,7 +818,7 @@ static void psz_audio_trigger_note(int pidx, int tidx, uint8_t note, uint8_t vel
         vc->env_val = -92544; /* -72.3 dB * 128 */
     }
 
-    psz_voice_setup_sweep(vc, pl, tr, play_note, dur_ticks);
+    psz_voice_setup_sweep(vc, pl, tr, play_note, (uint32_t)(dur_ticks > 0 ? dur_ticks : 0));
     vc->base_step = psz_voice_calc_base_step(ip.type, wv, play_note, ip.base_note);
     vc->step = vc->base_step;
 }
@@ -877,13 +880,26 @@ static void sseq_step_track(int pidx, int tidx) {
     uint32_t sz = pl->seq_size;
 
     if (!tr->active) return;
+    /* Retail ARM7 SSEQ NOTE_FINISH_WAIT (track flag 0x10): pause track until active voice finishes */
+    if (tr->note_finish_wait) {
+        int has_voice = 0;
+        for (int vi = 0; vi < PSZ_AUDIO_MAX_VOICES; vi++) {
+            PszVoice *ev = &g_audio.voices[vi];
+            if (ev->active && ev->player_idx == pidx && ev->track_idx == tidx) {
+                has_voice = 1;
+                break;
+            }
+        }
+        if (has_voice) return;
+        tr->note_finish_wait = 0;
+    }
     if (tr->wait > 0) {
         tr->wait--;
         if (tr->wait > 0) return;
     }
 
     int guard = 0;
-    while (tr->active && tr->wait == 0 && tr->pc < sz && guard++ < 256) {
+    while (tr->active && tr->wait == 0 && !tr->note_finish_wait && tr->pc < sz && guard++ < 256) {
         int use_rand = 0;
         int use_var  = 0;
         int use_if   = 0;
@@ -950,9 +966,15 @@ static void sseq_step_track(int pidx, int tidx) {
             uint8_t vel = d[tr->pc++];
             int dur = 0;
             READ_ARG(0, dur);
-            if (dur < 1) dur = 1;
-            psz_audio_trigger_note(pidx, tidx, op, vel, (uint32_t)dur);
-            if (tr->note_wait) tr->wait = (uint32_t)dur;
+            psz_audio_trigger_note(pidx, tidx, op, vel, dur);
+            if (tr->note_wait) {
+                if (dur > 0) {
+                    tr->wait = (uint32_t)dur;
+                } else {
+                    tr->wait = 0;
+                    tr->note_finish_wait = 1;
+                }
+            }
         } else if (op == 0x80) { /* Wait */
             int w = 0;
             READ_ARG(0, w);

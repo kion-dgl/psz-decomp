@@ -2170,9 +2170,9 @@ static void pump_input_and_render(struct w2c_env *env) {
                             SDL_Rect dst_hp  = { r_main.x + pad, r_main.y + pad, bw_w, bw_h };
                             SDL_Rect src_pal = { 128, 2, 128, 58 };
                             SDL_Rect dst_pal = { r_main.x + r_main.w - bw_w - pad, r_main.y + r_main.h - bw_h - pad, bw_w, bw_h };
-                            int rw = (r_main.w * 138) / 960;
-                            int rh = (rw * 94) / 91;
-                            SDL_Rect src_rad = { 128, 98, 91, 94 };
+                            int rw = (r_main.w * 144) / 960;
+                            int rh = (rw * 96) / 98;
+                            SDL_Rect src_rad = { 128, 96, 98, 96 };
                             SDL_Rect dst_rad = { r_main.x + r_main.w - rw - pad, r_main.y + pad, rw, rh };
                             /* Query live SELECT Map overlay state so we can hide the redundant corner radar when expanded */
                             PszFieldMapState fm_hud;
@@ -3707,6 +3707,7 @@ int psz_app_main(int argc, char **argv) {
     env.hud_prompts = 1;                 /* Show CC0 PlayStation/Xbox/Switch/KB HUD prompts */
     env.controller_style = PSZ_CTRL_AUTO;
     env.confirm_south = 1;
+    env.live_menu_walk = 1; /* PSO/PSU-style analog walk while navigating open menus with D-Pad */
     env.setup_complete = 0;
     env.res_scale = 2;    /* Default 2x HD 3D resolution on desktop (F6 cycles 1x..4x) */
     env.fps_mode = 60;    /* Default 60 FPS interpolated at 1.0x speed */
@@ -3745,6 +3746,7 @@ int psz_app_main(int argc, char **argv) {
             else if (strcmp(vm, "charcreate_race2") == 0) env.verify_mode = 13;
             else if (strcmp(vm, "inlineshop") == 0) env.verify_mode = 14;
             else if (strcmp(vm, "bossmagic") == 0) env.verify_mode = 15;
+            else if (strcmp(vm, "v093") == 0) env.verify_mode = 16;
             else { fprintf(stderr, "[host] Unknown --verify suite: %s\n", vm); return 2; }
         } else if (strcmp(argv[i], "--timeout") == 0 && i + 1 < argc) {
 #ifndef _WIN32
@@ -4159,7 +4161,7 @@ int psz_app_main(int argc, char **argv) {
     HOST_LOG("[host] Runtime relocator patched %u internal data/vtable/dispatch pointers.\n", patched);
     env.arm9_arena_ptr = w2c_psz__game_psz_port_arena_ptr(game, 0);
 
-    rl_ach_set_info("psz-decomp", "0.9.2");
+    rl_ach_set_info("psz-decomp", "0.9.3");
     if (rl_ach_init("nds", psz_ach_read_ds_ram, &env)) {
         HOST_LOG("[ach] Connected to RecompLauncher Achievements.\n");
     }

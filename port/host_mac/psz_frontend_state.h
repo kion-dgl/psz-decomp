@@ -358,7 +358,7 @@ static inline psz_u32_t psz_studio_bg_pixel(int hx, int hy, int w, int h, int st
 /* Pixel-exact silhouette test for DS Engine B (256x192) live Field HUD[0] widgets:
  *  - Widget 1 (HP/PP/Lv/PB plate):  x=0..127,   y=2..59  (128x58)
  *  - Widget 2 (Action Palette + R): x=128..255, y=2..59  (128x58, with exact right V-notch)
- *  - Widget 3 (Minimap Radar):      x=128..218, y=98..191 (91x94)
+ *  - Widget 3 (Minimap Radar):      x=128..225, y=96..191 (98x96, symmetric mirrored right bevel #90)
  * Strips the light blue hexagon wallpaper outside every 45-deg notched metallic bevel cleanly. */
 static inline int psz_eng1_hud_pixel_inside(int x, int y) {
     if (y >= 2 && y <= 59) {
@@ -395,14 +395,15 @@ static inline int psz_eng1_hud_pixel_inside(int x, int y) {
                   : (85 - (y - 154));
         return (x >= x_min && x <= x_max);
     }
-    if (y >= 98 && y <= 191 && x >= 128 && x <= 218) {
-        int lx = x - 128; /* 0..90 */
-        int ly = y - 98;  /* 0..93 */
-        if (lx < 1 || lx > 89) return 0;
-        if (lx + ly < 8) return 0;
-        if ((90 - lx) + ly < 6) return 0;
-        if (lx + (93 - ly) < 8) return 0;
-        if ((90 - lx) + (93 - ly) < 6) return 0;
+    if (y >= 96 && y <= 191 && x >= 128 && x <= 225) {
+        int lx = x - 128; /* 0..97 */
+        int ly = y - 96;  /* 0..95 */
+        if (lx < 1 || lx > 96) return 0;
+        if (ly < 1 || ly > 94) return 0;
+        if (lx + ly < 10) return 0;
+        if ((97 - lx) + ly < 10) return 0;
+        if (lx + (95 - ly) < 10) return 0;
+        if ((97 - lx) + (95 - ly) < 10) return 0;
         return 1;
     }
     return 0;
@@ -413,9 +414,20 @@ static inline void psz_extract_eng1_hud_widgets(const psz_u32_t *src256x192, psz
     for (y = 0; y < 192; y++) {
         psz_u32_t *drow = dst256x192 + y * 256;
         const psz_u32_t *srow = src256x192 + y * 256;
-        if ((y >= 2 && y <= 59) || (y >= 97 && y <= 191)) {
+        if ((y >= 2 && y <= 59) || (y >= 96 && y <= 191)) {
             for (x = 0; x < 256; x++) {
-                drow[x] = psz_eng1_hud_pixel_inside(x, y) ? srow[x] : 0u;
+                if (!psz_eng1_hud_pixel_inside(x, y)) {
+                    drow[x] = 0u;
+                } else if (y >= 96 && x >= 216 && x <= 225 && (x >= 218 || y <= 101 || y >= 186)) {
+                    /* #90: Mirror the authentic retail 8px left metallic bevel + 45-deg notched
+                     * corners (x=128..137) onto the minimap's right edge (x=216..225) so Single-Screen
+                     * displays a crisp, symmetric frame without slicing the right border or bleeding
+                     * into the adjacent DS Chat/Shortcut touch buttons. */
+                    int src_x = 128 + (225 - x);
+                    drow[x] = srow[src_x];
+                } else {
+                    drow[x] = srow[x];
+                }
             }
         } else {
             for (x = 0; x < 256; x++) drow[x] = 0u;

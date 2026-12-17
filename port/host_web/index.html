@@ -899,7 +899,7 @@
   let promptStyle = localStorage.getItem("psz_web_prompt_style") || "playstation";
   let showHud = (localStorage.getItem("psz_web_show_hud") || "1") === "1";
   let confirmSouth = (localStorage.getItem("psz_web_confirm") || "south") === "south";
-  let liveMenuWalk = localStorage.getItem("psz_web_live_menu_walk") === "1";
+  let liveMenuWalk = localStorage.getItem("psz_web_live_menu_walk") !== "0";
   let camAutoFollow = (localStorage.getItem("psz_web_cam_follow") || "1") === "1";
 
   let lastWebPadConnected = false;
@@ -3175,12 +3175,12 @@
 
       ctx.save();
       if (!fm.is_grid && radarCanvas) {
-        // Single-zone (Dairon City / Boss Arena): sleek 2.1x enlarged live Zone Radar docked top-right
-        const rw = Math.floor((w * 200) / 960);
-        const rh = Math.floor((rw * 94) / 91);
+        // Single-zone (Dairon City / Boss Arena): centered enlarged live Zone Radar
+        const rw = Math.floor((w * 216) / 960);
+        const rh = Math.floor((rw * 96) / 98);
         const inner = 10;
         const pw = rw + inner * 2, ph = hdrH + rh + ftrH + inner * 2;
-        const px = w - pw - pad, py = pad;
+        const px = Math.floor((w - pw) / 2), py = Math.floor((h - ph) / 2);
         ctx.fillStyle = "rgba(8, 22, 48, 0.72)";
         ctx.fillRect(px, py, pw, ph);
         ctx.fillStyle = "rgba(16, 44, 88, 0.82)";
@@ -3197,7 +3197,7 @@
         ctx.fillStyle = "#ffe070";
         ctx.fillText("N", px + pw - 9, py + 1 + hdrH / 2);
         ctx.imageSmoothingEnabled = false;
-        ctx.drawImage(radarCanvas, 128, 98, 91, 94, px + inner, py + hdrH + inner, rw, rh);
+        ctx.drawImage(radarCanvas, 128, 96, 98, 96, px + inner, py + hdrH + inner, rw, rh);
         ctx.font = "600 9.5px ui-monospace, SFMono-Regular, Menlo, monospace";
         ctx.fillStyle = "rgba(178, 224, 255, 0.92)";
         ctx.fillText("SELECT: COMPACT", px + pw - 9, py + ph - ftrH / 2);
@@ -3208,8 +3208,8 @@
       const cols = Math.max(1, fm.is_grid ? (fm.max_col - fm.min_col + 1) : 1);
       const rows = Math.max(1, fm.is_grid ? (fm.max_row - fm.min_row + 1) : 1);
       const showRadar = !!radarCanvas;
-      const radW = showRadar ? Math.floor((w * 150) / 960) : 0;
-      const radH = showRadar ? Math.floor((radW * 94) / 91) : 0;
+      const radW = showRadar ? Math.floor((w * 154) / 960) : 0;
+      const radH = showRadar ? Math.floor((radW * 96) / 98) : 0;
       const padX = Math.max(8, Math.floor((w * 14) / 960));
       const divGap = showRadar ? padX : 0;
       const maxGw = Math.floor(w * (showRadar ? 0.42 : 0.52));
@@ -3229,8 +3229,8 @@
       const contentH = Math.max(gridH, radH);
       const pw = padX + paneGw + (showRadar ? (divGap + radW) : 0) + padX;
       const ph = hdrH + padX + contentH + padX + ftrH;
-      const px = showRadar ? (w - pw - pad) : Math.floor((w - pw) / 2);
-      const py = showRadar ? pad : Math.floor((h - ph) / 2);
+      const px = Math.floor((w - pw) / 2);
+      const py = Math.floor((h - ph) / 2);
       const gx0 = px + padX + Math.floor((paneGw - gridW) / 2);
       const gy0 = py + hdrH + padX + Math.floor((contentH - gridH) / 2);
 
@@ -3331,7 +3331,7 @@
         ctx.fillStyle = "rgba(92, 178, 232, 0.55)";
         ctx.fillRect(rx0 - Math.floor(divGap / 2), py + hdrH + 6, 1, contentH + padX * 2 - 12);
         ctx.imageSmoothingEnabled = false;
-        ctx.drawImage(radarCanvas, 128, 98, 91, 94, rx0, ry0, radW, radH);
+        ctx.drawImage(radarCanvas, 128, 96, 98, 96, rx0, ry0, radW, radH);
         ctx.font = "700 10px ui-monospace, SFMono-Regular, Menlo, monospace";
         ctx.fillStyle = "#ffe070";
         ctx.textAlign = "right";
@@ -3348,7 +3348,7 @@
       hudCtx.drawImage(hudSrcCanvas, 0, 2, 128, 58, 12, 10, 256, 116);
       // Top-Right: Compact Live Minimap Radar (hidden when SELECT Map Overlay is expanded!)
       if (!fm || !fm.visible) {
-        hudCtx.drawImage(hudSrcCanvas, 128, 98, 91, 94, 960 - 136 - 12, 10, 136, 141);
+        hudCtx.drawImage(hudSrcCanvas, 128, 96, 98, 96, 960 - 144 - 12, 10, 144, 141);
       }
       // Bottom-Right: Official PSZ 3-Slot Octagonal Action Palette + R tab (128x58 @ 2x -> 256x116)
       hudCtx.drawImage(hudSrcCanvas, 128, 2, 128, 58, 960 - 256 - 12, 544 - 116 - 12, 256, 116);

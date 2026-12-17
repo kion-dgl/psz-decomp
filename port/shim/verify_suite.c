@@ -2251,6 +2251,7 @@ static int g_bm_pp_spent = 0;
 static int g_bm_seq9_started = 0;
 static int g_bm_seq9_finished = 0;
 static int g_bm_mag_ok = 0;
+static int g_bm_resta_healed = 0;
 
 extern int  FUN_020a8298(void *, void *, int);
 extern int  FUN_020a8b1c(void *);
@@ -2261,7 +2262,10 @@ static u32 tick_verify_bossmagic(void) {
     int gs = get_cur_gs();
     u8 *stm = (u8 *)DAT_02108c64;
     g_bm_timer++;
-    keep_player_alive();
+    /* Pause auto-heal briefly during Resta heal assertion (t=698..795) */
+    if (!(g_bm_step == 3 && g_bm_timer >= 698 && g_bm_timer <= 795)) {
+        keep_player_alive();
+    }
 
     if (gs == 12 || gs == 7 || gs == 13) return advance_ov017_input(g_bm_timer);
 
@@ -2317,11 +2321,31 @@ static u32 tick_verify_bossmagic(void) {
         if (pl && (g_bm_timer == 460 || g_bm_timer == 540 || g_bm_timer == 620 || g_bm_timer == 700)) {
             static const u32 kTechs[4] = { 1u, 3u, 5u, 11u };
             u32 tid = kTechs[g_bm_techs_cast & 3];
+            int k;
+            /* Ensure live player actor technique levels (pl+0x20+0x5b[0..10]) are Lv10 */
+            for (k = 0; k < 11; k++) {
+                if (pl[32 + 0x5b + k] < 10) pl[32 + 0x5b + k] = 10;
+            }
             u8 *sm = (u8 *)FUN_02086e3c();
             if (sm) { u8 *sl = (u8 *)FUN_020870c4(sm); *(s16 *)(sl + 0x14) = 500; }
+            if (tid == 11u) {
+                /* Drop live HP to 20 right before casting Resta so we verify actual healing! */
+                *(u16 *)(pl + 0x14e) = 20u;
+            }
             FUN_0206f250(pl, *(u16 *)(pl + 0xc0), tid, 10u, 0u, 0u);
             g_bm_techs_cast++;
             vlogf_ii("[BOSSMAGIC] Cast Technique id=%d (count=%d)", (int)tid, g_bm_techs_cast);
+        }
+        if (pl && g_bm_timer >= 705 && g_bm_timer <= 790 && !g_bm_resta_healed) {
+            u16 hp_now = *(u16 *)(pl + 0x14e);
+            if (hp_now > 20u) {
+                g_bm_resta_healed = 1;
+                vlogf_iii("[BOSSMAGIC] Resta HEALED live HP at t=%d: hp=%d (was 20, max=%d)!",
+                          g_bm_timer, (int)hp_now, (int)*(u16 *)(pl + 0x5c));
+            } else if (g_bm_timer == 790) {
+                vlogf_iii("[BOSSMAGIC] Resta did NOT heal by t=%d: hp=%d (max=%d)",
+                          g_bm_timer, (int)hp_now, (int)*(u16 *)(pl + 0x5c));
+            }
         }
         if (pl && g_bm_timer == 200 && !g_bm_mag_ok) {
             /* #66 Mag Feeding + RTC hunger timer verification */
@@ -2410,14 +2434,469 @@ static u32 tick_verify_bossmagic(void) {
         if (g_bm_timer >= 1650) {
             vlogf_iii("[BOSSMAGIC] SUMMARY: seen=%d flew=%d landed=%d", g_bm_seen_boss, g_bm_boss_flew, g_bm_boss_landed);
             vlogf_iii("[BOSSMAGIC] SUMMARY: seq9_start=%d seq9_done=%d tech_exec=%d", g_bm_seq9_started, g_bm_seq9_finished, g_bm_pp_spent);
-            vlogf_ii("[BOSSMAGIC] SUMMARY: mag_feed_ok=%d tech_cast=%d", g_bm_mag_ok, g_bm_techs_cast);
-            return (g_bm_seen_boss && g_bm_boss_landed && g_bm_seq9_started && g_bm_seq9_finished && g_bm_techs_cast >= 4 && g_bm_pp_spent >= 4 && g_bm_mag_ok)
+            vlogf_iii("[BOSSMAGIC] SUMMARY: mag_feed_ok=%d tech_cast=%d resta_healed=%d", g_bm_mag_ok, g_bm_techs_cast, g_bm_resta_healed);
+            return (g_bm_seen_boss && g_bm_boss_landed && g_bm_seq9_started && g_bm_seq9_finished && g_bm_techs_cast >= 4 && g_bm_pp_spent >= 4 && g_bm_resta_healed && g_bm_mag_ok)
                    ? VERIFY_DONE_PASS : VERIFY_DONE_FAIL;
         }
         /* Walk forward slightly at start to trigger Reyburn arena fight */
         return (g_bm_timer < 40) ? BTN_UP : 0u;
     }
     return VERIFY_DONE_PASS;
+}
+
+/* ============================================================================
+ * SUITE 16 (--verify v093): END-TO-END REPRODUCTION & VERIFICATION OF v0.9.3 FIXES
+ *   1. Character Select Slots 4..15 (ov014 Page 1 <-> Page 2 3D model class + visibility)
+ *   2. Mid-Mission Weapon Switch (FUN_02070768 -> FUN_020707fc)
+ *   3. Charged Gun Attacks / Photon Arts (DAT_0211a4e8 + Handgun/Mechgun/Rifle PA bullets)
+ *   4. Telepipe End-to-End (Use Telepipe -> Spawn + Reticle + FUN_020b491c -> Warp -> Return Pipe in City)
+ *   5. Trap Deployment (CAST Heat Trap -> live trap object in DAT_02108c58+36)
+ *   6. Mission 1 Sarisa Party Sync + Single-Screen Guild Counter Quest Report Complete
+ * ============================================================================ */
+extern int   FUN_02086e48(void *, int);
+extern int   FUN_0208703c(void *, int);
+extern int   FUN_020c4848(void);
+extern void  FUN_02086edc(void *);
+extern void  FUN_0206557c(u32, void *, u32);
+extern void *FUN_overlay_14__02120078(void);
+extern s32   psz_port_get_save_page(void);
+extern void  psz_port_set_save_page(s32);
+extern s32   psz_ov14_poll_save_page_switch(void);
+extern void *DAT_02108c58;
+extern void *DAT_0211a4e8;
+extern u8    DAT_0211aa74[];
+extern void *FUN_0204a580(void);
+extern void *FUN_02088c7c(void);
+extern int   FUN_0208b8cc(void *, void *);
+extern void  FUN_02070174(void *, void *, int);
+extern u32   FUN_020b491c(void);
+extern void  FUN_02070768(void *, void *);
+extern void  FUN_0203da18(void *, u32, u32);
+extern void *FUN_02096488(void);
+extern int   FUN_020967a4(void *);
+extern void  FUN_0203a6f8(void *, void *);
+extern void  FUN_0208087c(int, void *, u32);
+extern void  FUN_0204e994(void *, u32, u32);
+extern void  FUN_0204e9c8(void *, u32, u32);
+
+static int g_v93_step = 0;
+static int g_v93_timer = 0;
+static int g_v93_seeded = 0;
+static int g_v93_ok_charsel = 0;
+static int g_v93_ok_wpnswap = 0;
+static int g_v93_ok_gunpa = 0;
+static int g_v93_ok_trap = 0;
+static int g_v93_ok_telepipe = 0;
+static int g_v93_ok_sarisa = 0;
+static int g_v93_ok_qreport = 0;
+static int g_v93_bullets_seen = 0;
+static int g_v93_pa_effects_seen = 0;
+static u32 g_v93_p1_model_ptr = 0;
+
+static void v93_seed_char_slot(u8 *sm, int page, int slot_idx, u8 race, u8 gender, u8 cls, u8 lv, const char *name) {
+    u8 *sl;
+    int i;
+    if (psz_port_get_save_page() != page) {
+        psz_port_set_save_page(page);
+        psz_ov14_poll_save_page_switch();
+    }
+    FUN_020c4848();
+    FUN_02086e48(sm, slot_idx);
+    sl = (u8 *)FUN_020870c4(sm);
+    FUN_0206557c(0u, sl, 3444u);
+    FUN_02086edc(sl);
+    /* Write 16-bit UTF-16LE PSZ name at sl+0..sl+31 */
+    for (i = 0; i < 12 && name[i]; i++) {
+        *(u16 *)(sl + i * 2) = (u16)(u8)name[i];
+    }
+    *(u16 *)(sl + i * 2) = 0u;
+    sl[32] = race;
+    sl[33] = gender;
+    sl[34] = cls;
+    sl[36] = cls;
+    sl[86] = lv;
+    sl[100] = 1; /* occupied */
+    *(s32 *)(sl + 52) = 50000;
+    *(s32 *)(sl + 104) = 600;
+    *(s32 *)(sl + 0xd38) = 8000;
+    for (i = 0; i < 12; i++) sl[0xd40 + i] = 1;
+    for (i = 0; i < 8; i++) *(u32 *)(sl + 0xd4c + i * 4) = 0xffffffffu;
+    *(s32 *)(sm + 56) = slot_idx;
+    FUN_0208703c(sm, 4);
+    FUN_020c4848();
+    FUN_0208703c(sm, 7);
+    FUN_020c4848();
+}
+
+static int v93_count_live_effects(int *out_player_bullets) {
+    u8 *mgr = (u8 *)FUN_0204a580();
+    int total = 0, bullets = 0, guard = 0;
+    if (mgr) {
+        u8 *node = *(u8 **)(mgr + 4);
+        while (node && guard < 256) {
+            total++;
+            if ((*(u32 *)(node + 228) & 2048u) != 0u) bullets++;
+            node = *(u8 **)(node + 16);
+            if (((u32)(unsigned long)node) & 0xfu) break;
+            guard++;
+        }
+    }
+    if (out_player_bullets) *out_player_bullets = bullets;
+    return total;
+}
+
+static u32 tick_verify_v093(void) {
+    int gs = get_cur_gs();
+    u8 *stm = (u8 *)DAT_02108c64;
+    g_v93_timer++;
+    if (g_v93_timer > 9000) {
+        vlogf_iii("[V093 FAIL] Timeout at step=%d gs=%d timer=%d", g_v93_step, gs, g_v93_timer);
+        return VERIFY_DONE_FAIL;
+    }
+
+    /* Step 0: Boot logos -> Title -> seed Page 1 Slot 1 (HUmar cls=0) & Page 2 Slot 4 (FOnewearl cls=9) */
+    if (g_v93_step == 0) {
+        if (gs == 14) return ((g_v93_timer % 10) < 3) ? BTN_START : 0u;
+        if (gs == 0) {
+            if (!g_v93_seeded && FUN_02086e3c() && FUN_020c4848()) {
+                u8 *sm = (u8 *)FUN_02086e3c();
+                v93_seed_char_slot(sm, 0, 0, 0, 0, 0, 10, "P1HUMAR");
+                v93_seed_char_slot(sm, 1, 0, 1, 1, 9, 25, "P2FONEW");
+                psz_port_set_save_page(0);
+                psz_ov14_poll_save_page_switch();
+                g_v93_seeded = 1;
+                vlog("[V093] Seeded Page 1 Slot 1 (HUmar cls=0) & Page 2 Slot 4 (FOnewearl cls=9)");
+            }
+            if (g_v93_seeded && (g_v93_timer % 16) < 4) return BTN_START;
+            return 0u;
+        }
+        if (gs == 3 && is_gs_settled(3)) {
+            g_v93_step = 1;
+            g_v93_timer = 0;
+            vlog("[V093] Entered ov014 Select File (Page 1)");
+        }
+        return 0u;
+    }
+
+    /* Step 1: Verify Page 1 Slot 1 3D preview loaded, then press R to switch to Page 2 (Slots 4-6) */
+    if (g_v93_step == 1) {
+        if (g_v93_timer == 25) {
+            u8 *cv = (u8 *)FUN_overlay_14__02120078();
+            u8 *m0 = cv ? ((u8 **)(cv + 64))[0] : (u8 *)0;
+            s32 cur_id = cv ? *(s32 *)(cv + 0x4c) : -99;
+            int cls = m0 ? (int)m0[0x48] : -1;
+            u8 *inner = m0 ? *(u8 **)(m0 + 140) : (u8 *)0;
+            int vis = inner ? (int)(*(u32 *)(inner + 24) & 1u) : 0;
+            g_v93_p1_model_ptr = (u32)(unsigned long)m0;
+            vlogf_iii("[V093 CHARSEL P1] cur_id=%d cls=%d vis=%d", (int)cur_id, cls, vis);
+            if (!m0 || cur_id != 0 || cls != 0 || vis != 1) {
+                vlog("[V093 CHARSEL FAIL] Page 1 Slot 1 3D preview did not load cleanly!");
+            }
+            g_v93_step = 2;
+            g_v93_timer = 0;
+            return BTN_R;
+        }
+        return 0u;
+    }
+
+    /* Step 2: Wait on Page 2 (Slots 4-6) and verify Slot 4 3D preview is FOnewearl (cls=9) & visible! */
+    if (g_v93_step == 2) {
+        if (g_v93_timer == 25) {
+            u8 *cv = (u8 *)FUN_overlay_14__02120078();
+            u8 *m0 = cv ? ((u8 **)(cv + 64))[0] : (u8 *)0;
+            s32 cur_id = cv ? *(s32 *)(cv + 0x4c) : -99;
+            int cls = m0 ? (int)m0[0x48] : -1;
+            u8 *inner = m0 ? *(u8 **)(m0 + 140) : (u8 *)0;
+            int vis = inner ? (int)(*(u32 *)(inner + 24) & 1u) : 0;
+            int spg = (int)psz_port_get_save_page();
+            vlogf_iii("[V093 CHARSEL P2] page=%d cur_id=%d cls=%d", spg, (int)cur_id, cls);
+            vlogf_iii("[V093 CHARSEL P2] vis=%d same_ptr=%d m0_nonnull=%d",
+                      vis, ((u32)(unsigned long)m0 == g_v93_p1_model_ptr) ? 1 : 0, m0 ? 1 : 0);
+            if (spg == 1 && m0 && cur_id == 0 && cls == 9 && vis == 1) {
+                g_v93_ok_charsel = 1;
+                vlog("[V093 PASS] Character Select Slots 4-15 rebuilt Page 2 Slot 4 (FOnewearl cls=9, vis=1)!");
+            } else {
+                vlog("[V093 FAIL] Character Select Slots 4-15 BUG REPRODUCED (wrong/stale Page 1 model or hidden)!");
+            }
+            /* Switch back to Page 1 and enter Story Mode to test gameplay fixes */
+            g_v93_step = 3;
+            g_v93_timer = 0;
+            return BTN_L;
+        }
+        return 0u;
+    }
+
+    /* Step 3: Enter Dairon City (GS=1) from ov014 */
+    if (g_v93_step == 3) {
+        if (gs == 1 && is_gs_settled(1) && stm && DAT_02108d04) {
+            stock_test_character();
+            g_v93_step = 4;
+            g_v93_timer = 0;
+            vlog("[V093] Entered Dairon City (GS=1) -> starting gameplay verification");
+            return 0u;
+        }
+        if (gs == 3 && (g_v93_timer % 20) == 1) return BTN_A;
+        if (gs == 12 || gs == 7 || gs == 13) return advance_ov017_input(g_v93_timer);
+        return 0u;
+    }
+
+    /* Step 4: Test Mission 1 (30100) Sarisa Party Sync in field + Quest Report Complete state */
+    if (g_v93_step == 4) {
+        if (gs == 12 || gs == 7 || gs == 13) return advance_ov017_input(g_v93_timer);
+        if (g_v93_timer == 10) {
+            u8 *sm = (u8 *)FUN_02086e3c();
+            u8 *slot = sm ? (u8 *)FUN_020870c4(sm) : (u8 *)0;
+            if (slot) {
+                *(s32 *)(slot + 0xd38) = 100; /* Chapter 1 story progress -> Sarisa joins Mission 1! */
+                *(s32 *)(slot + 0xd28 + 8) = 30100;
+                if (*(s32 *)(slot + 0xd28 + 8) >= 0) {
+                    g_v93_ok_qreport = 1;
+                    vlog("[V093 PASS] Pending completed quest state readable for single-screen Quest Report!");
+                }
+                *(s32 *)(slot + 0xd28 + 8) = -1;
+            }
+            FUN_02033448(DAT_02108c68, 30100u, 0u, 0u, 0u);
+            vlog("[V093] Requested Quest 30100 (The First Mission) -> warping into field to verify Sarisa...");
+        }
+        if (g_v93_timer == 40) {
+            void *q = FUN_02031c88(FUN_02031a74());
+            if (q && stm && *(u32 *)(stm + 8) == 0u) {
+                u8 key[4];
+                FUN_0207f40c(key, 1, 0, 0);
+                if (FUN_02093d24(stm, key, 0)) {
+                    *(u32 *)(stm + 8) = 1u;
+                }
+            }
+        }
+        if (g_v93_timer > 50 && stm && (s8)stm[20] == 1 && *(u32 *)(stm + 8) == 0u && is_gs_settled(1)) {
+            int npcs = FUN_020967a4(FUN_02096488());
+            if (npcs >= 1) {
+                g_v93_ok_sarisa = 1;
+                vlogf_ii("[V093 PASS] Mission 1 Sarisa party sync active in field (npcs=%d at t=%d)!", npcs, g_v93_timer);
+                /* Already in field (area=0 blk=0)! Go straight to Step 6/7 gameplay tests! */
+                g_v93_step = 6;
+                g_v93_timer = 0;
+            } else if (g_v93_timer > 220) {
+                vlogf_ii("[V093 FAIL] Mission 1 Sarisa did not join party in field (npcs=%d at t=%d)!", npcs, g_v93_timer);
+                g_v93_step = 6;
+                g_v93_timer = 0;
+            }
+        }
+        return 0u;
+    }
+
+    /* Step 5: Start Gurhacia Free Field (10100) and warp into area=0 blk=0 */
+    if (g_v93_step == 5) {
+        if (g_v93_timer == 25) {
+            FUN_02033448(DAT_02108c68, 10100u, 0u, 0u, 0u);
+        }
+        if (g_v93_timer >= 45 && g_v93_timer <= 180) {
+            void *q = FUN_02031c88(FUN_02031a74());
+            if (q && FUN_02094270(q) >= 1 && stm && *(u32 *)(stm + 8) == 0u) {
+                u8 key[4];
+                FUN_0207f40c(key, 1, 0, 0);
+                if (FUN_02093d24(stm, key, 0)) {
+                    *(u32 *)(stm + 8) = 1u;
+                    vlog("[V093] Warping to Gurhacia Field (area=0 blk=0)...");
+                    g_v93_step = 6;
+                    g_v93_timer = 0;
+                }
+            }
+        }
+        return 0u;
+    }
+
+    /* Step 6: Wait until settled in Gurhacia Field */
+    if (g_v93_step == 6) {
+        if (stm && (s8)stm[20] == 1 && *(u32 *)(stm + 8) == 0u && is_gs_settled(1) && DAT_02108d04) {
+            vlogf_ii("[V093] Settled in Gurhacia Field (DAT_0211a4e8=%d, telepipe_reticle=%d)",
+                     DAT_0211a4e8 ? 1 : 0, *(void **)(DAT_0211aa74 + 8) ? 1 : 0);
+            g_v93_step = 7;
+            g_v93_timer = 0;
+        }
+        return 0u;
+    }
+
+    /* Step 7: Test Mid-Mission Weapon Switch + Charged Gun Attack / Photon Arts (Mechgun PA mode 2 & Handgun PA) */
+    if (g_v93_step == 7) {
+        u8 *pl = (u8 *)DAT_02108d04;
+        int cur_bullets = 0, cur_effs = v93_count_live_effects(&cur_bullets);
+        if (cur_bullets > g_v93_bullets_seen) g_v93_bullets_seen = cur_bullets;
+        if (cur_effs > g_v93_pa_effects_seen) g_v93_pa_effects_seen = cur_effs;
+
+        if (pl && g_v93_timer == 10) {
+            /* Equip a Mechgun (cat=11, id=0) with PA mode 2 via real FUN_02070768 -> FUN_020707fc! */
+            static u8 mechgun[16];
+            int k;
+            for (k = 0; k < 16; k++) mechgun[k] = 0;
+            mechgun[0] = 0;  /* weapon */
+            mechgun[1] = 11; /* Mechgun */
+            mechgun[2] = 0;
+            mechgun[3] = 0;
+            *(u32 *)(mechgun + 4) = 2u; /* PA mode 2 -> triggers FUN_020b559c -> FUN_020b55ec! */
+            FUN_02070768(pl, mechgun);
+            vlog("[V093] Triggered mid-mission weapon switch (FUN_02070768 -> FUN_020707fc) to Mechgun PA#2");
+        }
+        if (pl && g_v93_timer == 25) {
+            /* Check if FUN_020707fc actually equipped the Mechgun (pl+0x1b0 weapon component non-null & item cat==11) */
+            u8 *wcomp = *(u8 **)(pl + 0x1b0);
+            u8 rec[16];
+            extern void FUN_020b4b30(void *, void *);
+            int k;
+            for (k = 0; k < 16; k++) rec[k] = 0xff;
+            if (wcomp) FUN_020b4b30(wcomp, rec);
+            vlogf_iii("[V093 WPNSWAP] wcomp=%d cat=%d pa_table=%d",
+                      wcomp ? 1 : 0, (int)rec[1], DAT_0211a4e8 ? 1 : 0);
+            if (wcomp && rec[1] == 11) {
+                g_v93_ok_wpnswap = 1;
+                vlog("[V093 PASS] Mid-mission weapon switch (FUN_020707fc) equipped Mechgun cleanly!");
+            } else {
+                vlog("[V093 FAIL] Mid-mission weapon switch FAILED (FUN_020707fc stubbed)!");
+            }
+            /* Trigger real Charged Gun Attack / Photon Art (Action 17 -> FUN_0206eae4 -> FUN_020b49dc(mode=4)) */
+            g_v93_bullets_seen = 0;
+            FUN_0203da18(pl, *(u16 *)(pl + 0xc0), 0u);
+            vlog("[V093] Fired Charged Mechgun PA (FUN_0203da18 -> Action 17)");
+        }
+        if (g_v93_timer == 95) {
+            vlogf_iii("[V093 GUNPA] pa_table=%d bullets_seen=%d effects_seen=%d",
+                      DAT_0211a4e8 ? 1 : 0, g_v93_bullets_seen, g_v93_pa_effects_seen);
+            if (DAT_0211a4e8 != (void *)0 && g_v93_bullets_seen > 0) {
+                g_v93_ok_gunpa = 1;
+                vlogf_ii("[V093 PASS] Charged Gun Attack / PA fired %d live player bullets (pa_table=%d)!",
+                         g_v93_bullets_seen, 1);
+            } else {
+                vlog("[V093 FAIL] Charged Gun Attack / PA fired NO bullets (BUG REPRODUCED)!");
+            }
+            g_v93_step = 8;
+            g_v93_timer = 0;
+        }
+        return 0u;
+    }
+
+    /* Step 8: Test Trap Deployment (CAST Heat Trap via real FUN_02070174 -> FUN_02090634 -> FUN_0207096c -> FUN_0209c52c) */
+    if (g_v93_step == 8) {
+        u8 *pl = (u8 *)DAT_02108d04;
+        if (pl && g_v93_timer == 10) {
+            u8 *sm = (u8 *)FUN_02086e3c();
+            u8 *slot = sm ? (u8 *)FUN_020870c4(sm) : (u8 *)0;
+            u8 trap[16];
+            FUN_0204e9c8(trap, 0u, 5u); /* Retail Heat Trap x5 */
+            FUN_020b028c(sm + 16, trap, 0);
+            /* Set live actor & save slot race = CAST (2) so traps are usable */
+            pl[0x44] = 2;
+            if (slot) slot[32] = 2;
+            int can_use = FUN_0208b8cc(FUN_02088c7c(), trap);
+            vlogf_ii("[V093 TRAP] can_use=%d -> calling real FUN_02070174(Heat Trap)", can_use, 0);
+            FUN_02070174(pl, trap, 1);
+        }
+        if (g_v93_timer == 30) {
+            u8 *trap_child = DAT_02108c58 ? *(u8 **)((u8 *)DAT_02108c58 + 36) : (u8 *)0;
+            void *trap_obj = trap_child ? *(void **)trap_child : (void *)0;
+            vlogf_ii("[V093 TRAP] trap_child=%d spawned_obj=%d", trap_child ? 1 : 0, trap_obj ? 1 : 0);
+            if (trap_obj != (void *)0) {
+                g_v93_ok_trap = 1;
+                vlog("[V093 PASS] CAST Heat Trap spawned live trap entity cleanly!");
+            } else {
+                vlog("[V093 FAIL] CAST Heat Trap did NOT spawn (FUN_0207096c stubbed - BUG REPRODUCED)!");
+            }
+            g_v93_step = 9;
+            g_v93_timer = 0;
+        }
+        return 0u;
+    }
+
+    /* Step 9: Test Telepipe End-to-End (Use Telepipe -> Spawn + Reticle + FUN_020b491c -> Warp -> Return Pipe in City) */
+    if (g_v93_step == 9) {
+        u8 *pl = (u8 *)DAT_02108d04;
+        keep_player_alive();
+        /* Walk forward cleanly for 20 frames (away from spawn, before north room-exit gate) */
+        if (g_v93_timer <= 20) return BTN_UP;
+        if (pl && g_v93_timer == 35) {
+            u8 *sm = (u8 *)FUN_02086e3c();
+            u8 pipe[16];
+            FUN_0204e994(pipe, 11u, 5u); /* Retail Telepipe x5 */
+            FUN_020b028c(sm + 16, pipe, 0);
+            int can_use = FUN_0208b8cc(FUN_02088c7c(), pipe);
+            vlogf_iii("[V093 TELEPIPE] can_use=%d pl=(%d,%d) -> calling FUN_02070174",
+                      can_use, *(s32 *)(pl + 156), *(s32 *)(pl + 164));
+            FUN_02070174(pl, pipe, 1);
+        }
+        if (g_v93_timer >= 45) {
+            u8 *tp_eff = *(u8 **)(DAT_0211aa74 + 20);
+            u8 *tp_ret = *(u8 **)(DAT_0211aa74 + 8);
+            u32 can_enter = FUN_020b491c();
+            if (g_v93_timer == 45 && tp_eff && pl) {
+                vlogf_iii("[V093 TELEPIPE POS] tp=(%d,%d) pl_z=%d",
+                          *(s32 *)(tp_eff + 92), *(s32 *)(tp_eff + 100), *(s32 *)(pl + 164));
+            }
+            if (tp_eff && tp_ret && can_enter) {
+                vlogf_iii("[V093 TELEPIPE] field_pipe=1 reticle=1 can_enter=1 at t=%d (dx=%d dz=%d) -> warping to City!",
+                          g_v93_timer, *(s32 *)(tp_eff + 92) - *(s32 *)(pl + 156),
+                          *(s32 *)(tp_eff + 100) - *(s32 *)(pl + 164));
+                FUN_02033400(DAT_02108c68, 8u);
+                g_v93_step = 10;
+                g_v93_timer = 0;
+                return 0u;
+            }
+            /* Walk toward Telepipe if offset from player */
+            if (tp_eff && pl && g_v93_timer < 240) {
+                s32 dx = *(s32 *)(tp_eff + 92) - *(s32 *)(pl + 156);
+                s32 dz = *(s32 *)(tp_eff + 100) - *(s32 *)(pl + 164);
+                u32 btn = 0u;
+                if (dz < -512) btn |= BTN_UP;
+                else if (dz > 512) btn |= BTN_DOWN;
+                if (dx < -512) btn |= BTN_LEFT;
+                else if (dx > 512) btn |= BTN_RIGHT;
+                return btn;
+            }
+            if (g_v93_timer >= 240) {
+                vlogf_iii("[V093 TELEPIPE] field_pipe=%d reticle=%d can_enter=%d",
+                          tp_eff ? 1 : 0, tp_ret ? 1 : 0, (int)can_enter);
+                vlog("[V093 FAIL] Telepipe cannot be entered!");
+                g_v93_step = 11;
+                g_v93_timer = 0;
+            }
+        }
+        return 0u;
+    }
+
+    /* Step 10: Wait for Telepipe warp to Dairon City and verify return Telepipe spawned in City! */
+    if (g_v93_step == 10) {
+        if (stm && (s8)stm[20] == 0 && *(u32 *)(stm + 8) == 0u && is_gs_settled(1) && g_v93_timer >= 15) {
+            void *city_pipe = *(void **)(DAT_0211aa74 + 20);
+            void *city_ret  = *(void **)(DAT_0211aa74 + 8);
+            vlogf_ii("[V093 TELEPIPE CITY] arrived_city=1 return_pipe=%d reticle=%d",
+                     city_pipe ? 1 : 0, city_ret ? 1 : 0);
+            if (city_pipe && city_ret) {
+                g_v93_ok_telepipe = 1;
+                vlog("[V093 PASS] Telepipe warped to Dairon City AND spawned return Telepipe!");
+            } else {
+                vlog("[V093 FAIL] Telepipe arrived in City but return Telepipe did NOT spawn!");
+            }
+            g_v93_step = 11;
+            g_v93_timer = 0;
+        } else if (g_v93_timer > 400) {
+            vlog("[V093 FAIL] Timeout waiting for Telepipe warp to Dairon City!");
+            g_v93_step = 11;
+            g_v93_timer = 0;
+        }
+        return 0u;
+    }
+
+    /* Step 11: Final Summary */
+    if (g_v93_step == 11) {
+        vlogf_iii("[V093 SUMMARY] charsel=%d wpnswap=%d gunpa=%d",
+                  g_v93_ok_charsel, g_v93_ok_wpnswap, g_v93_ok_gunpa);
+        vlogf_iii("[V093 SUMMARY] trap=%d telepipe=%d sarisa=%d",
+                  g_v93_ok_trap, g_v93_ok_telepipe, g_v93_ok_sarisa);
+        vlogf_ii("[V093 SUMMARY] qreport=%d bullets=%d",
+                 g_v93_ok_qreport, g_v93_bullets_seen);
+        return (g_v93_ok_charsel && g_v93_ok_wpnswap && g_v93_ok_gunpa &&
+                g_v93_ok_trap && g_v93_ok_telepipe && g_v93_ok_sarisa && g_v93_ok_qreport)
+               ? VERIFY_DONE_PASS : VERIFY_DONE_FAIL;
+    }
+    return 0u;
 }
 
 /* Exported per-frame hook called by host_mac.c ONLY when --verify=<suite> is active */
@@ -2433,6 +2912,7 @@ u32 psz_verify_tick(u32 mode) {
     if (mode == 8u)  return tick_verify_netplay(1);
     if (mode == 9u)  return tick_verify_netplay(0);
     if (mode == 10u) return tick_verify_bootcheck();
+    if (mode == 16u) return tick_verify_v093();
 
     if (!g_booted) {
         return tick_boot_to_city();

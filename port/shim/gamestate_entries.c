@@ -806,10 +806,19 @@ void FUN_overlay_14__02121484(void) {
         /* 15 Character Save Slots (5 pages x 3 slots): L / R switches pages on Select File (pid==0) */
         if (*(s32 *)(g + 12) == 0 && ov14_can_accept_input(DAT_overlay_14__02122198)) {
             extern s32 psz_ov14_poll_save_page_switch(void);
+            extern void FUN_overlay_14__021205c8(void *);
             if (psz_ov14_poll_save_page_switch()) {
                 void (**vt_old)(void *) = *(void (***)(void *))page;
                 void *cv = FUN_overlay_14__02120078();
-                if (cv) FUN_overlay_14__02120574(cv);
+                if (cv) {
+                    /* Destroy previous page's cached 3D character models (cv+0x40[0..2]) and
+                     * reset cur_id (cv+0x4c) so slots 4..15 load their own 3D previews instead
+                     * of reusing Page 1's cached models or hiding them completely. */
+                    FUN_overlay_14__021205c8(cv);
+                    FUN_overlay_14__02120574(cv);
+                    ((u32 *)cv)[19] = ~0u;
+                    ((u32 *)cv)[36] = 0u;
+                }
                 if (vt_old && vt_old[5]) vt_old[5](page);
                 *(void **)(g + 16) = ov14_create_page(0, 0);
                 *(s32 *)(g + 12) = 0;
@@ -1570,9 +1579,11 @@ u32 psz_port_query_field_map(void) {
     return (u32)(unsigned long)fm;
 }
 
-/* Exact PSZ 16-byte name record decoder (matches src/arm9/FUN_020c4500.c):
+/* Exact PSZ 16-byte name record decoder (matches src/arm9/FUN_020c4500.c & FUN_020c3788.c):
  *   rec16[0] == 1 -> single-byte ASCII at rec16 + 2 (up to 14 chars, USA default)
- *   rec16[0] == 0 -> UTF-16LE at rec16 + 2 (up to 7 chars, fullwidth/JP/symbols) */
+ *   rec16[0] == 0/2 -> UTF-16LE at rec16 + 2 (up to 7 chars, fullwidth/JP/symbols)
+ * Stops on both 0x00 and PSZ string terminator 0x01, and strips control bytes (e.g. trailing
+ * \r\n from NPC name message tables loaded by FUN_02099920 so "Sarisa\r\n" never becomes "Sarisa??"). */
 static void fe_decode_psz_name(char *dst, int cap, const u8 *rec16) {
     int out = 0;
     int i;
@@ -1582,14 +1593,16 @@ static void fe_decode_psz_name(char *dst, int cap, const u8 *rec16) {
     if (rec16[0] == 1u) {
         for (i = 0; i < 14 && out + 1 < cap; i++) {
             u8 c = rec16[2 + i];
-            if (c == 0u) break;
-            dst[out++] = (c >= 0x20u && c <= 0x7eu) ? (char)c : '?';
+            if (c == 0u || c == 1u) break;
+            if (c < 0x20u) continue;
+            dst[out++] = (c <= 0x7eu) ? (char)c : '?';
         }
     } else {
         for (i = 0; i < 7 && out + 1 < cap; i++) {
             u16 ch = (u16)(rec16[2 + i * 2] | ((u16)rec16[2 + i * 2 + 1] << 8));
-            if (ch == 0u) break;
-            if (ch >= 0x20u && ch <= 0x7eu) {
+            if (ch == 0u || ch == 1u) break;
+            if (ch < 0x20u) continue;
+            if (ch <= 0x7eu) {
                 dst[out++] = (char)ch;
             } else if (ch >= 0xff01u && ch <= 0xff5eu) {
                 /* Fullwidth ASCII -> printable ASCII */
@@ -1601,6 +1614,7 @@ static void fe_decode_psz_name(char *dst, int cap, const u8 *rec16) {
             }
         }
     }
+    while (out > 0 && dst[out - 1] == ' ') out--;
     dst[out] = '\0';
 }
 
@@ -2027,8 +2041,12 @@ static u32 g_extra_btns_prev = 0u;
 static int g_dodge_pending = 0;    /* >0 countdown frames after L2/Shift rising edge */
 static int g_interact_pending = 0; /* >0 countdown frames after PC 'E' interact rising edge */
 static int g_confirm_south = 1;    /* 1 = Western Standard (South=Confirm+Interact), 0 = JP/Nintendo (East) */
-static int g_live_menu_walk = 0;   /* 1 = PSO/PSU-style analog walk while navigating open menus with D-Pad */
+static int g_live_menu_walk = 1;   /* 1 = PSO/PSU-style analog walk while navigating open menus with D-Pad (ON by default) */
 static int g_ctx_slot = -1;        /* Action Palette slot currently holding contextual icon 0 (-1=none, 0=East, 1=South) */
+static u32 g_dev_exp_mult = 1u;    /* Local-only dev/test EXP multiplier (1, 5, 20, 100); defaults to 1 (retail) */
+static int g_dev_god_mode = 0;     /* Local-only dev/test infinite HP */
+static int g_dev_inf_pp = 0;       /* Local-only dev/test infinite PP */
+static int g_dev_raw_exp_bypass = 0;
 
 /* ============================================================================
  * 15 Character Save Slots (5 Pages x 3 Slots, 100% Retail 64 KiB Compatible)
@@ -3043,8 +3061,95 @@ static int psz_try_direct_dodge(u8 *s) {
     return FUN_0208f690(s, 0, 0, 0);
 }
 
+extern void FUN_0208d7e4(void *, u32, u32, u32, u32);
+
+/* Retail FUN_0203e228 (Player AddExp + LevelUp) with optional local-only dev EXP multiplier */
+u32 FUN_0203e228(char *s, u32 amount) {
+    u8 *prof = (u8 *)FUN_020870c4(FUN_02086e3c());
+    if (!prof) return 0u;
+    u8 *record = prof + 44;
+    if (!g_dev_raw_exp_bypass && g_dev_exp_mult > 1u && amount > 0u) {
+        u64 scaled = (u64)amount * (u64)g_dev_exp_mult;
+        if (scaled > 0x60f90au) scaled = 0x60f90au;
+        amount = (u32)scaled;
+    }
+    u32 exp = *(u32 *)record + amount;
+    if (exp > 0x60f90au) exp = 0x60f90au;
+    *(u32 *)record = exp;
+    u32 changed = 0u;
+    while (*(u32 *)record >= *(u32 *)(record + 4)) {
+        if (record[42] >= 100u) break;
+        record[42] = (u8)(record[42] + 1u);
+        if (s) {
+            void (**vt)(void *) = *(void (***)(void *))s;
+            if (vt && vt[65]) vt[65](s);
+            *(u16 *)(s + 334) = *(u16 *)(record + 12);
+            *(u16 *)(s + 336) = *(u16 *)(record + 14);
+        }
+        changed = (u32)record[42];
+    }
+    if (changed && s) {
+        FUN_0208d7e4(s + 588, *(u32 *)(s + 252), (u32)record[42], 0u, 16u);
+    }
+    return changed;
+}
+
+__attribute__((export_name("psz_port_set_dev_opts")))
+void psz_port_set_dev_opts(u32 exp_mult, u32 god_mode, u32 inf_pp) {
+    if (exp_mult < 1u) exp_mult = 1u;
+    if (exp_mult > 100u) exp_mult = 100u;
+    g_dev_exp_mult = exp_mult;
+    g_dev_god_mode = god_mode ? 1 : 0;
+    g_dev_inf_pp   = inf_pp ? 1 : 0;
+}
+
+__attribute__((export_name("psz_port_dev_action")))
+u32 psz_port_dev_action(u32 action) {
+    void *sm = FUN_02086e3c();
+    u8 *prof = sm ? (u8 *)FUN_020870c4(sm) : (u8 *)0;
+    char *pl = (char *)DAT_02108d04;
+    if (!prof) return 0u;
+    if (action == 1u || action == 2u) {
+        /* 1 = +1 Level, 2 = +5 Levels using real FUN_0203e228 stat recalc + HP/PP refill */
+        if (!pl) return 0u;
+        int steps = (action == 2u) ? 5 : 1;
+        g_dev_raw_exp_bypass = 1;
+        for (int i = 0; i < steps; i++) {
+            u8 *rec = prof + 44;
+            if (rec[42] >= 100u) break;
+            u32 cur = *(u32 *)rec;
+            u32 req = *(u32 *)(rec + 4);
+            u32 need = (req > cur) ? (req - cur) : 1u;
+            FUN_0203e228(pl, need);
+        }
+        g_dev_raw_exp_bypass = 0;
+        return (u32)prof[86];
+    } else if (action == 3u) {
+        /* +100,000 Meseta (clamped to 99,999,999) */
+        s32 m = *(s32 *)(prof + 52) + 100000;
+        if (m > 99999999) m = 99999999;
+        *(s32 *)(prof + 52) = m;
+        return (u32)m;
+    } else if (action == 4u) {
+        /* Refill HP & PP to max */
+        if (!pl) return 0u;
+        *(u16 *)(pl + 334) = *(u16 *)(prof + 56);
+        *(u16 *)(pl + 336) = *(u16 *)(prof + 58);
+        return 1u;
+    }
+    return 0u;
+}
+
 void FUN_020adb08(char *self) {
     u32 item[4];
+    if (self == (char *)DAT_02108d04 && (g_dev_god_mode || g_dev_inf_pp)) {
+        void *sm = FUN_02086e3c();
+        u8 *prof = sm ? (u8 *)FUN_020870c4(sm) : (u8 *)0;
+        if (prof) {
+            if (g_dev_god_mode) *(u16 *)(self + 334) = *(u16 *)(prof + 56);
+            if (g_dev_inf_pp)   *(u16 *)(self + 336) = *(u16 *)(prof + 58);
+        }
+    }
     if (psz_inline_shop_cam_active()) {
         g_dodge_pending = 0;
         return;
@@ -3121,6 +3226,9 @@ void FUN_020adb08(char *self) {
             (((*(u16 *)((u8 *)DAT_02108c64 + 4) & 1024u) != 0u)) &&
             !FUN_0203b41c(self) && !FUN_020390f4(self) &&
             (g_analog_lx * g_analog_lx + g_analog_ly * g_analog_ly >= 26 * 26)) {
+            *(u32 *)(self + 248) &= ~128u;
+            if ((*(u32 *)(self + 248) & 16384u) == 0u)
+                *(s32 *)(self + 212) = *(s32 *)(self + 216);
             FUN_020accb8(self, 0, 2);
             return;
         }

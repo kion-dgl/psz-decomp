@@ -246,7 +246,7 @@ public class MainActivity extends Activity {
         } else {
             confirmSouth = (detectedStyle != 3); // Switch -> East confirm; Xbox/PS/Touch -> South confirm
         }
-        liveMenuWalk = prefs.getBoolean("live_menu_walk", false);
+        liveMenuWalk = prefs.getBoolean("live_menu_walk", true);
         camAutoFollow = prefs.getBoolean("cam_auto_follow", true);
         camRstickSens = prefs.getInt("cam_rstick_sens", 100);
         if (camRstickSens < 50 || camRstickSens > 200) camRstickSens = 100;
@@ -2287,8 +2287,8 @@ public class MainActivity extends Activity {
                     c.drawBitmap(eng1AlphaBmp, tmpSrc, tmpDst, crispPaint);
 
                     if (!mapExpanded) {
-                        tmpSrc.set(128, 98, 219, 192);
-                        tmpDst.set(VW - 136f - 12f, 10f, VW - 12f, 10f + 141f);
+                        tmpSrc.set(128, 96, 226, 192);
+                        tmpDst.set(VW - 144f - 12f, 10f, VW - 12f, 10f + 141f);
                         c.drawBitmap(eng1AlphaBmp, tmpSrc, tmpDst, crispPaint);
                     }
 
@@ -2448,16 +2448,16 @@ public class MainActivity extends Activity {
                         boolean isGrid = fmapHdr[1] != 0;
                         float hdrH = 24f, ftrH = 18f;
                         if (!isGrid) {
-                            float rw = 200f, rh = (rw * 94f) / 91f, inner = 10f;
+                            float rw = 216f, rh = (rw * 96f) / 98f, inner = 10f;
                             float pw = rw + inner * 2f, ph = hdrH + rh + ftrH + inner * 2f;
-                            float px = VW - pw - 12f, py = 10f;
+                            float px = (VW - pw) * 0.5f, py = (VH - ph) * 0.5f;
                             drawRoundBox(c, px, py, pw, ph, 5f,
                                     Color.argb(182, 8, 22, 48), Color.argb(220, 108, 208, 255), 1.6f);
                             drawRoundBox(c, px + 1f, py + 1f, pw - 2f, hdrH, 4f,
                                     Color.argb(208, 16, 44, 88), 0, 0f);
                             drawTxt(c, "ZONE RADAR", px + 9f, py + 16.5f, 11.5f, Color.rgb(228, 246, 255), Paint.Align.LEFT);
                             drawTxt(c, "N", px + pw - 9f, py + 16.5f, 11.5f, Color.rgb(255, 224, 112), Paint.Align.RIGHT);
-                            tmpSrc.set(128, 98, 219, 192);
+                            tmpSrc.set(128, 96, 226, 192);
                             tmpDst.set(px + inner, py + hdrH + inner, px + inner + rw, py + hdrH + inner + rh);
                             c.drawBitmap(eng1AlphaBmp, tmpSrc, tmpDst, crispPaint);
                             drawTxt(c, "SELECT: COMPACT", px + pw - 9f, py + ph - 5f, 9.5f,
@@ -2469,7 +2469,7 @@ public class MainActivity extends Activity {
                             int yaw = fmapHdr[9];
                             int cols = Math.max(1, maxCol - minCol + 1);
                             int rows = Math.max(1, maxRow - minRow + 1);
-                            float padX = 14f, radW = 150f, radH = (radW * 94f) / 91f;
+                            float padX = 14f, radW = 154f, radH = (radW * 96f) / 98f;
                             float cell = 38f, gap = 10f;
                             while (cell > 14f) {
                                 float gw = cols * cell + (cols - 1) * gap;
@@ -2484,7 +2484,7 @@ public class MainActivity extends Activity {
                             float contentH = Math.max(gridH, radH);
                             float pw = padX + paneGw + padX + radW + padX;
                             float ph = hdrH + padX + contentH + padX + ftrH;
-                            float px = VW - pw - 12f, py = 10f;
+                            float px = (VW - pw) * 0.5f, py = (VH - ph) * 0.5f;
                             float gx0 = px + padX + (paneGw - gridW) * 0.5f;
                             float gy0 = py + hdrH + padX + (contentH - gridH) * 0.5f;
 
@@ -2591,7 +2591,7 @@ public class MainActivity extends Activity {
                             float ry0 = py + hdrH + padX + (contentH - radH) * 0.5f;
                             pFill.setColor(Color.argb(140, 92, 178, 232));
                             c.drawRect(rx0 - padX * 0.5f, py + hdrH + 6f, rx0 - padX * 0.5f + 1f, py + ph - ftrH - 6f, pFill);
-                            tmpSrc.set(128, 98, 219, 192);
+                            tmpSrc.set(128, 96, 226, 192);
                             tmpDst.set(rx0, ry0, rx0 + radW, ry0 + radH);
                             c.drawBitmap(eng1AlphaBmp, tmpSrc, tmpDst, crispPaint);
                             drawTxt(c, "N", rx0 + radW - 4f, ry0 + 11f, 10f, Color.rgb(255, 224, 112), Paint.Align.RIGHT);
