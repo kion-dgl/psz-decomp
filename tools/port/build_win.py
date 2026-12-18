@@ -10,6 +10,8 @@ Output:
   - port/dist/psz-decomp-v<version>-windows-x64.zip containing:
       psz-win.exe, SDL2.dll (and any MinGW runtime DLLs), recomplauncher.json, README.txt
 """
+from __future__ import annotations
+
 import argparse
 import concurrent.futures
 import os
@@ -80,18 +82,18 @@ def find_wabt_rt(wabt_dir_arg):
     raise FileNotFoundError(f"Could not find wasm-rt-impl.c in {cands}; pass --wabt-rt-dir")
 
 
-def verify_pe_image(exe_path: pathlib.Path, stage_dir: pathlib.Path) -> None:
-    """Parse PE32+ header + import table (pure Python) and check stack reserve & DLLs."""
-    data = exe_path.read_bytes()
+def parse_pe_info(pe_path: pathlib.Path) -> tuple[int, int, int, list[str]]:
+    """Parse PE32+ header + import table (pure Python)."""
+    data = pe_path.read_bytes()
     pe = struct.unpack_from("<I", data, 0x3C)[0]
     if data[pe:pe + 4] != b"PE\0\0":
-        raise RuntimeError(f"{exe_path}: not a PE image")
+        raise RuntimeError(f"{pe_path}: not a PE image")
     num_sec = struct.unpack_from("<H", data, pe + 6)[0]
     opt_size = struct.unpack_from("<H", data, pe + 20)[0]
     opt = pe + 24
     magic = struct.unpack_from("<H", data, opt)[0]
     if magic != 0x20B:
-        raise RuntimeError(f"{exe_path}: expected PE32+ (0x20b), got 0x{magic:x}")
+        raise RuntimeError(f"{pe_path}: expected PE32+ (0x20b), got 0x{magic:x}")
     subsystem = struct.unpack_from("<H", data, opt + 68)[0]
     stack_reserve = struct.unpack_from("<Q", data, opt + 72)[0]
     stack_commit = struct.unpack_from("<Q", data, opt + 80)[0]
@@ -108,7 +110,7 @@ def verify_pe_image(exe_path: pathlib.Path, stage_dir: pathlib.Path) -> None:
         for va, span, rptr in sections:
             if va <= rva < va + span:
                 return rptr + (rva - va)
-        raise RuntimeError(f"RVA 0x{rva:x} outside PE sections")
+        raise RuntimeError(f"{pe_path.name}: RVA 0x{rva:x} outside PE sections")
 
     dlls = []
     if imp_rva:
@@ -123,32 +125,65 @@ def verify_pe_image(exe_path: pathlib.Path, stage_dir: pathlib.Path) -> None:
                 dlls.append(data[noff:end].decode("ascii", errors="replace"))
             cur += 20
 
+    return subsystem, stack_reserve, stack_commit, dlls
+
+
+WIN_SYS_DLLS = {
+    "kernel32.dll", "user32.dll", "gdi32.dll", "comdlg32.dll", "shell32.dll",
+    "winhttp.dll", "advapi32.dll", "ole32.dll", "msvcrt.dll", "ws2_32.dll",
+    "ucrtbase.dll", "ntdll.dll", "winmm.dll", "imm32.dll", "version.dll",
+    "setupapi.dll", "cfgmgr32.dll", "oleaut32.dll", "shlwapi.dll",
+    "dwmapi.dll", "dxgi.dll", "d3d11.dll", "d3d12.dll", "opengl32.dll",
+    "rpcrt4.dll", "bcrypt.dll", "crypt32.dll", "uxtheme.dll", "hid.dll",
+    "dinput8.dll", "xinput1_4.dll", "xinput9_1_0.dll", "avrt.dll",
+    "propsys.dll", "combase.dll", "shcore.dll", "secur32.dll", "powrprof.dll",
+}
+
+
+def is_win_sys_dll(name: str) -> bool:
+    low = name.lower()
+    return low in WIN_SYS_DLLS or low.startswith("api-ms-win-") or low.startswith("ext-ms-win-")
+
+
+def verify_pe_image(exe_path: pathlib.Path, stage_dir: pathlib.Path) -> None:
+    """Verify PE32+ header, stack reserve, transitive DLL imports, and sdl2-compat."""
+    subsystem, stack_reserve, stack_commit, exe_dlls = parse_pe_info(exe_path)
     print(f"[PE] {exe_path.name}: Subsystem={subsystem}, StackReserve={stack_reserve} ({stack_reserve // (1024*1024)} MiB), StackCommit={stack_commit}")
-    print(f"[PE] Imported DLLs ({len(dlls)}): {', '.join(dlls)}")
+    print(f"[PE] Imported DLLs ({len(exe_dlls)}): {', '.join(exe_dlls)}")
     if stack_reserve < 8 * 1024 * 1024:
         raise RuntimeError(f"StackReserve {stack_reserve} < 8 MiB!")
 
-    staged = {p.name.lower() for p in stage_dir.iterdir() if p.is_file()}
-    win_sys = {
-        "kernel32.dll", "user32.dll", "gdi32.dll", "comdlg32.dll", "shell32.dll",
-        "winhttp.dll", "advapi32.dll", "ole32.dll", "msvcrt.dll", "ws2_32.dll",
-        "ucrtbase.dll", "ntdll.dll", "winmm.dll", "imm32.dll", "version.dll",
-        "setupapi.dll", "cfgmgr32.dll", "oleaut32.dll", "shlwapi.dll",
-    }
-    missing = [
-        d for d in dlls
-        if d.lower() not in staged
-        and d.lower() not in win_sys
-        and not d.lower().startswith("api-ms-win-")
-    ]
-    if missing:
-        raise RuntimeError(f"Unbundled non-system DLLs imported by {exe_path.name}: {missing}")
+    staged_map = {p.name.lower(): p for p in stage_dir.iterdir() if p.is_file()}
+
+    # Guard against sdl2-compat (MSYS2 SDL2 shim) silently missing LoadLibrary("SDL3.dll")
+    sdl2_staged = staged_map.get("sdl2.dll")
+    if sdl2_staged is not None:
+        sdl2_bytes = sdl2_staged.read_bytes()
+        if b"sdl3.dll" in sdl2_bytes.lower() and "sdl3.dll" not in staged_map:
+            raise RuntimeError(
+                f"{sdl2_staged.name} ({len(sdl2_bytes)} bytes) is an sdl2-compat shim referencing SDL3.dll, "
+                f"but SDL3.dll is missing from {stage_dir}!"
+            )
+
+    # Check transitive PE imports for the exe and every bundled DLL
+    to_check = [exe_path] + sorted(p for p in stage_dir.iterdir() if p.is_file() and p.suffix.lower() == ".dll")
+    for img in to_check:
+        _, _, _, dlls = parse_pe_info(img)
+        if img != exe_path:
+            print(f"[PE] {img.name} imports ({len(dlls)}): {', '.join(dlls)}")
+        missing = [
+            d for d in dlls
+            if d.lower() not in staged_map and not is_win_sys_dll(d)
+        ]
+        if missing:
+            raise RuntimeError(f"Unbundled non-system DLLs imported by {img.name}: {missing}")
 
 
 def main():
     ap = argparse.ArgumentParser(description="Build & package native Windows x64 psz-win.exe")
     ap.add_argument("--version", default="0.1.0", help="Release version (default: 0.1.0)")
     ap.add_argument("--wabt-rt-dir", default=None, help="Directory containing wasm-rt.h & wasm-rt-impl.c")
+    ap.add_argument("--sdl2-prefix", default=os.environ.get("PSZ_SDL2_PREFIX"), help="Optional SDL2 prefix (with include/SDL2, lib, bin/SDL2.dll)")
     ap.add_argument("--cc", default=os.environ.get("CC", "clang"), help="C compiler (default: clang)")
     ap.add_argument("--workers", type=int, default=max(1, min(10, os.cpu_count() or 8)))
     args = ap.parse_args()
@@ -162,11 +197,31 @@ def main():
     wabt_inc = wabt_rt if (wabt_rt / "wasm-rt.h").is_file() else wabt_rt.parents[2] / "include"
 
     WIN_OBJ_DIR.mkdir(parents=True, exist_ok=True)
-    sdl_cflags = subprocess.check_output(["pkg-config", "--cflags", "sdl2"], text=True).split()
-    sdl_cflags = [tok for tok in sdl_cflags if tok != "-Dmain=SDL_main"]
-    sdl_libs = subprocess.check_output(["pkg-config", "--libs", "sdl2"], text=True).split()
-    # Filter out -lSDL2main since host_mac.c defines SDL_MAIN_HANDLED and WinMain calls psz_app_main directly
-    sdl_libs = [tok for tok in sdl_libs if tok not in ("-lSDL2main", "-mwindows")]
+    sdl_bin_dir: pathlib.Path | None = None
+    if args.sdl2_prefix:
+        sdl_prefix = pathlib.Path(args.sdl2_prefix).resolve()
+        sdl_inc = sdl_prefix / "include" / "SDL2"
+        sdl_lib = sdl_prefix / "lib"
+        sdl_bin_dir = sdl_prefix / "bin"
+        if not (sdl_inc / "SDL.h").is_file():
+            raise FileNotFoundError(f"Missing SDL2 headers at {sdl_inc / 'SDL.h'}")
+        if not (sdl_bin_dir / "SDL2.dll").is_file():
+            raise FileNotFoundError(f"Missing SDL2.dll at {sdl_bin_dir / 'SDL2.dll'}")
+        sdl_cflags = [f"-I{sdl_inc}", f"-I{sdl_prefix / 'include'}"]
+        sdl_libs = [f"-L{sdl_lib}", "-lSDL2"]
+        print(f"[INFO] Using pinned SDL2 prefix: {sdl_prefix}")
+    else:
+        sdl_cflags = subprocess.check_output(["pkg-config", "--cflags", "sdl2"], text=True).split()
+        sdl_cflags = [tok for tok in sdl_cflags if tok != "-Dmain=SDL_main"]
+        sdl_libs = subprocess.check_output(["pkg-config", "--libs", "sdl2"], text=True).split()
+        # Filter out -lSDL2main since host_mac.c defines SDL_MAIN_HANDLED and WinMain calls psz_app_main directly
+        sdl_libs = [tok for tok in sdl_libs if tok not in ("-lSDL2main", "-mwindows")]
+        try:
+            pc_bindir = subprocess.check_output(["pkg-config", "--variable=bindir", "sdl2"], text=True).strip()
+            if pc_bindir:
+                sdl_bin_dir = pathlib.Path(pc_bindir)
+        except subprocess.CalledProcessError:
+            sdl_bin_dir = None
 
     rl_ach_dir = REPO / "port" / "third_party" / "rl_achievements"
     rl_ach_srcs = (
@@ -245,13 +300,56 @@ def main():
     STAGE_DIR.mkdir(parents=True, exist_ok=True)
     shutil.copy2(BUILD_EXE, STAGE_DIR / "psz-win.exe")
 
-    # Locate and bundle SDL2.dll + any needed MinGW runtime DLLs from compiler bin dir
+    # Locate and bundle SDL2.dll (+ SDL3.dll if sdl2-compat) + any needed MinGW runtime DLLs
     cc_bin = pathlib.Path(shutil.which(args.cc) or ".").resolve().parent
-    dll_candidates = ["SDL2.dll", "libwinpthread-1.dll", "libgcc_s_seh-1.dll"]
-    for dll_name in dll_candidates:
-        src_dll = cc_bin / dll_name
-        if src_dll.is_file():
-            shutil.copy2(src_dll, STAGE_DIR / dll_name)
+    dll_search_dirs = [d for d in (sdl_bin_dir, cc_bin) if d is not None and d.is_dir()]
+
+    def find_dll(dll_name: str) -> pathlib.Path | None:
+        for d in dll_search_dirs:
+            cand = d / dll_name
+            if cand.is_file():
+                return cand
+            for entry in d.iterdir():
+                if entry.is_file() and entry.name.lower() == dll_name.lower():
+                    return entry
+        return None
+
+    # Seed with SDL2.dll + standard MinGW runtime DLLs if present, then resolve transitive imports
+    for dll_name in ("SDL2.dll", "libwinpthread-1.dll", "libgcc_s_seh-1.dll"):
+        src_dll = find_dll(dll_name)
+        if src_dll is not None:
+            shutil.copy2(src_dll, STAGE_DIR / src_dll.name)
+
+    # If SDL2.dll is an sdl2-compat shim, it dynamically LoadLibrary()s SDL3.dll at init
+    staged_sdl2 = STAGE_DIR / "SDL2.dll"
+    if staged_sdl2.is_file() and b"sdl3.dll" in staged_sdl2.read_bytes().lower():
+        src_sdl3 = find_dll("SDL3.dll")
+        if src_sdl3 is not None:
+            print(f"[INFO] Detected sdl2-compat SDL2.dll -> bundling {src_sdl3.name}")
+            shutil.copy2(src_sdl3, STAGE_DIR / src_sdl3.name)
+
+    # Transitively bundle any remaining non-Windows DLLs imported by psz-win.exe or staged DLLs
+    scanned: set[str] = set()
+    queue: list[pathlib.Path] = [STAGE_DIR / "psz-win.exe"] + [
+        p for p in STAGE_DIR.iterdir() if p.is_file() and p.suffix.lower() == ".dll"
+    ]
+    while queue:
+        cur = queue.pop(0)
+        key = cur.name.lower()
+        if key in scanned:
+            continue
+        scanned.add(key)
+        _, _, _, imports = parse_pe_info(cur)
+        for dep in imports:
+            if is_win_sys_dll(dep):
+                continue
+            dep_low = dep.lower()
+            if not any(p.name.lower() == dep_low for p in STAGE_DIR.iterdir()):
+                src_dep = find_dll(dep)
+                if src_dep is not None:
+                    dst_dep = STAGE_DIR / src_dep.name
+                    shutil.copy2(src_dep, dst_dep)
+                    queue.append(dst_dep)
 
     shutil.copy2(MANIFEST, STAGE_DIR / "recomplauncher.json")
     (STAGE_DIR / "README.txt").write_text(README_TEXT, encoding="utf-8")

@@ -1,0 +1,443 @@
+name: CI (Gates, Web, Windows, Linux, macOS, Android, PS Vita)
+
+on:
+  pull_request:
+    branches: ["main"]
+    paths:
+      - "src/**"
+      - "include/**"
+      - "config/arm9/**"
+      - "port/**"
+      - "tools/port/**"
+      - "server/**"
+      - "recomplauncher.json"
+      - ".github/workflows/**"
+  push:
+    branches: ["main"]
+    paths:
+      - "src/**"
+      - "include/**"
+      - "config/arm9/**"
+      - "port/**"
+      - "tools/port/**"
+      - "server/**"
+      - "recomplauncher.json"
+      - ".github/workflows/**"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  repo-gates:
+    name: Clean-room & syntax gates
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Setup Node.js for web JS & relay typecheck
+        uses: actions/setup-node@v4
+        with:
+          node-version: "20"
+
+      - name: Run clean-room, manifest, Python & web JS gates
+        run: |
+          python3 tools/probes/audit_asm_policy.py
+          diff -u recomplauncher.json port/recomplauncher.json
+          python3 -m py_compile tools/port/*.py
+          python3 -c '
+          import pathlib, re, subprocess, tempfile
+          html = pathlib.Path("port/host_web/index.html").read_text(encoding="utf-8")
+          scripts = re.findall(r"<script(?:\s[^>]*)?>(.*?)</script>", html, flags=re.S | re.I)
+          assert scripts, "no <script> blocks found in port/host_web/index.html"
+          for i, js in enumerate(scripts):
+              if not js.strip():
+                  continue
+              with tempfile.NamedTemporaryFile("w", suffix=".js", delete=False) as tf:
+                  tf.write(js)
+                  p = tf.name
+              r = subprocess.run(["node", "--check", p], capture_output=True, text=True)
+              pathlib.Path(p).unlink(missing_ok=True)
+              if r.returncode != 0:
+                  raise SystemExit(f"script #{i} JS syntax error:\n{r.stderr}")
+          print(f"[PASS] Checked {len(scripts)} inline <script> block(s) in port/host_web/index.html")
+          '
+
+      - name: Typecheck online relay server
+        working-directory: server
+        run: |
+          npm install --no-audit --no-fund
+          npm run typecheck
+
+  build-w2c-and-web:
+    name: Build shared wasm2c & WebAssembly port
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Install LLVM (wasm32 clang/lld) and wabt 1.0.42
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends clang lld llvm curl ca-certificates
+          curl -fsSL --retry 5 --retry-delay 2 --retry-all-errors \
+            https://github.com/WebAssembly/wabt/releases/download/1.0.42/wabt-1.0.42-linux-x64.tar.gz \
+            -o /tmp/wabt.tar.gz
+          tar -xzf /tmp/wabt.tar.gz -C /tmp
+          sudo install -m 0755 /tmp/wabt-1.0.42/bin/wasm2c /tmp/wabt-1.0.42/bin/wasm-validate /usr/local/bin/
+
+      - name: Cache compiled wasm32 src objects
+        id: cache-obj
+        uses: actions/cache@v4
+        with:
+          path: port/build/obj
+          key: psz-web-obj-${{ hashFiles('src/**', 'tools/port/build_mac.py') }}
+
+      - name: Refresh cached object timestamps on exact cache hit
+        if: steps.cache-obj.outputs.cache-hit == 'true'
+        run: find port/build/obj -name '*.o' -exec touch {} +
+
+      - name: Build w2c C sources and validate WebAssembly port
+        run: |
+          python3 tools/port/build_mac.py --w2c-only --workers "$(nproc)"
+          python3 tools/port/build_web.py --workers "$(nproc)"
+          wasm-validate port/web/psz_web.wasm
+          ls -lh port/web/
+
+      - name: Upload shared w2c artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: psz-w2c-ci
+          path: port/build/w2c
+          retention-days: 1
+
+  ci-windows:
+    name: Windows x64 build & smoke test
+    needs: build-w2c-and-web
+    runs-on: windows-latest
+    defaults:
+      run:
+        shell: msys2 {0}
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Download shared w2c artifact
+        uses: actions/download-artifact@v4
+        with:
+          name: psz-w2c-ci
+          path: port/build/w2c
+
+      - name: Setup MSYS2 UCRT64 (clang, python)
+        uses: msys2/setup-msys2@v2
+        with:
+          msystem: UCRT64
+          update: false
+          install: >-
+            mingw-w64-ucrt-x86_64-clang
+            mingw-w64-ucrt-x86_64-python
+
+      - name: Fetch pinned SDL2 2.32.8 MinGW and wabt 1.0.42 wasm2c runtime
+        run: |
+          curl -fsSL --retry 5 --retry-delay 2 --retry-all-errors \
+            https://github.com/libsdl-org/SDL/releases/download/release-2.32.8/SDL2-devel-2.32.8-mingw.tar.gz \
+            -o /tmp/sdl2-mingw.tar.gz
+          tar -xzf /tmp/sdl2-mingw.tar.gz -C /tmp SDL2-2.32.8/x86_64-w64-mingw32
+          curl -fsSL --retry 5 --retry-delay 2 --retry-all-errors \
+            https://github.com/WebAssembly/wabt/archive/refs/tags/1.0.42.tar.gz \
+            -o /tmp/wabt-src.tar.gz
+          tar -xzf /tmp/wabt-src.tar.gz -C /tmp wabt-1.0.42/wasm2c
+
+      - name: Build & package Windows x64
+        run: |
+          python3 tools/port/build_win.py \
+            --version "0.0.0-ci" \
+            --sdl2-prefix /tmp/SDL2-2.32.8/x86_64-w64-mingw32 \
+            --wabt-rt-dir /tmp/wabt-1.0.42/wasm2c
+
+      - name: Smoke-test packaged Windows x64 zip (clean PATH, no MSYS2 DLLs)
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = "Stop"
+          $zip = (Get-ChildItem port/dist/psz-decomp-v*-windows-x64.zip | Select-Object -First 1).FullName
+          $testDir = Join-Path $env:RUNNER_TEMP "psz-win-smoke"
+          $dataDir = Join-Path $env:RUNNER_TEMP "psz-win-data"
+          if (Test-Path $testDir) { Remove-Item -Recurse -Force $testDir }
+          if (Test-Path $dataDir) { Remove-Item -Recurse -Force $dataDir }
+          Expand-Archive -Path $zip -DestinationPath $testDir
+          $exe = Join-Path $testDir "psz-win.exe"
+
+          function Run-Smoke([string]$label, [string[]]$argList, [int]$expectCode, [hashtable]$extraEnv = @{}) {
+            $psi = New-Object System.Diagnostics.ProcessStartInfo
+            $psi.FileName = $exe
+            $psi.WorkingDirectory = $testDir
+            $psi.UseShellExecute = $false
+            $psi.RedirectStandardOutput = $true
+            $psi.RedirectStandardError = $true
+            foreach ($a in $argList) { [void]$psi.ArgumentList.Add($a) }
+            $psi.Environment["PATH"] = "C:\Windows\System32;C:\Windows"
+            $psi.Environment["SDL_VIDEODRIVER"] = "dummy"
+            $psi.Environment["SDL_AUDIODRIVER"] = "dummy"
+            foreach ($k in $extraEnv.Keys) { $psi.Environment[$k] = $extraEnv[$k] }
+            $proc = [System.Diagnostics.Process]::Start($psi)
+            $outTask = $proc.StandardOutput.ReadToEndAsync()
+            $errTask = $proc.StandardError.ReadToEndAsync()
+            if (-not $proc.WaitForExit(15000)) {
+              $proc.Kill($true)
+              throw "[$label] HUNG > 15s (likely modal dialog or deadlock)! stdout=$($outTask.Result) stderr=$($errTask.Result)"
+            }
+            $rc = $proc.ExitCode
+            Write-Host "[$label] ExitCode=$rc (0x$($rc.ToString('X8')))"
+            if ($rc -ne $expectCode) {
+              throw "[$label] Expected exit code $expectCode, got $rc (0x$($rc.ToString('X8')))"
+            }
+          }
+
+          Run-Smoke "help" @("--help") 0
+          Run-Smoke "self-test" @("--data", $dataDir, "--self-test") 0 @{ "RECOMPLAUNCHER" = "1" }
+          $logFile = Join-Path $dataDir "logs\psz.log"
+          if (-not (Test-Path $logFile)) { throw "Expected log file not created at $logFile" }
+          Run-Smoke "missing-rom" @("--data", $dataDir, "--rom", (Join-Path $testDir "missing.nds")) 10 @{ "RECOMPLAUNCHER" = "1" }
+          $badRom = Join-Path $testDir "bad.nds"
+          [System.IO.File]::WriteAllBytes($badRom, (New-Object byte[] 1024))
+          Run-Smoke "bad-rom" @("--data", $dataDir, "--rom", $badRom) 11 @{ "RECOMPLAUNCHER" = "1" }
+          Write-Host "[PASS] All Windows x64 CI smoke tests passed!"
+
+  ci-linux:
+    name: Linux x64 build & smoke test
+    needs: build-w2c-and-web
+    runs-on: ubuntu-22.04
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Download shared w2c artifact
+        uses: actions/download-artifact@v4
+        with:
+          name: psz-w2c-ci
+          path: port/build/w2c
+
+      - name: Install clang, SDL2, OpenSSL and fetch wabt 1.0.42 runtime
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends clang libsdl2-dev libssl-dev pkg-config
+          curl -fsSL --retry 5 --retry-delay 2 --retry-all-errors \
+            https://github.com/WebAssembly/wabt/archive/refs/tags/1.0.42.tar.gz \
+            -o /tmp/wabt-src.tar.gz
+          tar -xzf /tmp/wabt-src.tar.gz -C /tmp wabt-1.0.42/wasm2c
+
+      - name: Build & package Linux x64
+        run: |
+          python3 tools/port/build_linux.py \
+            --version "0.0.0-ci" \
+            --wabt-rt-dir /tmp/wabt-1.0.42/wasm2c \
+            --workers "$(nproc)"
+          ldd port/build/psz-linux
+
+      - name: Smoke-test packaged Linux x64 tarball
+        run: |
+          rm -rf /tmp/psz-linux-smoke /tmp/psz-linux-data
+          mkdir -p /tmp/psz-linux-smoke /tmp/psz-linux-data
+          tar -xzf port/dist/psz-decomp-v*-linux-x64.tar.gz -C /tmp/psz-linux-smoke
+          BIN="/tmp/psz-linux-smoke/psz-linux"
+          "$BIN" --help
+          SDL_VIDEODRIVER=dummy SDL_AUDIODRIVER=dummy RECOMPLAUNCHER=1 "$BIN" --data /tmp/psz-linux-data --self-test
+          set +e
+          SDL_VIDEODRIVER=dummy SDL_AUDIODRIVER=dummy RECOMPLAUNCHER=1 "$BIN" --data /tmp/psz-linux-data --rom /tmp/psz-linux-smoke/missing.nds
+          RC_MISS=$?
+          head -c 1024 /dev/zero > /tmp/psz-linux-smoke/bad.nds
+          SDL_VIDEODRIVER=dummy SDL_AUDIODRIVER=dummy RECOMPLAUNCHER=1 "$BIN" --data /tmp/psz-linux-data --rom /tmp/psz-linux-smoke/bad.nds
+          RC_BAD=$?
+          set -e
+          test "$RC_MISS" -eq 10
+          test "$RC_BAD" -eq 11
+          echo "[PASS] All Linux x64 CI smoke tests passed!"
+
+  ci-macos:
+    name: macOS arm64 build & smoke test
+    needs: build-w2c-and-web
+    runs-on: macos-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Download shared w2c artifact
+        uses: actions/download-artifact@v4
+        with:
+          name: psz-w2c-ci
+          path: port/build/w2c
+
+      - name: Cache macOS 13.0-compatible SDL2 2.32.8 arm64 build
+        id: cache-sdl2-mac13
+        uses: actions/cache@v4
+        with:
+          path: ~/sdl2-mac13
+          key: sdl2-2.32.8-macos13-arm64-v1
+
+      - name: Install SDL2 (minos 13.0) and fetch wabt 1.0.42 runtime
+        run: |
+          brew install pkg-config cmake ninja
+          if [ ! -f "$HOME/sdl2-mac13/lib/libSDL2-2.0.0.dylib" ]; then
+            curl -fsSL --retry 5 --retry-delay 2 --retry-all-errors \
+              https://github.com/libsdl-org/SDL/releases/download/release-2.32.8/SDL2-2.32.8.tar.gz -o /tmp/sdl2.tar.gz
+            tar -xzf /tmp/sdl2.tar.gz -C /tmp
+            cmake -S /tmp/SDL2-2.32.8 -B /tmp/sdl2-build -G Ninja \
+              -DCMAKE_BUILD_TYPE=Release \
+              -DCMAKE_OSX_ARCHITECTURES=arm64 \
+              -DCMAKE_OSX_DEPLOYMENT_TARGET=13.0 \
+              -DCMAKE_INSTALL_PREFIX="$HOME/sdl2-mac13" \
+              -DSDL_SHARED=ON -DSDL_STATIC=OFF -DSDL_TEST=OFF
+            cmake --build /tmp/sdl2-build
+            cmake --install /tmp/sdl2-build
+          fi
+          curl -fsSL --retry 5 --retry-delay 2 --retry-all-errors \
+            https://github.com/WebAssembly/wabt/archive/refs/tags/1.0.42.tar.gz \
+            -o /tmp/wabt-src.tar.gz
+          tar -xzf /tmp/wabt-src.tar.gz -C /tmp wabt-1.0.42/wasm2c
+
+      - name: Build & package macOS arm64 .app
+        env:
+          MACOSX_DEPLOYMENT_TARGET: "13.0"
+        run: |
+          export PKG_CONFIG_PATH="$HOME/sdl2-mac13/lib/pkgconfig"
+          export PSZ_SDL2_PREFIX="$HOME/sdl2-mac13"
+          python3 tools/port/build_mac.py --host-only --wabt-rt-dir /tmp/wabt-1.0.42/wasm2c
+          python3 tools/port/package_mac_release.py --version "0.0.0-ci"
+
+      - name: Smoke-test packaged macOS arm64 .app bundle
+        run: |
+          rm -rf /tmp/psz-mac-smoke /tmp/psz-mac-data
+          ditto -x -k port/dist/psz-decomp-v*-macos-arm64.zip /tmp/psz-mac-smoke
+          BIN="/tmp/psz-mac-smoke/Phantasy Star Zero.app/Contents/MacOS/psz-mac"
+          for f in "/tmp/psz-mac-smoke/Phantasy Star Zero.app/Contents/MacOS/"*; do
+            MINOS=$(otool -l "$f" | awk '/LC_BUILD_VERSION/{f=1} f && /minos/{print $2; exit}')
+            echo "[check] $(basename "$f"): minos=$MINOS"
+            MAJOR="${MINOS%%.*}"
+            test -n "$MAJOR" && test "$MAJOR" -le 13 || { echo "[FAIL] $f minos=$MINOS > 13.0!"; exit 1; }
+          done
+          "$BIN" --help
+          SDL_VIDEODRIVER=dummy SDL_AUDIODRIVER=dummy RECOMPLAUNCHER=1 "$BIN" --data /tmp/psz-mac-data --self-test
+          set +e
+          SDL_VIDEODRIVER=dummy SDL_AUDIODRIVER=dummy RECOMPLAUNCHER=1 "$BIN" --data /tmp/psz-mac-data --rom /tmp/psz-mac-smoke/missing.nds
+          RC_MISS=$?
+          head -c 1024 /dev/zero > /tmp/psz-mac-smoke/bad.nds
+          SDL_VIDEODRIVER=dummy SDL_AUDIODRIVER=dummy RECOMPLAUNCHER=1 "$BIN" --data /tmp/psz-mac-data --rom /tmp/psz-mac-smoke/bad.nds
+          RC_BAD=$?
+          set -e
+          test "$RC_MISS" -eq 10
+          test "$RC_BAD" -eq 11
+          echo "[PASS] All macOS arm64 CI smoke tests passed!"
+
+  ci-android:
+    name: Android arm64 APK build & smoke test
+    needs: build-w2c-and-web
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Download shared w2c artifact
+        uses: actions/download-artifact@v4
+        with:
+          name: psz-w2c-ci
+          path: port/build/w2c
+
+      - name: Fetch wabt 1.0.42 wasm2c runtime
+        run: |
+          curl -fsSL --retry 5 --retry-delay 2 --retry-all-errors \
+            https://github.com/WebAssembly/wabt/archive/refs/tags/1.0.42.tar.gz \
+            -o /tmp/wabt-src.tar.gz
+          tar -xzf /tmp/wabt-src.tar.gz -C /tmp wabt-1.0.42/wasm2c
+
+      - name: Build Android arm64-v8a APK
+        run: |
+          python3 tools/port/build_android.py \
+            --version "0.0.0-ci" \
+            --wabt-rt-dir /tmp/wabt-1.0.42/wasm2c \
+            --workers "$(nproc)"
+
+      - name: Smoke-test Android APK (launcher icon, 16KB ELF alignment, permissions)
+        run: |
+          APK=$(ls port/dist/psz-decomp-v*-android-arm64.apk | head -n 1)
+          AAPT=$(find "${ANDROID_SDK_ROOT:-/usr/local/lib/android/sdk}/build-tools" -name aapt | sort -V | tail -n 1)
+          BADGING=$("$AAPT" dump badging "$APK")
+          echo "$BADGING" | grep -E "package:|application:|uses-permission:"
+          echo "$BADGING" | grep -q "icon='res/mipmap" || { echo "[FAIL] Missing launcher icon!"; exit 1; }
+          echo "$BADGING" | grep -q "android.permission.INTERNET" || { echo "[FAIL] Missing INTERNET permission!"; exit 1; }
+          unzip -p "$APK" lib/arm64-v8a/libpsz.so > /tmp/libpsz_check.so
+          readelf -lW /tmp/libpsz_check.so | grep "LOAD"
+          if readelf -lW /tmp/libpsz_check.so | grep "LOAD" | grep -qv "0x4000"; then
+            echo "[FAIL] libpsz.so not 16KB aligned!"
+            exit 1
+          fi
+          echo "[PASS] Android APK CI smoke checks passed!"
+
+  ci-vita:
+    name: PS Vita VPK build & smoke test
+    needs: build-w2c-and-web
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Download shared w2c artifact
+        uses: actions/download-artifact@v4
+        with:
+          name: psz-w2c-ci
+          path: port/build/w2c
+
+      - name: Cache VitaSDK toolchain
+        id: cache-vitasdk
+        uses: actions/cache@v4
+        with:
+          path: ~/vitasdk
+          key: vitasdk-linux-x64-v2
+
+      - name: Install VitaSDK (zero ROM) and fetch wabt 1.0.42 runtime
+        run: |
+          if [ ! -x "$HOME/vitasdk/bin/arm-vita-eabi-gcc" ]; then
+            sudo apt-get update
+            sudo apt-get install -y --no-install-recommends curl ca-certificates bzip2 xz-utils git
+            rm -rf "$HOME/vitasdk" /tmp/vdpm
+            git clone --depth 1 https://github.com/vitasdk/vdpm /tmp/vdpm
+            (cd /tmp/vdpm && VITASDK="$HOME/vitasdk" ./bootstrap-vitasdk.sh)
+          fi
+          curl -fsSL --retry 5 --retry-delay 2 --retry-all-errors \
+            https://github.com/WebAssembly/wabt/archive/refs/tags/1.0.42.tar.gz \
+            -o /tmp/wabt-src.tar.gz
+          tar -xzf /tmp/wabt-src.tar.gz -C /tmp wabt-1.0.42/wasm2c
+
+      - name: Build & package PS Vita VPK
+        run: |
+          python3 tools/port/build_vita.py \
+            --version "0.0.0-ci" \
+            --vitasdk "$HOME/vitasdk" \
+            --wabt-rt-dir /tmp/wabt-1.0.42/wasm2c \
+            --workers "$(nproc)"
+
+      - name: Smoke-test packaged PS Vita VPK
+        run: |
+          python3 -c '
+          import glob, zipfile
+          vpks = glob.glob("port/dist/psz-decomp-v*-vita.vpk")
+          assert len(vpks) == 1, f"expected 1 vpk, got {vpks}"
+          with zipfile.ZipFile(vpks[0]) as z:
+              names = set(z.namelist())
+              for req in (
+                  "eboot.bin",
+                  "sce_sys/param.sfo",
+                  "sce_sys/icon0.png",
+                  "sce_sys/livearea/contents/bg.png",
+                  "sce_sys/livearea/contents/startup.png",
+                  "sce_sys/livearea/contents/template.xml",
+              ):
+                  assert req in names, f"missing {req} in {vpks[0]}"
+              eb = z.getinfo("eboot.bin").file_size
+              assert eb > 500_000, f"unexpected eboot.bin size: {eb}"
+              print(f"[PASS] {vpks[0]} verified (eboot.bin={eb:,} bytes, {len(names)} entries)")
+          '

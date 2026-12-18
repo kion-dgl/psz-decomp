@@ -88,26 +88,31 @@ jobs:
           name: psz-w2c
           path: port/build/w2c
 
-      - name: Setup MSYS2 UCRT64 (clang, SDL2, pkgconf, python)
+      - name: Setup MSYS2 UCRT64 (clang, python)
         uses: msys2/setup-msys2@v2
         with:
           msystem: UCRT64
           update: false
           install: >-
             mingw-w64-ucrt-x86_64-clang
-            mingw-w64-ucrt-x86_64-SDL2
-            mingw-w64-ucrt-x86_64-pkgconf
             mingw-w64-ucrt-x86_64-python
 
-      - name: Fetch wabt 1.0.42 wasm2c runtime sources
+      - name: Fetch pinned SDL2 2.32.8 MinGW and wabt 1.0.42 wasm2c runtime
         run: |
-          curl -fsSL --retry 5 --retry-delay 2 --retry-all-errors https://github.com/WebAssembly/wabt/archive/refs/tags/1.0.42.tar.gz -o /tmp/wabt-src.tar.gz
+          curl -fsSL --retry 5 --retry-delay 2 --retry-all-errors \
+            https://github.com/libsdl-org/SDL/releases/download/release-2.32.8/SDL2-devel-2.32.8-mingw.tar.gz \
+            -o /tmp/sdl2-mingw.tar.gz
+          tar -xzf /tmp/sdl2-mingw.tar.gz -C /tmp SDL2-2.32.8/x86_64-w64-mingw32
+          curl -fsSL --retry 5 --retry-delay 2 --retry-all-errors \
+            https://github.com/WebAssembly/wabt/archive/refs/tags/1.0.42.tar.gz \
+            -o /tmp/wabt-src.tar.gz
           tar -xzf /tmp/wabt-src.tar.gz -C /tmp wabt-1.0.42/wasm2c
 
       - name: Build & package Windows x64 release
         run: |
           python3 tools/port/build_win.py \
             --version "${{ needs.build-w2c.outputs.version }}" \
+            --sdl2-prefix /tmp/SDL2-2.32.8/x86_64-w64-mingw32 \
             --wabt-rt-dir /tmp/wabt-1.0.42/wasm2c
 
       - name: Smoke-test packaged Windows x64 zip (clean PATH, no MSYS2 DLLs)
@@ -354,6 +359,15 @@ jobs:
           "$BIN" --help
           SDL_VIDEODRIVER=dummy SDL_AUDIODRIVER=dummy RECOMPLAUNCHER=1 "$BIN" --data /tmp/psz-mac-data --self-test
           cat /tmp/psz-mac-data/logs/psz.log
+          set +e
+          SDL_VIDEODRIVER=dummy SDL_AUDIODRIVER=dummy RECOMPLAUNCHER=1 "$BIN" --data /tmp/psz-mac-data --rom /tmp/psz-mac-smoke/missing.nds
+          RC_MISS=$?
+          head -c 1024 /dev/zero > /tmp/psz-mac-smoke/bad.nds
+          SDL_VIDEODRIVER=dummy SDL_AUDIODRIVER=dummy RECOMPLAUNCHER=1 "$BIN" --data /tmp/psz-mac-data --rom /tmp/psz-mac-smoke/bad.nds
+          RC_BAD=$?
+          set -e
+          test "$RC_MISS" -eq 10
+          test "$RC_BAD" -eq 11
           echo "[PASS] macOS arm64 smoke tests passed!"
 
       - name: Upload macOS arm64 release zip
