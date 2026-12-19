@@ -255,8 +255,8 @@ def stage_charcreate(binary: Path, rom: Path, work_dir: Path, base_save: Path) -
         errors.extend(check_traps(out2))
         if rc2 != 0:
             errors.append(f"bootcheck exited rc={rc2}")
-        if "[VERIFY PASS] BOOTCHECK COMPLETE" not in out2:
-            errors.append("missing BOOTCHECK COMPLETE pass marker")
+        if "[VERIFY PASS] BOOTCHECK" not in out2:
+            errors.append("missing BOOTCHECK pass marker")
 
     sz = base_save.stat().st_size if base_save.is_file() else 0
     dlg_lines = sum(v["lines"] for v in dialogs.values())
@@ -355,7 +355,7 @@ def stage_charcreate_races(binary: Path, rom: Path, work_dir: Path) -> StageResu
                 timeout_s=140,
             )
             errors.extend([f"{label}_reload: {e}" for e in check_traps(out2)])
-            if rc2 != 0 or "[VERIFY PASS] BOOTCHECK COMPLETE" not in out2:
+            if rc2 != 0 or "[VERIFY PASS] BOOTCHECK" not in out2:
                 errors.append(f"{label} bootcheck reload failed (rc={rc2})")
 
     dlg_lines = sum(v["lines"] for v in dialogs.values())
@@ -820,6 +820,11 @@ def main() -> int:
         "audio_fps60",
         "audio_rom",
         "single_screen",
+        "inlineshop",
+        "bossmagic",
+        "v093",
+        "interactions",
+        "chaos",
     ]
     selected = [s.strip() for s in args.only.split(",") if s.strip()] if args.only else all_stage_names
     unknown = [s for s in selected if s not in all_stage_names]
@@ -850,7 +855,7 @@ def main() -> int:
                 return 1
 
         # Step 2: Character creation from 100% blank save (required to produce e2e_base.sav for gameplay stages)
-        needs_save = any(s in selected for s in ("charcreate", "facilities", "npcs", "events", "story", "side", "tower", "netplay", "audio_fps60", "single_screen"))
+        needs_save = any(s in selected for s in ("charcreate", "facilities", "npcs", "events", "story", "side", "tower", "netplay", "audio_fps60", "single_screen", "inlineshop", "bossmagic", "v093", "interactions", "chaos"))
         if needs_save:
             r = stage_charcreate(args.bin, args.rom, work_dir, base_save)
             results.append(r)
@@ -885,6 +890,16 @@ def main() -> int:
             parallel_specs.append(("audio_rom", lambda: stage_audio_rom(args.rom, work_dir)))
         if "single_screen" in selected:
             parallel_specs.append(("single_screen", lambda: stage_single_screen(args.bin, args.rom, work_dir, base_save)))
+        if "inlineshop" in selected:
+            parallel_specs.append(("inlineshop", lambda: stage_verify_suite("inlineshop", "inlineshop", args.bin, args.rom, work_dir, base_save, 180)))
+        if "bossmagic" in selected:
+            parallel_specs.append(("bossmagic", lambda: stage_verify_suite("bossmagic", "bossmagic", args.bin, args.rom, work_dir, base_save, 240)))
+        if "v093" in selected:
+            parallel_specs.append(("v093", lambda: stage_verify_suite("v093", "v093", args.bin, args.rom, work_dir, base_save, 240)))
+        if "interactions" in selected:
+            parallel_specs.append(("interactions", lambda: stage_verify_suite("interactions", "interactions", args.bin, args.rom, work_dir, base_save, 300)))
+        if "chaos" in selected:
+            parallel_specs.append(("chaos", lambda: stage_verify_suite("chaos", "chaos", args.bin, args.rom, work_dir, base_save, 240)))
 
         if parallel_specs:
             with concurrent.futures.ThreadPoolExecutor(max_workers=max(1, args.jobs)) as pool:

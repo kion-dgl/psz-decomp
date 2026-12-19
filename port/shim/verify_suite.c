@@ -1206,8 +1206,11 @@ static u32 tick_verify_charcreate_all(void) {
     if (gs == 14) return ((g_timer % 12) < 3) ? BTN_START : 0u;
     if (gs == 0)  return ((g_timer % 16) < 4) ? BTN_START : 0u;
     if (gs == 3) {
-        /* #78: Fail immediately if charcreate_all is mistakenly run on a non-blank save */
-        if (!g_cca_back_gs3 && g_cca_total == 0 && FUN_02087138(FUN_02086e3c()) != 0) {
+        /* #78: Fail immediately if charcreate_all is mistakenly run on a non-blank save
+         * (check actual Slot 0 occupied byte row_data[3] at pg+23 on Select File pid==0!) */
+        s32 pid = *(s32 *)(DAT_overlay_14__0212218c + 12);
+        const u8 *pg = *(const u8 **)(DAT_overlay_14__0212218c + 16);
+        if (!g_cca_back_gs3 && g_cca_total == 0 && pid == 0 && pg && pg[23] != 0u) {
             vlog("[VERIFY FAIL] charcreate_all requires a blank save (slot 0 already occupied)!");
             return VERIFY_DONE_FAIL;
         }
@@ -1991,19 +1994,20 @@ static int g_is_pused0 = 0;
             if (!sh || gs != 1 || sh[2] != 2 || sh[12] < 1) return VERIFY_DONE_FAIL;
             return BTN_A; /* Open Accept confirm */
         }
-        if (g_is_timer == 50) return BTN_A;     /* Confirm Yes -> Accept & exit! */
-        if (g_is_timer == 85) {
+        if (g_is_timer == 50) return BTN_A;     /* Confirm Yes -> Accept (or auto-open SELECT PARTY if NPCs unlocked!) */
+        if (g_is_timer == 72 && psz_inline_shop_cam_active()) return BTN_START; /* Confirm SELECT PARTY if shown (#94) */
+        if (g_is_timer == 105) {
             s32 qid = *(s32 *)(DAT_0211a3c4 + 8);
             vlogf_ii("[ISHOP-TEST] M0 ACTIVE  gs=%d active_qid=%d", gs, (int)qid);
             if (gs != 1 || qid < 0 || psz_inline_shop_cam_active()) return VERIFY_DONE_FAIL;
             /* Re-open to cancel active quest cleanly */
             ishop_verify_open_mode(0, (u8 *)0);
         }
-        if (g_is_timer == 110) return BTN_UP;   /* Wrap to Root[2] Cancel Active Quest */
-        if (g_is_timer == 118) return BTN_A;    /* Open Cancel confirm */
-        if (g_is_timer == 126) return BTN_A;    /* Confirm Yes -> Cancel! */
-        if (g_is_timer == 138) return BTN_B;    /* Exit Guild Counter */
-        if (g_is_timer == 168) {
+        if (g_is_timer == 130) return BTN_UP;   /* Wrap to last Root item (Cancel Active Quest) */
+        if (g_is_timer == 138) return BTN_A;    /* Open Cancel confirm */
+        if (g_is_timer == 146) return BTN_A;    /* Confirm Yes -> Cancel! */
+        if (g_is_timer == 158) return BTN_B;    /* Exit Guild Counter */
+        if (g_is_timer == 188) {
             s32 qid = *(s32 *)(DAT_0211a3c4 + 8);
             vlogf_ii("[ISHOP-TEST] M0 CANCEL  gs=%d active_qid=%d", gs, (int)qid);
             if (qid >= 0 || psz_inline_shop_cam_active()) return VERIFY_DONE_FAIL;
@@ -2065,6 +2069,12 @@ static int g_is_pused0 = 0;
     /* Phase 8: #69 Live Menu Walk verification in Dairon City with Start Menu (HUD[1]) open! */
     if (g_is_phase == 8) {
         s32 *hm = (s32 *)FUN_02072af0();
+        if (g_is_timer == 2 && pl) {
+            /* Place player in open center plaza so walking South never triggers the Plaza->Guild door */
+            *(s32 *)(pl + 0x9c) = 0; *(s32 *)(pl + 0xa0) = 0; *(s32 *)(pl + 0xa4) = 150000;
+            *(s32 *)(pl + 0xa8) = 0; *(s32 *)(pl + 0xb0) = 150000;
+            *(s32 *)(pl + 0xb4) = 0; *(s32 *)(pl + 0xbc) = 150000;
+        }
         if (g_is_timer == 4) {
             psz_port_set_control_opts(1, 1); /* Western Standard ON + Live Menu Walk ON */
             return BTN_START;
@@ -2514,6 +2524,8 @@ static void v93_seed_char_slot(u8 *sm, int page, int slot_idx, u8 race, u8 gende
     sl[33] = gender;
     sl[34] = cls;
     sl[36] = cls;
+    *(u16 *)(sl + 56) = 300u; /* max HP (copied to pl+0x5c by FUN_020381f4) */
+    *(u16 *)(sl + 58) = 150u; /* max PP (copied to pl+0x5e by FUN_020381f4) */
     sl[86] = lv;
     sl[100] = 1; /* occupied */
     *(s32 *)(sl + 52) = 50000;
@@ -2709,8 +2721,10 @@ static u32 tick_verify_v093(void) {
     /* Step 6: Wait until settled in Gurhacia Field */
     if (g_v93_step == 6) {
         if (stm && (s8)stm[20] == 1 && *(u32 *)(stm + 8) == 0u && is_gs_settled(1) && DAT_02108d04) {
-            vlogf_ii("[V093] Settled in Gurhacia Field (DAT_0211a4e8=%d, telepipe_reticle=%d)",
-                     DAT_0211a4e8 ? 1 : 0, *(void **)(DAT_0211aa74 + 8) ? 1 : 0);
+            u8 *pl = (u8 *)DAT_02108d04;
+            vlogf_iii("[V093] Settled in Gurhacia Field (DAT_0211a4e8=%d, telepipe_reticle=%d, hp=%d)",
+                      DAT_0211a4e8 ? 1 : 0, *(void **)(DAT_0211aa74 + 8) ? 1 : 0,
+                      (int)*(u16 *)(pl + 0x14e));
             g_v93_step = 7;
             g_v93_timer = 0;
         }
@@ -2720,6 +2734,7 @@ static u32 tick_verify_v093(void) {
     /* Step 7: Test Mid-Mission Weapon Switch + Charged Gun Attack / Photon Arts (Mechgun PA mode 2 & Handgun PA) */
     if (g_v93_step == 7) {
         u8 *pl = (u8 *)DAT_02108d04;
+        keep_player_alive();
         int cur_bullets = 0, cur_effs = v93_count_live_effects(&cur_bullets);
         if (cur_bullets > g_v93_bullets_seen) g_v93_bullets_seen = cur_bullets;
         if (cur_effs > g_v93_pa_effects_seen) g_v93_pa_effects_seen = cur_effs;
@@ -2777,6 +2792,7 @@ static u32 tick_verify_v093(void) {
     /* Step 8: Test Trap Deployment (CAST Heat Trap via real FUN_02070174 -> FUN_02090634 -> FUN_0207096c -> FUN_0209c52c) */
     if (g_v93_step == 8) {
         u8 *pl = (u8 *)DAT_02108d04;
+        keep_player_alive();
         if (pl && g_v93_timer == 10) {
             u8 *sm = (u8 *)FUN_02086e3c();
             u8 *slot = sm ? (u8 *)FUN_020870c4(sm) : (u8 *)0;
@@ -2899,6 +2915,446 @@ static u32 tick_verify_v093(void) {
     return 0u;
 }
 
+/* ============================================================================
+ * SUITE 17 (--verify interactions): REAL COMBAT, PARTY SELECT (#94), REYBURN
+ *   ALL-ACTIONS (#65/#70), AND SAVE/WARP SPAWN BOUNDS (#70)
+ * ============================================================================ */
+extern s32 FUN_02034b8c(const s32 *, s32);
+
+static int g_int_phase = 0;
+static int g_int_timer = 0;
+static int g_int_ok_party_post = 0;
+static int g_int_ok_party_root = 0;
+static int g_int_ok_rey_a11    = 0;
+static int g_int_ok_rey_a9     = 0;
+static int g_int_ok_rey_a10    = 0;
+static int g_int_ok_spawn      = 0;
+static int g_int_rey_seen      = 0;
+static int g_int_rey_cur_act   = -1;
+static int g_int_rey_act_ticks = 0;
+static int g_int_rey_flew      = 0;
+
+static int int_vec_in_bounds(s32 x, s32 y, s32 z) {
+    if (x < -1500000 || x > 1500000) return 0;
+    if (z < -1500000 || z > 1500000) return 0;
+    if (y < -400000  || y > 400000)  return 0;
+    return 1;
+}
+
+static u32 tick_verify_interactions(void) {
+    int gs = get_cur_gs();
+    u8 *stm = (u8 *)DAT_02108c64;
+    u8 *pl = (u8 *)DAT_02108d04;
+    g_int_timer++;
+
+    /* Phase 0: Unlock all 4 NPC partners (Kai=36, Sarisa=37, Ogi=39, Reve=40) & open Guild Counter */
+    if (g_int_phase == 0) {
+        if (g_int_timer == 5) {
+            u8 *sm = (u8 *)FUN_02086e3c();
+            u8 *slot = sm ? (u8 *)FUN_020870c4(sm) : (u8 *)0;
+            if (slot) {
+                /* Unlock bits 36, 37, 39, 40 (dword 1 bits 4, 5, 7, 8) + Free Field 10100 */
+                *(u32 *)(slot + 0xd4c + 4) |= (1u << 4) | (1u << 5) | (1u << 7) | (1u << 8);
+                *(s32 *)(slot + 0xd38) = 4000;
+            }
+            if (*(s32 *)(DAT_0211a3c4 + 8) >= 0) {
+                FUN_02033400(DAT_02108c68, 7);
+            }
+            ishop_verify_open_mode(0, (u8 *)0);
+        }
+        /* Wait for Guild Counter root menu, verify Select Party root option exists (root_count == 3) */
+        if (g_int_timer == 30) {
+            s32 *sh = (s32 *)(unsigned long)psz_port_query_shop_ui();
+            int rc = sh ? sh[8] : -1;
+            vlogf_ii("[INTERACT] Guild Root opened: view=%d root_count=%d (expected 3)", sh ? sh[2] : -1, rc);
+            if (!sh || sh[2] != 1 || rc != 3) {
+                vlog("[VERIFY FAIL] Guild Counter missing Select Party root option!");
+                return VERIFY_DONE_FAIL;
+            }
+            return BTN_DOWN; /* Move to Root[1] Free Field */
+        }
+        if (g_int_timer == 38) return BTN_A; /* Open Free Field list */
+        if (g_int_timer == 50) return BTN_A; /* Open Accept confirm for Gurhacia Valley */
+        if (g_int_timer == 58) return BTN_A; /* Confirm Yes -> should auto-open SELECT PARTY! */
+        if (g_int_timer == 80) {
+            s32 *sh = (s32 *)(unsigned long)psz_port_query_shop_ui();
+            int icnt = sh ? sh[12] : -1;
+            vlogf_iii("[INTERACT] Auto Party Picker: view=%d items=%d sel=%d (expected view=2 items=5)",
+                      sh ? sh[2] : -1, icnt, sh ? sh[13] : -1);
+            if (!sh || sh[2] != 2 || icnt != 5) {
+                vlog("[VERIFY FAIL] Accepting Free Field with unlocked NPCs did not open SELECT PARTY!");
+                return VERIFY_DONE_FAIL;
+            }
+            return BTN_DOWN; /* Row 1: Kai */
+        }
+        if (g_int_timer == 88)  return BTN_A;    /* Toggle Kai IN (1/3) */
+        if (g_int_timer == 96)  return BTN_DOWN; /* Row 2: Sarisa */
+        if (g_int_timer == 104) return BTN_A;    /* Toggle Sarisa IN (2/3) */
+        if (g_int_timer == 112) return BTN_DOWN; /* Row 3: Ogi */
+        if (g_int_timer == 120) return BTN_A;    /* Toggle Ogi IN (3/3) */
+        if (g_int_timer == 128) return BTN_DOWN; /* Row 4: Reve */
+        if (g_int_timer == 136) return BTN_A;    /* Attempt 4th partner -> must reject (cap 3) */
+        if (g_int_timer == 146) return BTN_START;/* Confirm Party & Depart! */
+        if (g_int_timer == 185) {
+            u8 *npc_m = (u8 *)FUN_02096488();
+            int ncnt = npc_m ? *(s32 *)(npc_m + 4) : -1;
+            int active_ok = !psz_inline_shop_cam_active();
+            vlogf_ii("[INTERACT] After Post-Accept Party Confirm: npc_count=%d shop_closed=%d (expected 3, 1)", ncnt, active_ok);
+            if (ncnt != 3 || !active_ok) {
+                vlog("[VERIFY FAIL] Post-accept party selection did not spawn 3 NPC partners!");
+                return VERIFY_DONE_FAIL;
+            }
+            g_int_ok_party_post = 1;
+            g_int_phase = 1;
+            g_int_timer = 0;
+        }
+        return 0u;
+    }
+
+    /* Phase 1: Re-open Guild Counter -> Root[2] "Select Party" -> remove 1 partner (3 -> 2) */
+    if (g_int_phase == 1) {
+        if (g_int_timer == 8) ishop_verify_open_mode(0, (u8 *)0);
+        if (g_int_timer == 32) {
+            s32 *sh = (s32 *)(unsigned long)psz_port_query_shop_ui();
+            int rc = sh ? sh[8] : -1;
+            vlogf_ii("[INTERACT] Guild Root w/ active quest: view=%d root_count=%d (expected 4)", sh ? sh[2] : -1, rc);
+            if (!sh || sh[2] != 1 || rc != 4) {
+                vlog("[VERIFY FAIL] Guild Root with active quest + party should have 4 entries!");
+                return VERIFY_DONE_FAIL;
+            }
+            return BTN_DOWN; /* Root[1] Free Field */
+        }
+        if (g_int_timer == 40) return BTN_DOWN; /* Root[2] Select Party */
+        if (g_int_timer == 48) return BTN_A;    /* Open Select Party from root */
+        if (g_int_timer == 62) return BTN_DOWN; /* Row 1: Kai (currently IN) */
+        if (g_int_timer == 70) return BTN_A;    /* Toggle Kai OUT (3 -> 2) */
+        if (g_int_timer == 78) return BTN_START;/* Confirm Party -> returns to Root */
+        if (g_int_timer == 92) return BTN_B;    /* Close Guild Counter */
+        if (g_int_timer == 125) {
+            u8 *npc_m = (u8 *)FUN_02096488();
+            int ncnt = npc_m ? *(s32 *)(npc_m + 4) : -1;
+            vlogf_ii("[INTERACT] After Root Select Party Edit: npc_count=%d shop_closed=%d (expected 2, 1)",
+                     ncnt, !psz_inline_shop_cam_active());
+            if (ncnt != 2 || psz_inline_shop_cam_active()) {
+                vlog("[VERIFY FAIL] Root Select Party did not update party count from 3 to 2!");
+                return VERIFY_DONE_FAIL;
+            }
+            g_int_ok_party_root = 1;
+            /* Cancel Free Field and start Story Quest 30100 (Humarl Valley King, #65) */
+            FUN_02033400(DAT_02108c68, 7);
+            g_int_phase = 2;
+            g_int_timer = 0;
+        }
+        return 0u;
+    }
+
+    /* Phase 2: Enter Story Quest 30100 (Humarl Valley King, #65) -> warp to Reyburn Boss Arena */
+    if (g_int_phase == 2) {
+        if (g_int_timer == 10) {
+            u8 *sm = (u8 *)FUN_02086e3c();
+            u8 *slot = sm ? (u8 *)FUN_020870c4(sm) : (u8 *)0;
+            if (slot) *(s32 *)(slot + 0xd38) = 100;
+            FUN_02033448(DAT_02108c68, 30100u, 1u, 0u, 0u);
+        }
+        if (g_int_timer == 40 && stm && *(u32 *)(stm + 8) == 0u) {
+            void *q = FUN_02031c88(FUN_02031a74());
+            int na = q ? FUN_02094270(q) : 3;
+            u8 key[4];
+            FUN_0207f40c(key, 1, na - 1, 0); /* Gurhacia Valley Boss Arena (Reyburn) */
+            if (FUN_02093d24(stm, key, 0)) *(u32 *)(stm + 8) = 1u;
+        }
+        if (gs == 12) return advance_ov017_input(g_int_timer);
+        if (g_int_timer >= 90 && stm && (s8)stm[20] == 1 && *(u32 *)(stm + 8) == 0u && is_gs_settled(1)) {
+            g_int_phase = 3;
+            g_int_timer = 0;
+            g_int_rey_seen = 0;
+            g_int_rey_cur_act = -1;
+            g_int_rey_act_ticks = 0;
+            g_int_rey_flew = 0;
+            vlog("[INTERACT] Entered Story 30100 Reyburn Boss Arena — starting real-combat Actions 11, 9, 10 test!");
+        } else if (g_int_timer > 600) {
+            vlog("[VERIFY FAIL] Timeout entering Story 30100 Reyburn Boss Arena!");
+            return VERIFY_DONE_FAIL;
+        }
+        return 0u;
+    }
+
+    /* Phase 3: Real-combat Reyburn test (#65/#70) — force Action 11 (Fireball), Action 9 (Dive),
+     * and Action 10 (Enraged Fire Breath), checking bounds and landing recovery every frame! */
+    if (g_int_phase == 3) {
+        u8 *boss = (u8 *)FUN_020837e8();
+        if (gs == 12) return advance_ov017_input(g_int_timer);
+        /* Keep player alive during real boss fight */
+        if (pl && *(u16 *)(pl + 0x14e) < 100u) {
+            *(u16 *)(pl + 0x14e) = 200u;
+        }
+        if (boss) {
+            s32 bx = *(s32 *)(boss + 0x38);
+            s32 by = *(s32 *)(boss + 0x3c);
+            s32 bz = *(s32 *)(boss + 0x40);
+            u8 *ai = *(u8 **)(boss + 0x10);
+            s32 seq = ai ? *(s32 *)(ai + 0x124) : -1;
+            g_int_rey_seen = 1;
+            if (!int_vec_in_bounds(bx, by, bz)) {
+                vlogf_iii("[VERIFY FAIL] Reyburn OOB pos=(%d,%d,%d)!", (int)bx, (int)by, (int)bz);
+                return VERIFY_DONE_FAIL;
+            }
+            if (seq == g_int_rey_cur_act) {
+                g_int_rey_act_ticks++;
+                if (g_int_rey_act_ticks > 1800 && (seq == 9 || seq == 10 || seq == 11)) {
+                    vlogf_iii("[VERIFY FAIL] Reyburn softlocked in flight action seq=%d for %d frames (y=%d)!",
+                              (int)seq, g_int_rey_act_ticks, (int)by);
+                    return VERIFY_DONE_FAIL;
+                }
+            } else {
+                if (g_int_rey_cur_act == 11 && g_int_rey_flew) {
+                    g_int_ok_rey_a11 = 1;
+                    vlogf_ii("[INTERACT PASS] Reyburn Action 11 (Fireball + Glide) completed cleanly (t=%d y=%d)!", g_int_timer, (int)by);
+                } else if (g_int_rey_cur_act == 9 && g_int_rey_flew) {
+                    g_int_ok_rey_a9 = 1;
+                    vlogf_ii("[INTERACT PASS] Reyburn Action 9 (Ground Dive) completed cleanly (t=%d y=%d)!", g_int_timer, (int)by);
+                } else if (g_int_rey_cur_act == 10 && g_int_rey_flew) {
+                    g_int_ok_rey_a10 = 1;
+                    vlogf_ii("[INTERACT PASS] Reyburn Action 10 (Enraged Fire Breath + Glide) completed cleanly (t=%d y=%d)!", g_int_timer, (int)by);
+                }
+                g_int_rey_cur_act = seq;
+                g_int_rey_act_ticks = 0;
+                g_int_rey_flew = 0;
+            }
+            if (by > 8192 || by < -8192) g_int_rey_flew = 1;
+
+            /* Trigger Action 11 (c8=0), then Action 9 (c8=1, !0x40), then Action 10 (c8=1, 0x40) */
+            if (ai && g_int_timer == 260) {
+                *(s32 *)(ai + 0xc8) = 0;
+                *(u32 *)(boss + 0xec) &= ~0x40u;
+                *(s32 *)(ai + 0xb4) = 0;
+                vlog("[INTERACT] Forcing Reyburn Action 11 (Fireball Volley + Glide)...");
+            } else if (ai && g_int_ok_rey_a11 && !g_int_ok_rey_a9 && seq != 9 && seq != 11 && (g_int_timer % 120) == 0) {
+                *(s32 *)(ai + 0xc8) = 1;
+                *(u32 *)(boss + 0xec) &= ~0x40u;
+                *(s32 *)(ai + 0xb4) = 0;
+                vlog("[INTERACT] Forcing Reyburn Action 9 (Ground Dive)...");
+            } else if (ai && g_int_ok_rey_a9 && !g_int_ok_rey_a10 && seq != 10 && seq != 9 && (g_int_timer % 120) == 0) {
+                *(s32 *)(ai + 0xc8) = 1;
+                *(u32 *)(boss + 0xec) |= 0x40u; /* Enraged phase -> triggers Action 10! */
+                *(s32 *)(ai + 0xb4) = 0;
+                vlog("[INTERACT] Forcing Reyburn Action 10 (Enraged Sweeping Fire Breath + Glide)...");
+            }
+            if (g_int_ok_rey_a11 && g_int_ok_rey_a9 && g_int_ok_rey_a10 && by >= -4096 && by <= 4096) {
+                g_int_phase = 4;
+                g_int_timer = 0;
+                return 0u;
+            }
+        }
+        if (g_int_timer > 4800) {
+            vlogf_iii("[VERIFY FAIL] Reyburn all-actions timeout (seen=%d a11=%d a9=%d)",
+                      g_int_rey_seen, g_int_ok_rey_a11, g_int_ok_rey_a9);
+            vlogf_ii("[VERIFY FAIL]   a10=%d cur_seq=%d", g_int_ok_rey_a10, g_int_rey_cur_act);
+            return VERIFY_DONE_FAIL;
+        }
+        return (g_int_timer < 40) ? BTN_UP : 0u;
+    }
+
+    /* Phase 4: Return to Dairon City and verify spawn bounds (#70) */
+    if (g_int_phase == 4) {
+        if (g_int_timer == 4 && stm && *(u32 *)(stm + 8) == 0u) {
+            u8 key[4];
+            FUN_0207f40c(key, 0, 0, 0);
+            if (FUN_02093d24(stm, key, 0)) *(u32 *)(stm + 8) = 1u;
+        }
+        if (g_int_timer >= 60 && stm && (s8)stm[20] == 0 && *(u32 *)(stm + 8) == 0u && pl) {
+            s32 ppos[3];
+            ppos[0] = *(s32 *)(pl + 0x9c);
+            ppos[1] = *(s32 *)(pl + 0xa0);
+            ppos[2] = *(s32 *)(pl + 0xa4);
+            s32 col_ok = FUN_02034b8c(ppos, 256);
+            vlogf_iii("[INTERACT] City Return Spawn pos=(%d,%d,%d)", (int)ppos[0], (int)ppos[1], (int)ppos[2]);
+            vlogf_ii("[INTERACT] City Return Spawn col_ok=%d gs=%d", (int)col_ok, gs);
+            if (ppos[1] >= -4096 && ppos[1] <= 12288 && col_ok != 0) {
+                g_int_ok_spawn = 1;
+            }
+            vlogf_iii("[INTERACT SUMMARY] party_post=%d party_root=%d spawn=%d",
+                      g_int_ok_party_post, g_int_ok_party_root, g_int_ok_spawn);
+            vlogf_iii("[INTERACT SUMMARY] reyburn_a11=%d reyburn_a9=%d reyburn_a10=%d",
+                      g_int_ok_rey_a11, g_int_ok_rey_a9, g_int_ok_rey_a10);
+            if (g_int_ok_party_post && g_int_ok_party_root &&
+                g_int_ok_rey_a11 && g_int_ok_rey_a9 && g_int_ok_rey_a10 && g_int_ok_spawn) {
+                vlog("[VERIFY PASS] INTERACTIONS COMPLETE: Party Select (#94), Reyburn A9/A10/A11 (#65/#70), Spawn Bounds OK!");
+                return VERIFY_DONE_PASS;
+            }
+            return VERIFY_DONE_FAIL;
+        }
+        if (g_int_timer > 400) return VERIFY_DONE_FAIL;
+        return 0u;
+    }
+    return VERIFY_DONE_PASS;
+}
+
+/* ============================================================================
+ * SUITE 18 (--verify chaos): DETERMINISTIC SEEDED CHAOS MONKEY AGENT
+ *   Fires seeded randomized + adversarial input bursts across City Plaza,
+ *   Guild/Bank Hall + Inline Shops, Gurhacia Valley Field Combat, Reyburn Boss,
+ *   and Start/Submenu/Map/Palette mashing while asserting zero traps, valid
+ *   GameState, valid world coordinates, and clean recovery!
+ * ============================================================================ */
+static u32 g_chaos_seed = 0x50535A01u;
+static u32 g_chaos_rng  = 0x50535A01u;
+static u32 g_chaos_max_frames = 3600u;
+static u32 g_chaos_frame = 0u;
+static u32 g_chaos_held_btn = 0u;
+static s32 g_chaos_lx = 0, g_chaos_ly = 0, g_chaos_rx = 0;
+static int g_chaos_hold_rem = 0;
+static int g_chaos_oob_strikes = 0;
+static int g_chaos_stage_idx = 0;
+
+__attribute__((export_name("psz_verify_set_chaos")))
+void psz_verify_set_chaos(u32 seed, u32 frames) {
+    if (seed != 0u) { g_chaos_seed = seed; g_chaos_rng = seed; }
+    if (frames >= 120u) g_chaos_max_frames = frames;
+}
+
+static u32 chaos_next(void) {
+    u32 x = g_chaos_rng;
+    if (x == 0u) x = 0x50535A01u;
+    x ^= x << 13;
+    x ^= x >> 17;
+    x ^= x << 5;
+    g_chaos_rng = x;
+    return x;
+}
+
+static u32 tick_verify_chaos(void) {
+    int gs = get_cur_gs();
+    u8 *stm = (u8 *)DAT_02108c64;
+    u8 *pl = (u8 *)DAT_02108d04;
+    u32 seg_len = g_chaos_max_frames / 5u;
+    int target_seg;
+
+    if (seg_len < 120u) seg_len = 120u;
+    if (g_chaos_frame == 0u) {
+        g_chaos_rng = g_chaos_seed;
+        vlogf_ii("[CHAOS] Starting Chaos Monkey seed=0x%x frames=%d", (int)g_chaos_seed, (int)g_chaos_max_frames);
+        /* Unlock partners & quest access so chaos exercises shops/party/fields/bosses */
+        u8 *sm = (u8 *)FUN_02086e3c();
+        u8 *slot = sm ? (u8 *)FUN_020870c4(sm) : (u8 *)0;
+        if (slot) {
+            *(u32 *)(slot + 0xd4c + 4) |= (1u << 4) | (1u << 5) | (1u << 7) | (1u << 8);
+            *(s32 *)(slot + 0xd38) = 4000;
+        }
+    }
+    g_chaos_frame++;
+
+    /* Invariant 1: GameState must always be valid (0..16) */
+    if (gs < 0 || gs > 16) {
+        vlogf_ii("[VERIFY FAIL] CHAOS invalid GameState=%d at frame=%d", gs, (int)g_chaos_frame);
+        return VERIFY_DONE_FAIL;
+    }
+
+    /* Invariant 2: Player position bounds watchdog in GS=1 (zero NaN/void/skyfall OOB) */
+    if (gs == 1 && pl && stm && *(u32 *)(stm + 8) == 0u) {
+        s32 px = *(s32 *)(pl + 0x9c);
+        s32 py = *(s32 *)(pl + 0xa0);
+        s32 pz = *(s32 *)(pl + 0xa4);
+        /* Keep HP topped up so chaos sustains prolonged real combat without stalling on game over */
+        if (*(u16 *)(pl + 0x14e) < 50u) {
+            *(u16 *)(pl + 0x14e) = 200u;
+        }
+        if (py < -40960 || py > 200000 || px < -2097152 || px > 2097152 || pz < -2097152 || pz > 2097152) {
+            g_chaos_oob_strikes++;
+            if (g_chaos_oob_strikes >= 10) {
+                vlogf_iii("[VERIFY FAIL] CHAOS player OOB pos=(%d,%d,%d)", (int)px, (int)py, (int)pz);
+                vlogf_ii("[VERIFY FAIL]   seed=0x%x frame=%d", (int)g_chaos_seed, (int)g_chaos_frame);
+                return VERIFY_DONE_FAIL;
+            }
+        } else {
+            g_chaos_oob_strikes = 0;
+        }
+    }
+
+    /* Advance through 5 distinct live gameplay segments so every subsystem gets fuzzed! */
+    target_seg = (int)(g_chaos_frame / seg_len);
+    if (target_seg > g_chaos_stage_idx && target_seg <= 4) {
+        g_chaos_stage_idx = target_seg;
+        psz_port_set_analog(0, 0, 0);
+        if (gs == 1 && stm && *(u32 *)(stm + 8) == 0u) {
+            u8 key[4];
+            if (target_seg == 1) {
+                vlogf_ii("[CHAOS] Segment 1 (Guild Hall + Inline Shops) frame=%d gs=%d", (int)g_chaos_frame, gs);
+                FUN_0207f40c(key, 0, 0, 1); /* Guild/Bank Hall */
+                if (FUN_02093d24(stm, key, 0)) *(u32 *)(stm + 8) = 1u;
+            } else if (target_seg == 2) {
+                vlogf_ii("[CHAOS] Segment 2 (Gurhacia Valley Field Combat) frame=%d gs=%d", (int)g_chaos_frame, gs);
+                FUN_02033448(DAT_02108c68, 10100u, 0u, 0u, 0u);
+                FUN_0207f40c(key, 1, 1, 0);
+                if (FUN_02093d24(stm, key, 0)) *(u32 *)(stm + 8) = 1u;
+            } else if (target_seg == 3) {
+                void *q = FUN_02031c88(FUN_02031a74());
+                int na = q ? FUN_02094270(q) : 3;
+                vlogf_ii("[CHAOS] Segment 3 (Reyburn Boss Arena Combat) frame=%d gs=%d", (int)g_chaos_frame, gs);
+                FUN_0207f40c(key, 1, na - 1, 0);
+                if (FUN_02093d24(stm, key, 0)) *(u32 *)(stm + 8) = 1u;
+            } else if (target_seg == 4) {
+                vlogf_ii("[CHAOS] Segment 4 (Return to City + Menu/Map Stress) frame=%d gs=%d", (int)g_chaos_frame, gs);
+                FUN_0207f40c(key, 0, 0, 0);
+                if (FUN_02093d24(stm, key, 0)) *(u32 *)(stm + 8) = 1u;
+            }
+        }
+        return 0u;
+    }
+
+    if (g_chaos_frame >= g_chaos_max_frames) {
+        psz_port_set_analog(0, 0, 0);
+        vlogf_iii("[VERIFY PASS] CHAOS COMPLETE: seed=0x%x survived %d frames across %d segments (zero traps/OOB)!",
+                  (int)g_chaos_seed, (int)g_chaos_frame, g_chaos_stage_idx + 1);
+        return VERIFY_DONE_PASS;
+    }
+
+    /* If a VN cutscene/dialog or facility GS8 triggered during chaos, mash through it safely */
+    if (gs == 12) {
+        psz_port_set_analog(0, 0, 0);
+        return advance_ov017_input((int)g_chaos_frame);
+    }
+
+    /* Periodically trigger inline shop/guild open in Segment 1 to fuzz facility menus too */
+    if (g_chaos_stage_idx == 1 && (g_chaos_frame % 240u) == 60u && gs == 1 && !psz_inline_shop_cam_active()) {
+        int rmode = (int)(chaos_next() % 5u); /* 0=Guild, 1=Storage, 2=Wpn, 3=Item, 4=Custom */
+        ishop_verify_open_mode(rmode, (u8 *)0);
+        return 0u;
+    }
+
+    /* Generate randomized adversarial input bursts (analog + buttons + menu toggles) */
+    if (g_chaos_hold_rem <= 0) {
+        u32 r = chaos_next();
+        u32 r2 = chaos_next();
+        static const u32 kPool[12] = {
+            BTN_A, BTN_B, BTN_X, BTN_Y, BTN_L, BTN_R,
+            BTN_UP, BTN_DOWN, BTN_LEFT, BTN_RIGHT, BTN_START, BTN_SELECT
+        };
+        g_chaos_hold_rem = 1 + (int)(r % 14u);
+        g_chaos_held_btn = 0u;
+        /* Pick 0..2 simultaneous buttons (avoid START+SELECT quit combo; occasionally test L+A, R+X, etc.) */
+        if ((r & 3u) != 0u) g_chaos_held_btn |= kPool[(r >> 4) % 12u];
+        if ((r & 7u) == 1u) g_chaos_held_btn |= kPool[(r >> 12) % 10u];
+        /* Avoid accidentally triggering Save->Quit or Title exit via raw Start+Select */
+        if ((g_chaos_held_btn & (BTN_START | BTN_SELECT)) == (BTN_START | BTN_SELECT)) {
+            g_chaos_held_btn &= ~BTN_SELECT;
+        }
+        /* Randomized analog stick & right-stick camera sweeps */
+        if ((r2 & 3u) == 0u) {
+            g_chaos_lx = 0; g_chaos_ly = 0; g_chaos_rx = 0;
+        } else {
+            g_chaos_lx = (s32)((r2 & 0xffu)) - 128;
+            g_chaos_ly = (s32)(((r2 >> 8) & 0xffu)) - 128;
+            g_chaos_rx = ((r2 >> 16) & 1u) ? ((s32)(((r2 >> 17) & 0xffu)) - 128) : 0;
+        }
+        /* Occasionally flip live_menu_walk on/off to stress both control modes */
+        psz_port_set_control_opts(0, (int)((r2 >> 28) & 1u));
+    }
+    g_chaos_hold_rem--;
+    psz_port_set_analog(g_chaos_lx, g_chaos_ly, g_chaos_rx);
+    return g_chaos_held_btn;
+}
+
 /* Exported per-frame hook called by host_mac.c ONLY when --verify=<suite> is active */
 __attribute__((export_name("psz_verify_tick")))
 u32 psz_verify_tick(u32 mode) {
@@ -2934,6 +3390,10 @@ u32 psz_verify_tick(u32 mode) {
         return tick_verify_inlineshop();
     case 15u:
         return tick_verify_bossmagic();
+    case 17u:
+        return tick_verify_interactions();
+    case 18u:
+        return tick_verify_chaos();
     default:
         return VERIFY_DONE_FAIL;
     }

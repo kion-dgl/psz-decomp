@@ -662,7 +662,41 @@ void FUN_020964c8(u8 *self) {
 }
 
 extern void *FUN_02031c74(void *);
+extern void  FUN_020966dc(void *, int);
+extern void  FUN_02096948(void *);
+extern void  FUN_02096920(void *, int);
+void         FUN_02096a24(u8 *self);
+void         FUN_020851d8(void);
 static void *g_npc_synced_quest = (void *)0;
+
+/* Atomically apply Single-Screen Guild Counter NPC party selection (#94):
+ * clears existing party NPCs, spawns quest-mandatory story partners (FUN_02096b98),
+ * then adds up to 3 player-selected optional partners (FUN_02096920 + FUN_02096c38). */
+void psz_npc_party_apply(const s32 *opt_ids, int opt_cnt) {
+    u8 *npc_m;
+    int i;
+    if (!FUN_02084be8(DAT_0211a51c)) return;
+    npc_m = (u8 *)FUN_02096488();
+    g_npc_synced_quest = FUN_02031c74(FUN_02031a74());
+    if (!npc_m || *(s32 *)npc_m == 0) return;
+    while (*(s32 *)(npc_m + 4) > 0) {
+        s32 prev_id = *(s32 *)(npc_m + 12);
+        FUN_020966dc(npc_m, prev_id);
+    }
+    FUN_02096948(npc_m);
+    FUN_02096b98(npc_m);
+    for (i = 0; i < opt_cnt && i < 3; i++) {
+        if (opt_ids[i] >= 0 && opt_ids[i] < 5) {
+            FUN_02096920(npc_m, (int)opt_ids[i]);
+        }
+    }
+    FUN_02096c38(npc_m);
+    FUN_02091040(FUN_02090c20());
+    if (DAT_02108c64 && (s8)((u8 *)DAT_02108c64)[20] == 1) {
+        FUN_02096a24(npc_m);
+        FUN_020851d8();
+    }
+}
 
 void FUN_020964a0(void) {
     if (DAT_0211a600) FUN_020964c8((u8 *)DAT_0211a600);
@@ -1214,8 +1248,8 @@ void FUN_overlay_4__0211e8d8(void) {
                     FUN_02091040(FUN_02090c20());
                     if (DAT_02108c64 && (s8)((u8 *)DAT_02108c64)[20] == 1) {
                         FUN_02096a24((u8 *)npc_m);
+                        FUN_020851d8();
                     }
-                    FUN_020851d8();
                 }
             }
         }

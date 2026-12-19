@@ -676,6 +676,7 @@ static const char *psz_hud_sub_label(int hud) {
         case 4:  return "ITEMS";
         case 5:  return "EQUIP";
         case 6:  return "MAGS";
+        case 7:  return "REVIVE";
         case 8:  return "QUEST INFO";
         case 9:  return "QUEST";
         case 11: return "TECHNIQUES";

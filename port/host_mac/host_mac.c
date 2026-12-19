@@ -243,6 +243,8 @@ struct w2c_env {
     int verify_fps60;
     uint16_t verify_keys;
     int verify_rc;
+    uint32_t chaos_seed;
+    uint32_t chaos_frames;
 };
 
 static uint64_t now_ns(struct w2c_env *env) {
@@ -2051,8 +2053,8 @@ static void pump_input_and_render(struct w2c_env *env) {
                 env->rect_top = r_main;
                 SDL_RenderCopy(env->ren, env->tex_eng0, NULL, &r_main);
 
-                if (env->single_swap || (cur_gs == 1 && fe.hud_id == 14)) {
-                    /* Explicit Tab/R3 full sub-screen view OR Online Assembly Gate Panel (HUD[14]) */
+                if (env->single_swap || (cur_gs == 1 && (fe.hud_id == 14 || fe.hud_id == 2))) {
+                    /* Explicit Tab/R3 full sub-screen view, Online Assembly Gate (HUD[14]), or Visual Chat / Pictochat (HUD[2]) */
                     SDL_Rect r_sub = fit_aspect_rect(ww, wh, DS_W, DS_H);
                     env->rect_bot = r_sub;
                     SDL_SetRenderDrawBlendMode(env->ren, SDL_BLENDMODE_BLEND);
@@ -2068,7 +2070,7 @@ static void pump_input_and_render(struct w2c_env *env) {
                     /* Seamless Live-3D In-Game Shop (Weapon/Armor/Item/Photon Collector) */
                     env->rect_bot = r_main;
                     psz_draw_desktop_shop_chrome(env->ren, r_main, env->tex_prompts, plat, env->confirm_south, &fe, &g_mac_shop_ui);
-                } else if (cur_gs == 1 && fe.hud_id >= 2 && env->tex_eng1_alpha) {
+                } else if (cur_gs == 1 && fe.hud_id >= 2 && fe.hud_id != 19 && env->tex_eng1_alpha) {
                     /* PSO L-Shaped Start Menu submenus (Items/Equip/Palette/Mags/Techs/Quest/Save):
                      * Draw seamless translucent PSO L-frame + Status Card + Submenu Header +
                      * compact Info Panel + extracted wallpaper-free DS cards! */
@@ -3697,6 +3699,7 @@ int psz_app_main(int argc, char **argv) {
     int cli_vol = -1;
     int cli_mute = -1;
     int cli_skip_intro = -1;
+    const char *cli_server = NULL;
     env.screen_mode = PSZ_LAYOUT_SINGLE; /* Default Single-Screen on Desktop (F2 cycles Dual) */
     env.aspect_mode = PSZ_ASPECT_FIT;    /* Default Fit to Device (4:3, 16:10, 16:9, 21:9, Auto) */
     env.cam_auto_follow = 1;             /* Classic auto-follow ON by default (toggle OFF in Start -> System -> Port Options) */
@@ -3747,7 +3750,13 @@ int psz_app_main(int argc, char **argv) {
             else if (strcmp(vm, "inlineshop") == 0) env.verify_mode = 14;
             else if (strcmp(vm, "bossmagic") == 0) env.verify_mode = 15;
             else if (strcmp(vm, "v093") == 0) env.verify_mode = 16;
+            else if (strcmp(vm, "interactions") == 0) env.verify_mode = 17;
+            else if (strcmp(vm, "chaos") == 0) env.verify_mode = 18;
             else { fprintf(stderr, "[host] Unknown --verify suite: %s\n", vm); return 2; }
+        } else if (strcmp(argv[i], "--chaos-seed") == 0 && i + 1 < argc) {
+            env.chaos_seed = (uint32_t)strtoul(argv[++i], NULL, 0);
+        } else if (strcmp(argv[i], "--chaos-frames") == 0 && i + 1 < argc) {
+            env.chaos_frames = (uint32_t)strtoul(argv[++i], NULL, 0);
         } else if (strcmp(argv[i], "--timeout") == 0 && i + 1 < argc) {
 #ifndef _WIN32
             signal(SIGALRM, psz_sigalrm_handler);
@@ -3800,7 +3809,7 @@ int psz_app_main(int argc, char **argv) {
         } else if (strcmp(argv[i], "--mute") == 0) {
             cli_mute = 1;
         } else if (strcmp(argv[i], "--server") == 0 && i + 1 < argc) {
-            psz_ws_set_server(argv[++i]);
+            cli_server = argv[++i];
         } else if (strcmp(argv[i], "--fullscreen") == 0) {
             cli_fullscreen = 1;
         } else if (strcmp(argv[i], "--windowed") == 0) {
@@ -3874,6 +3883,7 @@ int psz_app_main(int argc, char **argv) {
     if (cli_mute >= 0) env.audio_muted = cli_mute;
     if (cli_skip_intro >= 0) env.skip_intro = cli_skip_intro;
     if (cli_font >= 0) env.font_mode = cli_font;
+    if (cli_server && cli_server[0]) psz_ws_set_server(cli_server);
 
     /* Default save file inside unified data directory unless --save-path was passed */
     if (!env.save_path[0]) {
@@ -4181,6 +4191,9 @@ int psz_app_main(int argc, char **argv) {
         w2c_psz__game_psz_port_set_control_opts(game, (u32)eff_south, (u32)(env.verify_mode == 0 ? env.live_menu_walk : 0));
     }
     u32 ok = w2c_psz__game_psz_boot_init(game);
+    if (env.verify_mode == 18 && (env.chaos_seed != 0u || env.chaos_frames != 0u)) {
+        w2c_psz__game_psz_verify_set_chaos(game, env.chaos_seed, env.chaos_frames);
+    }
     HOST_LOG("[host] psz_boot_init returned %u\n", ok);
 
     while (env.running && ok == 1) {

@@ -1004,6 +1004,7 @@ public class MainActivity extends Activity {
             case 4:  return "Items";
             case 5:  return "Equip";
             case 6:  return "Mags";
+            case 7:  return "Revive";
             case 8:  return "Quest Info";
             case 9:  return "Quest";
             case 11: return "Techniques";
@@ -1257,7 +1258,7 @@ public class MainActivity extends Activity {
                 }
                 return false;
             }
-            if (gs == 1 && (hud == 14 || hud == 15)) {
+            if (gs == 1 && (hud == 14 || hud == 2)) {
                 if (dialogRect.contains((int) x, (int) y)) {
                     outXY[0] = (int) (((x - dialogRect.left) * DS_W) / Math.max(1, dialogRect.width()));
                     outXY[1] = (int) (((y - dialogRect.top) * DS_H) / Math.max(1, dialogRect.height()));
@@ -1265,7 +1266,7 @@ public class MainActivity extends Activity {
                 }
                 return false;
             }
-            if (gs == 1 && hud >= 2 && hud != 19 && topRect.width() > 0 && topRect.height() > 0) {
+            if (gs == 1 && hud >= 3 && hud != 15 && hud != 16 && hud != 19 && topRect.width() > 0 && topRect.height() > 0) {
                 float vx = ((x - topRect.left) * VW) / topRect.width();
                 float vy = ((y - topRect.top) * VH) / topRect.height();
                 for (int[] b : getStartSubmenuBlits(hud)) {
@@ -1751,8 +1752,8 @@ public class MainActivity extends Activity {
                 return;
             }
 
-            // GS 1 Online Assembly Gate Panel (HUD 14): bottom-centered touchable DS dialog
-            if (gs == 1 && hud == 14) {
+            // GS 1 Online Assembly Gate Panel (HUD 14) or Visual Chat / Pictochat (HUD 2): centered touchable DS canvas
+            if (gs == 1 && (hud == 14 || hud == 2)) {
                 c.drawBitmap(eng1Bmp, null, dialogRect, crispPaint);
                 pStroke.setColor(Color.argb(200, 92, 174, 238));
                 pStroke.setStrokeWidth(2f);
@@ -2654,8 +2655,8 @@ public class MainActivity extends Activity {
                     drawTxt(c, northLbl + ": PORT SETTINGS", smSettingsBtn.centerX(), smSettingsBtn.centerY() + 5f,
                             12.5f, Color.WHITE, Paint.Align.CENTER);
                     drawHintBar(c, "↑↓: NAVIGATE   ·   " + okLbl + ": SELECT   ·   " + backLbl + "/START: CLOSE   ·   L/R: INFO   ·   " + northLbl + ": SETTINGS");
-                } else {
-                    // Start Menu Submenus (HUD 2..13, 17..18): PSO L-Frame + Despeckled eng1Alpha cutouts!
+                } else if (hud != 19) {
+                    // Start Menu Submenus (HUD 3..13, 17..18): PSO L-Frame + Despeckled eng1Alpha cutouts!
                     drawPsoLFrame(c);
                     drawPsoStatusCard(c, 10f, 10f, 206f, 82f);
                     drawRoundBox(c, 10f, 102f, 206f, 28f, 6f,

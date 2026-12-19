@@ -994,7 +994,7 @@ static void pump_input_and_render(struct w2c_env *env) {
     int want_hud0_widgets = (env->single_mode && !env->single_swapped &&
                              gs == 1 && hud_id <= 0 && env->vblank_pumped_this_frame == 0);
     int want_start_sub_cards = (env->single_mode && !env->single_swapped &&
-                                gs == 1 && hud_id >= 2 && hud_id != 14 && hud_id != 15);
+                                gs == 1 && hud_id >= 3 && hud_id != 14 && hud_id != 15 && hud_id != 16 && hud_id != 19);
     int need_eng1 = (!env->single_mode || env->single_swapped ||
                      (gs == 1 && hud_id >= 2) ||
                      gs == 4 || gs == 5 || gs == 6 ||

@@ -1352,6 +1352,7 @@ static const char *hud_sub_label(int hud) {
         case 4: return "ITEMS";
         case 5: return "EQUIP";
         case 6: return "MAGS";
+        case 7: return "REVIVE";
         case 8: return "QUEST INFO";
         case 9: return "QUEST";
         case 11: return "TECHNIQUES";
@@ -1935,7 +1936,7 @@ static void render_vita_overlays(uint32_t *fb, const PszFrontendUiState *fe, uin
     }
 
     if (fe->gs == 1) {
-        if (fe->hud_id == 14) {
+        if (fe->hud_id == 14 || fe->hud_id == 2) {
             int dw = 460, dh = 345;
             int dx = (VITA_W - dw) / 2, dy = VITA_H - dh - 18;
             fb_fill_rect(fb, dx - 2, dy - 2, dw + 4, dh + 4, 104, 200, 255, 200);
@@ -2823,7 +2824,15 @@ static void poll_vita_input(struct w2c_env *env) {
                 env->touch_y = (uint16_t)(((vy - ay0) * DS_H) / ah);
                 env->touch_down = 1;
             }
-        } else if (g_fe.gs == 1 && g_fe.hud_id >= 2 && g_fe.hud_id != 14 && g_fe.hud_id != 15 && g_fe.hud_id != 19) {
+        } else if (g_fe.gs == 1 && (g_fe.hud_id == 14 || g_fe.hud_id == 2)) {
+            int dw = 460, dh = 345;
+            int dx = (VITA_W - dw) / 2, dy = VITA_H - dh - 18;
+            if (vx >= dx && vx < dx + dw && vy >= dy && vy < dy + dh) {
+                env->touch_x = (uint16_t)(((vx - dx) * DS_W) / dw);
+                env->touch_y = (uint16_t)(((vy - dy) * DS_H) / dh);
+                env->touch_down = 1;
+            }
+        } else if (g_fe.gs == 1 && g_fe.hud_id >= 3 && g_fe.hud_id != 14 && g_fe.hud_id != 15 && g_fe.hud_id != 16 && g_fe.hud_id != 19) {
             int blits[3][8];
             int nb = get_start_submenu_blits(g_fe.hud_id, blits);
             for (int i = 0; i < nb; i++) {
@@ -2893,10 +2902,10 @@ static void present_vita_frame_ex(struct w2c_env *env, int is_midpoint) {
     uint32_t e1_slot = is_midpoint ? g_last_2d_slot : slot;
     if (!is_midpoint) {
         int want_hud0  = (!g_single_swapped && g_fe.gs == 1 && g_fe.hud_id <= 0);
-        int want_sub   = (!g_single_swapped && g_fe.gs == 1 && g_fe.hud_id >= 2 && g_fe.hud_id != 14 && g_fe.hud_id != 15 && g_fe.hud_id != 19);
+        int want_sub   = (!g_single_swapped && g_fe.gs == 1 && g_fe.hud_id >= 3 && g_fe.hud_id != 14 && g_fe.hud_id != 15 && g_fe.hud_id != 16 && g_fe.hud_id != 19);
         int want_name  = (!g_single_swapped && g_fe.gs == 9 && g_fe.page_id == 2);
         int need_e1    = (g_single_swapped || want_hud0 || want_sub || want_name ||
-                          (g_fe.gs == 1 && (g_fe.hud_id == 14 || g_fe.hud_id == 15)));
+                          (g_fe.gs == 1 && (g_fe.hud_id == 2 || g_fe.hud_id == 14 || g_fe.hud_id == 15 || g_fe.hud_id == 16)));
         if (need_e1) {
             static uint32_t s_e1_tmp[DS_W * DS_H];
             if (want_name) {

@@ -1991,20 +1991,27 @@ extern int   FUN_overlay_12__02120600(void *, int);
 extern int   FUN_overlay_12__0212d3b8(void *, int, int);
 extern int   FUN_02087254(void *);
 extern void  psz_ensure_joint_trunk_loaded(void);
+extern void *FUN_02031c74(void *);
+extern void *FUN_02096488(void);
+extern int   FUN_02096958(void *, int *);
+extern void *FUN_02099444(void);
+extern void  psz_npc_party_apply(const s32 *opt_ids, int opt_cnt);
 
 enum {
-    INLINE_SHOP_CLOSED   = 0,
-    INLINE_SHOP_ENTERING = 1,
-    INLINE_SHOP_ROOT     = 2,
-    INLINE_SHOP_BUY      = 3,
-    INLINE_SHOP_SELL     = 4,
-    INLINE_SHOP_EXITING  = 5,
-    INLINE_SHOP_PRE_GS8  = 6,
-    INLINE_CUSTOM_WEAPON = 7,
-    INLINE_CUSTOM_SUB    = 8,
-    INLINE_STORAGE_LIST  = 9,
-    INLINE_QUEST_LIST    = 10,
-    INLINE_ENEMY_LIST    = 11
+    INLINE_SHOP_CLOSED       = 0,
+    INLINE_SHOP_ENTERING     = 1,
+    INLINE_SHOP_ROOT         = 2,
+    INLINE_SHOP_BUY          = 3,
+    INLINE_SHOP_SELL         = 4,
+    INLINE_SHOP_EXITING      = 5,
+    INLINE_SHOP_PRE_GS8      = 6,
+    INLINE_CUSTOM_WEAPON     = 7,
+    INLINE_CUSTOM_SUB        = 8,
+    INLINE_STORAGE_LIST      = 9,
+    INLINE_QUEST_LIST        = 10,
+    INLINE_ENEMY_LIST        = 11,
+    INLINE_PARTY_WAIT_QUEST  = 12,
+    INLINE_PARTY_SELECT      = 13
 };
 
 enum {
@@ -2096,6 +2103,15 @@ typedef struct {
     int  quest_sel;
     InlineQuestEntry quests[48];
 
+    /* Guild Counter NPC Party Member Selection (#94, Single-Play) */
+    int  party_from_root; /* 0=post-quest accept, 1=opened from Guild root menu */
+    int  party_wait_ticks;
+    int  party_avail_cnt; /* 0..5 unlocked NPC partners */
+    int  party_avail_ids[5];
+    u8   party_locked[5]; /* 1=mandatory for active quest (cannot unselect) */
+    u8   party_selected[5];
+    int  party_sel;       /* 0=Confirm Party, 1..party_avail_cnt=partner rows */
+
     /* Enemy Collector (mode == 6) */
     int  enemy_cnt;
     int  enemy_sel;
@@ -2167,10 +2183,237 @@ static const char *ishop_greeting(int mode) {
     return "Welcome! How can I help you?";
 }
 
+/* Decode retail 16-byte PSZ NPC partner name from apc_param.zarc (FUN_02099444()+68) */
+static void ishop_get_npc_name(int npc_id, char *dst, int cap) {
+    static const char *const kFallbackNames[5] = { "Kai", "Sarisa", "Ogi", "Ogi", "Reve" };
+    u8 *apc = (u8 *)FUN_02099444();
+    u8 *tbl = (apc && npc_id >= 0 && npc_id < 5) ? *(u8 **)(apc + 68) : (u8 *)0;
+    if (tbl) {
+        const u8 *rec = tbl + 16 * npc_id;
+        int out = 0, i;
+        if (rec[0] == 1u) {
+            for (i = 0; i < 14 && out + 1 < cap; i++) {
+                u8 c = rec[2 + i];
+                if (c == 0u || c == 1u) break;
+                if (c < 0x20u) continue;
+                dst[out++] = (c <= 0x7eu) ? (char)c : '?';
+            }
+        } else {
+            for (i = 0; i < 7 && out + 1 < cap; i++) {
+                u16 ch = (u16)(rec[2 + i * 2] | ((u16)rec[2 + i * 2 + 1] << 8));
+                if (ch == 0u || ch == 1u) break;
+                if (ch < 0x20u) continue;
+                if (ch <= 0x7eu) dst[out++] = (char)ch;
+                else if (ch >= 0xff01u && ch <= 0xff5eu) dst[out++] = (char)(ch - 0xff01u + 0x21u);
+                else if (ch == 0x3000u) dst[out++] = ' ';
+                else dst[out++] = '?';
+            }
+        }
+        while (out > 0 && dst[out - 1] == ' ') out--;
+        dst[out] = '\0';
+        if (out > 0) return;
+    }
+    shop_copy_clean(dst, cap, (npc_id >= 0 && npc_id < 5) ? kFallbackNames[npc_id] : "Partner");
+}
+
+/* Count unlocked NPC partners in Single-Play (retail save progress bits 36..40 at pdata+0xd4c). */
+static int ishop_can_select_party(void) {
+    u8 *sm;
+    u8 *pdata;
+    int i;
+    if (!FUN_02084be8(DAT_0211a51c)) return 0;
+    sm = (u8 *)FUN_02086e3c();
+    if (!sm || FUN_02087138(sm) == 0) return 0;
+    pdata = (u8 *)FUN_020870c4(sm);
+    if (!pdata) return 0;
+    for (i = 0; i < 5; i++) {
+        int bit = i + 36;
+        if (*(u32 *)(pdata + 0xd4c + (bit / 32) * 4) & (1u << (bit % 32))) {
+            return 1;
+        }
+    }
+    return 0;
+}
+
+/* Build Single-Screen NPC Party list using exact retail ov012 logic (FUN_overlay_12__021225b0):
+ * - Mandatory story partners from active quest's mission record (+0x3b/+0x40) are locked ON
+ * - Unlocked partners from pdata+0xd4c bits 36..40 (with retail Ogi id 2 vs 3 exclusivity)
+ * - Preserves currently active optional partners from FUN_02096488() (up to 3 total).
+ * Returns count of toggleable (non-locked) unlocked partners. */
+static int ishop_build_party_list(void) {
+    typedef struct { s32 lo, hi; s8 disabled[2]; s8 ids[3]; s8 pad[3]; } PartyRule;
+    u8 *sm = (u8 *)FUN_02086e3c();
+    u8 *pdata = (sm && FUN_02087138(sm) != 0) ? (u8 *)FUN_020870c4(sm) : (u8 *)0;
+    u8 *record = (u8 *)FUN_02031c74(FUN_02031a74());
+    u8 *npc_m = (u8 *)FUN_02096488();
+    int level = pdata ? *(s32 *)(pdata + 0xd38) : 0;
+    int mandatory[3] = { -1, -1, -1 };
+    int mand_cnt = 0;
+    int cur_opt[3] = { -1, -1, -1 };
+    int cur_opt_cnt = 0;
+    int chosen_ogi = -1, last_ogi = -1;
+    int avail_ids[5];
+    int avail_cnt = 0;
+    int i, j, k, sel_cnt = 0, toggleable = 0;
+
+    g_inline_shop.party_avail_cnt = 0;
+    g_inline_shop.party_sel = 0;
+    for (i = 0; i < 5; i++) {
+        g_inline_shop.party_avail_ids[i] = -1;
+        g_inline_shop.party_locked[i] = 0u;
+        g_inline_shop.party_selected[i] = 0u;
+    }
+    if (!pdata) return 0;
+
+    /* 1. Extract mandatory story partners from active quest mission record */
+    if (record) {
+        int rcount = (int)record[0x3b];
+        const PartyRule *rule = *(const PartyRule **)(record + 0x40);
+        if (rule) {
+            for (i = 0; i < rcount; i++, rule++) {
+                if (rule->disabled[0] == 0 && rule->disabled[1] == 0) {
+                    int lo_ok = (rule->lo < 0 || rule->lo <= level);
+                    int hi_ok = (rule->hi < 0 || level <= rule->hi);
+                    if (lo_ok && hi_ok) {
+                        for (j = 0; j < 3 && mand_cnt < 3; j++) {
+                            int id = (int)rule->ids[j];
+                            if (id >= 0 && id < 5) {
+                                int dup = 0;
+                                for (k = 0; k < mand_cnt; k++) if (mandatory[k] == id) dup = 1;
+                                if (!dup) mandatory[mand_cnt++] = id;
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    /* 2. Collect currently selected/active optional partners from npc_m */
+    if (npc_m) {
+        int active_n = *(s32 *)(npc_m + 4);
+        u16 opt_mask = *(u16 *)(npc_m + 38);
+        if (active_n > 3) active_n = 3;
+        for (i = 0; i < active_n && cur_opt_cnt < 3; i++) {
+            int nid = *(s32 *)(npc_m + 12 + 8 * i);
+            if (nid >= 0 && nid < 5 && (opt_mask & (1u << nid))) {
+                int dup = 0;
+                for (k = 0; k < cur_opt_cnt; k++) if (cur_opt[k] == nid) dup = 1;
+                if (!dup) cur_opt[cur_opt_cnt++] = nid;
+            }
+        }
+        {
+            int extra[3] = { -1, -1, -1 };
+            int en = FUN_02096958(npc_m, extra);
+            for (i = 0; i < en && cur_opt_cnt < 3; i++) {
+                int nid = extra[i];
+                if (nid >= 0 && nid < 5) {
+                    int dup = 0;
+                    for (k = 0; k < cur_opt_cnt; k++) if (cur_opt[k] == nid) dup = 1;
+                    if (!dup) cur_opt[cur_opt_cnt++] = nid;
+                }
+            }
+        }
+    }
+
+    /* 3. Enumerate unlocked partners from save progress bits 36..40 (Ogi 2 vs 3 mutually exclusive) */
+    for (i = 0; i < 5; i++) {
+        int bit = i + 36;
+        if (*(u32 *)(pdata + 0xd4c + (bit / 32) * 4) & (1u << (bit % 32))) {
+            if (i == 2 || i == 3) {
+                last_ogi = i;
+                if (chosen_ogi == -1) {
+                    for (j = 0; j < mand_cnt; j++) {
+                        if (mandatory[j] == i) { chosen_ogi = i; break; }
+                    }
+                    if (chosen_ogi == -1) {
+                        for (j = 0; j < cur_opt_cnt; j++) {
+                            if (cur_opt[j] == i) { chosen_ogi = i; break; }
+                        }
+                    }
+                    if (chosen_ogi >= 0) avail_ids[avail_cnt++] = chosen_ogi;
+                }
+            } else {
+                avail_ids[avail_cnt++] = i;
+            }
+        }
+    }
+    if (chosen_ogi == -1 && last_ogi >= 0 && avail_cnt < 5) {
+        avail_ids[avail_cnt++] = last_ogi;
+    }
+
+    /* Also ensure any mandatory story partner not yet unlocked still appears as locked */
+    for (j = 0; j < mand_cnt && avail_cnt < 5; j++) {
+        int id = mandatory[j], found = 0;
+        for (i = 0; i < avail_cnt; i++) {
+            if (avail_ids[i] == id || ((id == 2 || id == 3) && (avail_ids[i] == 2 || avail_ids[i] == 3))) {
+                avail_ids[i] = id;
+                found = 1;
+                break;
+            }
+        }
+        if (!found) avail_ids[avail_cnt++] = id;
+    }
+
+    /* Sort ascending by NPC ID (matches retail FUN_overlay_12__021225b0) */
+    for (i = 0; i + 1 < avail_cnt; i++) {
+        for (j = i + 1; j < avail_cnt; j++) {
+            if (avail_ids[j] < avail_ids[i]) {
+                int tmp = avail_ids[i]; avail_ids[i] = avail_ids[j]; avail_ids[j] = tmp;
+            }
+        }
+    }
+
+    /* Populate locked + pre-selected state */
+    g_inline_shop.party_avail_cnt = avail_cnt;
+    for (i = 0; i < avail_cnt; i++) {
+        int id = avail_ids[i];
+        int is_mand = 0;
+        g_inline_shop.party_avail_ids[i] = id;
+        for (j = 0; j < mand_cnt; j++) {
+            if (mandatory[j] == id) is_mand = 1;
+        }
+        if (is_mand) {
+            g_inline_shop.party_locked[i] = 1u;
+            g_inline_shop.party_selected[i] = 1u;
+            sel_cnt++;
+        } else {
+            toggleable++;
+        }
+    }
+    for (i = 0; i < avail_cnt && sel_cnt < 3; i++) {
+        int id = avail_ids[i];
+        if (g_inline_shop.party_locked[i]) continue;
+        for (j = 0; j < cur_opt_cnt; j++) {
+            if (cur_opt[j] == id) {
+                g_inline_shop.party_selected[i] = 1u;
+                sel_cnt++;
+                break;
+            }
+        }
+    }
+    return (mand_cnt < 3) ? toggleable : 0;
+}
+
+static void ishop_commit_party_selection(void) {
+    s32 opt_ids[3];
+    int opt_cnt = 0;
+    int i;
+    for (i = 0; i < g_inline_shop.party_avail_cnt && opt_cnt < 3; i++) {
+        if (g_inline_shop.party_selected[i] && !g_inline_shop.party_locked[i]) {
+            opt_ids[opt_cnt++] = (s32)g_inline_shop.party_avail_ids[i];
+        }
+    }
+    psz_npc_party_apply(opt_ids, opt_cnt);
+}
+
 static int ishop_root_count(int mode) {
     if (mode == 0) {
         if (ishop_has_pending_quest()) return 1;
-        return (*(s32 *)(DAT_0211a3c4 + 8) >= 0) ? 3 : 2;
+        int n = 2;
+        if (ishop_can_select_party()) n++;
+        if (*(s32 *)(DAT_0211a3c4 + 8) >= 0) n++;
+        return n;
     }
     if (mode == 1) return 4;
     if (mode == 4) return 2;
@@ -3254,6 +3497,12 @@ void psz_inline_shop_tick(void) {
                     const InlineQuestEntry *q = &g_inline_shop.quests[sel];
                     FUN_02033448(DAT_02108c68, (u32)q->id, (u32)q->cat, (u32)g_inline_shop.quest_diff, 0u);
                     FUN_020c193c(6u, (q->cat == 0) ? 8u : 6u, 0, 0u, -1);
+                    if (ishop_can_select_party()) {
+                        g_inline_shop.party_from_root = 0;
+                        g_inline_shop.party_wait_ticks = 0;
+                        g_inline_shop.phase = INLINE_PARTY_WAIT_QUEST;
+                        return;
+                    }
                     ishop_begin_exit();
                     return;
                 }
@@ -3394,17 +3643,26 @@ void psz_inline_shop_tick(void) {
                     g_inline_shop.dlg_cursor = 0;
                     g_inline_shop.dlg_action = IDLG_ACT_QUEST_REPORT;
                     shop_copy_clean(g_inline_shop.dlg_text, (int)sizeof(g_inline_shop.dlg_text), rbuf);
-                } else if (g_inline_shop.root_cursor == 2) {
-                    g_inline_shop.dlg_mode = 2;
-                    g_inline_shop.dlg_cursor = 0;
-                    g_inline_shop.dlg_action = IDLG_ACT_QUEST_CANCEL;
-                    shop_copy_clean(g_inline_shop.dlg_text, (int)sizeof(g_inline_shop.dlg_text),
-                                    "Cancel your active quest?");
                 } else {
-                    g_inline_shop.quest_mode = g_inline_shop.root_cursor;
-                    g_inline_shop.quest_sel = 0;
-                    ishop_rebuild_quest_list();
-                    g_inline_shop.phase = INLINE_QUEST_LIST;
+                    int can_party = ishop_can_select_party();
+                    int party_idx = can_party ? 2 : -1;
+                    int cancel_idx = can_party ? 3 : 2;
+                    if (g_inline_shop.root_cursor == party_idx) {
+                        g_inline_shop.party_from_root = 1;
+                        ishop_build_party_list();
+                        g_inline_shop.phase = INLINE_PARTY_SELECT;
+                    } else if (g_inline_shop.root_cursor == cancel_idx) {
+                        g_inline_shop.dlg_mode = 2;
+                        g_inline_shop.dlg_cursor = 0;
+                        g_inline_shop.dlg_action = IDLG_ACT_QUEST_CANCEL;
+                        shop_copy_clean(g_inline_shop.dlg_text, (int)sizeof(g_inline_shop.dlg_text),
+                                        "Cancel your active quest?");
+                    } else {
+                        g_inline_shop.quest_mode = g_inline_shop.root_cursor;
+                        g_inline_shop.quest_sel = 0;
+                        ishop_rebuild_quest_list();
+                        g_inline_shop.phase = INLINE_QUEST_LIST;
+                    }
                 }
             } else {
                 if (g_inline_shop.root_cursor == 0) {
@@ -3824,6 +4082,92 @@ void psz_inline_shop_tick(void) {
         return;
     }
 
+    /* Phase 12: Wait 1..30 frames for accepted quest .rel to load so mandatory partners are known */
+    if (g_inline_shop.phase == INLINE_PARTY_WAIT_QUEST) {
+        g_inline_shop.party_wait_ticks++;
+        if (FUN_02031c74(FUN_02031a74()) != (void *)0 || g_inline_shop.party_wait_ticks >= 30) {
+            int toggleable = ishop_build_party_list();
+            if (toggleable > 0) {
+                g_inline_shop.phase = INLINE_PARTY_SELECT;
+            } else {
+                ishop_commit_party_selection();
+                ishop_begin_exit();
+            }
+        }
+        return;
+    }
+
+    /* Phase 13: Single-Screen Guild Counter NPC Party Member Selection (#94) */
+    if (g_inline_shop.phase == INLINE_PARTY_SELECT) {
+        int rows = g_inline_shop.party_avail_cnt + 1; /* row 0 = Confirm Party, 1..N = unlocked NPCs */
+        if (FUN_020bbf94(64u)) {
+            g_inline_shop.party_sel = (g_inline_shop.party_sel > 0) ? (g_inline_shop.party_sel - 1) : (rows - 1);
+            FUN_020c193c(0u, 2u, 0, 0u, -1);
+            return;
+        }
+        if (FUN_020bbf94(128u)) {
+            g_inline_shop.party_sel = (g_inline_shop.party_sel + 1 < rows) ? (g_inline_shop.party_sel + 1) : 0;
+            FUN_020c193c(0u, 2u, 0, 0u, -1);
+            return;
+        }
+        if (FUN_020bbf6c(8u) || (FUN_020bbf6c(1u) && g_inline_shop.party_sel == 0)) {
+            /* START or Confirm row -> apply party selection immediately! */
+            ishop_commit_party_selection();
+            FUN_020c193c(0u, 0u, 0, 0u, -1);
+            if (g_inline_shop.party_from_root) {
+                g_inline_shop.toast_ticks = 120;
+                shop_copy_clean(g_inline_shop.toast_text, (int)sizeof(g_inline_shop.toast_text),
+                                "Party members updated!");
+                g_inline_shop.phase = INLINE_SHOP_ROOT;
+            } else {
+                ishop_begin_exit();
+            }
+            return;
+        }
+        if (FUN_020bbf6c(1u) && g_inline_shop.party_sel > 0) {
+            int idx = g_inline_shop.party_sel - 1;
+            if (idx >= 0 && idx < g_inline_shop.party_avail_cnt) {
+                if (g_inline_shop.party_locked[idx]) {
+                    FUN_020c193c(0u, 5u, 0, 0u, -1);
+                    g_inline_shop.toast_ticks = 90;
+                    shop_copy_clean(g_inline_shop.toast_text, (int)sizeof(g_inline_shop.toast_text),
+                                    "Required story partner for this quest.");
+                } else if (g_inline_shop.party_selected[idx]) {
+                    g_inline_shop.party_selected[idx] = 0u;
+                    FUN_020c193c(0u, 1u, 0, 0u, -1);
+                } else {
+                    int i, cur_cnt = 0;
+                    for (i = 0; i < g_inline_shop.party_avail_cnt; i++) {
+                        if (g_inline_shop.party_selected[i]) cur_cnt++;
+                    }
+                    if (cur_cnt >= 3) {
+                        FUN_020c193c(0u, 5u, 0, 0u, -1);
+                        g_inline_shop.toast_ticks = 90;
+                        shop_copy_clean(g_inline_shop.toast_text, (int)sizeof(g_inline_shop.toast_text),
+                                        "Party full (max 3 NPC partners).");
+                    } else {
+                        g_inline_shop.party_selected[idx] = 1u;
+                        FUN_020c193c(0u, 0u, 0, 0u, -1);
+                    }
+                }
+            }
+            return;
+        }
+        if (FUN_020bbf6c(2u)) {
+            FUN_020c193c(0u, 1u, 0, 0u, -1);
+            if (g_inline_shop.party_from_root) {
+                g_inline_shop.phase = INLINE_SHOP_ROOT;
+            } else {
+                if (*(s32 *)(DAT_0211a3c4 + 8) >= 0) {
+                    FUN_02033400(DAT_02108c68, 7);
+                }
+                g_inline_shop.phase = INLINE_QUEST_LIST;
+            }
+            return;
+        }
+        return;
+    }
+
     /* Phase 11: Sewer Enemy Collector (mode 6 — 17 Enemy Parts -> Rare Weapons) */
     if (g_inline_shop.phase == INLINE_ENEMY_LIST) {
         int cnt = g_inline_shop.enemy_cnt;
@@ -3947,11 +4291,14 @@ void psz_inline_shop_query_ui(PszShopUiState *out) {
                 out->root_count = 1;
                 shop_copy_clean(out->root_labels[0], (int)sizeof(out->root_labels[0]), "Report Quest Complete");
             } else {
+                int can_party = ishop_can_select_party();
                 int has_q = (*(s32 *)(DAT_0211a3c4 + 8) >= 0) ? 1 : 0;
-                out->root_count = has_q ? 3 : 2;
-                shop_copy_clean(out->root_labels[0], (int)sizeof(out->root_labels[0]), "Accept Quest");
-                shop_copy_clean(out->root_labels[1], (int)sizeof(out->root_labels[1]), "Free Field");
-                if (has_q) shop_copy_clean(out->root_labels[2], (int)sizeof(out->root_labels[2]), "Cancel Active Quest");
+                int rc = 0;
+                shop_copy_clean(out->root_labels[rc++], (int)sizeof(out->root_labels[0]), "Accept Quest");
+                shop_copy_clean(out->root_labels[rc++], (int)sizeof(out->root_labels[0]), "Free Field");
+                if (can_party) shop_copy_clean(out->root_labels[rc++], (int)sizeof(out->root_labels[0]), "Select Party");
+                if (has_q) shop_copy_clean(out->root_labels[rc++], (int)sizeof(out->root_labels[0]), "Cancel Active Quest");
+                out->root_count = rc;
             }
         } else if (fm == 1) {
             int p_used = (sm && FUN_02087138(sm) != 0) ? FUN_020b0494(sm + 28) : 0;
@@ -4446,6 +4793,125 @@ void psz_inline_shop_query_ui(PszShopUiState *out) {
         } else if (!out->dialog_text[0]) {
             shop_copy_clean(out->dialog_text, (int)sizeof(out->dialog_text),
                             "No Enemy Parts in your pack. Defeat monsters to collect parts!");
+        }
+        return;
+    }
+
+    /* ---- Single-Screen Guild Counter NPC Party Member Selection (#94) ---- */
+    if (g_inline_shop.phase == INLINE_PARTY_WAIT_QUEST) {
+        out->view_mode = 3;
+        return;
+    }
+    if (g_inline_shop.phase == INLINE_PARTY_SELECT) {
+        int avail = g_inline_shop.party_avail_cnt;
+        int rows = avail + 1;
+        int sel = g_inline_shop.party_sel;
+        int i, sel_cnt = 0;
+        if (sel < 0) sel = 0;
+        if (sel >= rows) sel = rows - 1;
+
+        for (i = 0; i < avail; i++) {
+            if (g_inline_shop.party_selected[i]) sel_cnt++;
+        }
+
+        out->view_mode = 2;
+        out->currency_type = 2;
+        out->list_has_focus = (g_inline_shop.dlg_mode == 0) ? 1 : 0;
+        shop_copy_clean(out->title, (int)sizeof(out->title), "SELECT PARTY");
+        out->tab_count = 1;
+        out->active_tab = 0;
+        {
+            char tbuf[16];
+            int p = shop_append_str(tbuf, (int)sizeof(tbuf), 0, "Party ");
+            p = shop_append_int(tbuf, (int)sizeof(tbuf), p, sel_cnt + 1);
+            shop_append_str(tbuf, (int)sizeof(tbuf), p, "/4");
+            shop_copy_clean(out->tab_labels[0], (int)sizeof(out->tab_labels[0]), tbuf);
+        }
+        shop_copy_clean(out->action_label, (int)sizeof(out->action_label),
+                        (sel == 0) ? "Confirm" : "Toggle");
+        out->item_count = rows;
+        out->sel = sel;
+        out->row_base = 0;
+        out->row_count = rows;
+
+        /* Row 0: Confirm Party & Depart */
+        {
+            PszShopItemRow *r = &out->items[0];
+            shop_copy_clean(r->name, (int)sizeof(r->name),
+                            g_inline_shop.party_from_root ? "Confirm Party" : "Confirm Party & Depart");
+            r->price = 0;
+            r->qty = 0;
+            r->category = 3u;
+            r->rarity = 3u;
+            r->equipped = 0u;
+            r->affordable = 1u;
+        }
+        /* Rows 1..avail: Unlocked NPC Partners */
+        for (i = 0; i < avail; i++) {
+            PszShopItemRow *r = &out->items[i + 1];
+            char nbuf[24];
+            char line[32];
+            int p = 0;
+            ishop_get_npc_name(g_inline_shop.party_avail_ids[i], nbuf, (int)sizeof(nbuf));
+            if (g_inline_shop.party_locked[i]) {
+                p = shop_append_str(line, (int)sizeof(line), p, "[REQ] ");
+            } else if (g_inline_shop.party_selected[i]) {
+                p = shop_append_str(line, (int)sizeof(line), p, "[IN]  ");
+            } else {
+                p = shop_append_str(line, (int)sizeof(line), p, "[  ]  ");
+            }
+            shop_append_str(line, (int)sizeof(line), p, nbuf);
+            shop_copy_clean(r->name, (int)sizeof(r->name), line);
+            r->price = 0;
+            r->qty = 0;
+            r->category = g_inline_shop.party_locked[i] ? 1u : 2u;
+            r->rarity = g_inline_shop.party_selected[i] ? 5u : 1u;
+            r->equipped = g_inline_shop.party_selected[i];
+            r->affordable = g_inline_shop.party_locked[i] ? 0u : 1u;
+        }
+
+        /* Right Detail Panel: Active Party Roster & Partner Info */
+        if (sel == 0) {
+            shop_copy_clean(out->sel_name, (int)sizeof(out->sel_name),
+                            g_inline_shop.party_from_root ? "Confirm Party" : "Confirm Party & Depart");
+            shop_copy_clean(out->sel_subtitle, (int)sizeof(out->sel_subtitle), "Single-Play NPC Party");
+            shop_copy_clean(out->sel_desc, (int)sizeof(out->sel_desc),
+                            "Select up to 3 NPC partners below, then confirm (or press START) to head out.");
+            out->sel_rarity = 3;
+            out->sel_can_act = 1;
+        } else {
+            int idx = sel - 1;
+            int nid = g_inline_shop.party_avail_ids[idx];
+            char nbuf[24];
+            ishop_get_npc_name(nid, nbuf, (int)sizeof(nbuf));
+            shop_copy_clean(out->sel_name, (int)sizeof(out->sel_name), nbuf);
+            shop_copy_clean(out->sel_subtitle, (int)sizeof(out->sel_subtitle),
+                            g_inline_shop.party_locked[idx] ? "Mandatory Story Partner"
+                            : (g_inline_shop.party_selected[idx] ? "In Party (Press Accept to remove)"
+                                                                 : "Standby (Press Accept to add)"));
+            shop_copy_clean(out->sel_desc, (int)sizeof(out->sel_desc),
+                            g_inline_shop.party_locked[idx]
+                            ? "This partner is required for the active story quest and cannot be removed."
+                            : "Toggle this NPC partner in or out of your party (max 3 partners).");
+            out->sel_rarity = g_inline_shop.party_selected[idx] ? 5 : 2;
+            out->sel_can_act = g_inline_shop.party_locked[idx] ? 0 : 1;
+        }
+        {
+            int slot_num = 1;
+            char sbuf[20];
+            int p = shop_append_int(sbuf, (int)sizeof(sbuf), 0, sel_cnt + 1);
+            shop_append_str(sbuf, (int)sizeof(sbuf), p, " / 4");
+            shop_add_stat(out, "Party Size", sbuf, (sel_cnt > 0) ? 1 : 0);
+            for (i = 0; i < avail && slot_num <= 3; i++) {
+                if (g_inline_shop.party_selected[i]) {
+                    char lbl[12], nbuf[20];
+                    int lp = shop_append_str(lbl, (int)sizeof(lbl), 0, "Slot ");
+                    shop_append_int(lbl, (int)sizeof(lbl), lp, slot_num + 1);
+                    ishop_get_npc_name(g_inline_shop.party_avail_ids[i], nbuf, (int)sizeof(nbuf));
+                    shop_add_stat(out, lbl, nbuf, g_inline_shop.party_locked[i] ? 0 : 1);
+                    slot_num++;
+                }
+            }
         }
     }
 }

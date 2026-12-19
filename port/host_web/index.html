@@ -3385,7 +3385,7 @@
       13: ["Port Options",   "Camera Auto-Follow, controls, and display settings."],
     };
     const HUD_SUB_LABELS = {
-      3: "Palette", 4: "Items", 5: "Equip", 6: "Mags", 8: "Quest Info",
+      3: "Palette", 4: "Items", 5: "Equip", 6: "Mags", 7: "Revive", 8: "Quest Info",
       9: "Quest", 11: "Techniques", 12: "Save", 13: "System", 17: "Party", 18: "Event",
     };
     function renderPsoStatusCard(fe) {
@@ -3745,7 +3745,7 @@
           return { active: true, subMode: "" };
         }
         lastShopSnap = null;
-        if (fe.hud_id === 14) {
+        if (fe.hud_id === 14 || fe.hud_id === 2) {
           if (lastFeSig !== "") { lastFeSig = ""; frontendUi.innerHTML = ""; }
           return { active: false, subMode: "dialog" };
         }
@@ -3774,7 +3774,7 @@
           }
           return { active: true, subMode: "" };
         }
-        if (fe.hud_id >= 2) {
+        if (fe.hud_id >= 3 && fe.hud_id !== 19) {
           const sig = `1:sub:${fe.hud_id}:${psoInfoPage}:${fe.play_lv}:${fe.play_hp}:${fe.play_pp}:${fe.play_meseta}:${fe.play_atp}:${fe.play_dfp}`;
           if (sig !== lastFeSig) {
             lastFeSig = sig;
