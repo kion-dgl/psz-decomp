@@ -43,6 +43,17 @@ async function sampleCreature(T,glb,add,assets,id,stem,suffix,scale,loop=false) 
 
 export async function arenaMotions(T,glb,add,assets,first) {
   await sampleCreature(T,glb,add,assets,first,'boss_dragon/boss_dragon','_gld2claw',.55);
+  const {xyz,uv,rgb,idx}=tentacle(T);
+  const atlas=readFileSync(join(assets,'enemies/boss_octopus/parts/z_002_tt/tentacle_04.png'));
+  await add(first+1,xyz,uv,rgb,idx,32,0,atlas);
+
+  const gorilla='gorilla/gorilla';
+  await sampleCreature(T,glb,add,assets,first+2,gorilla,'_wat',.76,true);
+  await sampleCreature(T,glb,add,assets,first+3,gorilla,'_wlk',.76,true);
+  await sampleCreature(T,glb,add,assets,first+4,gorilla,'_stt',.76);
+}
+
+export function tentacle(T) {
   const v=new T.Vector3();
   // A single arm breaks the water. Sweep a tapered octagonal cross
   // section along the arc, feeding the tip forward from below the water
@@ -86,11 +97,5 @@ export async function arenaMotions(T,glb,add,assets,first) {
       }
     }
   }
-  const atlas=readFileSync(join(assets,'enemies/boss_octopus/parts/z_002_tt/tentacle_04.png'));
-  await add(first+1,xyz,uv,rgb,idx,32,0,atlas);
-
-  const gorilla='gorilla/gorilla';
-  await sampleCreature(T,glb,add,assets,first+2,gorilla,'_wat',.76,true);
-  await sampleCreature(T,glb,add,assets,first+3,gorilla,'_wlk',.76,true);
-  await sampleCreature(T,glb,add,assets,first+4,gorilla,'_stt',.76);
+  return {xyz,uv,rgb,idx};
 }

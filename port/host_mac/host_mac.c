@@ -2485,6 +2485,8 @@ static int rom_fid_bounds(struct w2c_env *env, uint32_t fid, uint32_t *out_start
     return 1;
 }
 
+#include "../office/rom/cache.h"
+
 static u32 open_rom_file_id(struct w2c_env *env, uint32_t fid, const char *label) {
     uint32_t fstart = 0, fsize = 0;
     if (!rom_fid_bounds(env, fid, &fstart, &fsize)) return (u32)-1;
@@ -4193,7 +4195,10 @@ int psz_app_main(int argc, char **argv) {
         return load_rc;
     }
 
-    if (!headless) office_init(&g_office, env.data_dir);
+    if (!headless) {
+        office_init(&g_office, env.data_dir);
+        if (!g_office.scene.pack && env.rom_buf) story_cache(&g_office.scene, &env);
+    }
     u32 patched = w2c_psz__game_psz_port_apply_relocs(game);
     HOST_LOG("[host] Runtime relocator patched %u internal data/vtable/dispatch pointers.\n", patched);
     env.arm9_arena_ptr = w2c_psz__game_psz_port_arena_ptr(game, 0);

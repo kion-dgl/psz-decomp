@@ -52,13 +52,16 @@ Where Your Data Is Stored
     - settings.ini         (layout & fullscreen preferences)
     - logs/psz.log         (diagnostic log)
 
-Optional 3D Story Scenes
-------------------------
-  The story and the Guild work with the ROM alone. To enable the 3D scenes,
-  place a locally built office.bin (pack 13) in the data folder above and
-  select single-screen mode. Press S at the Guild counter to visit Dairon.
-  This archive excludes the pack and all retail assets. The source tree's
-  port/office/README.md describes the required inputs and build steps.
+3D Story Scenes
+---------------
+  Select single-screen mode. Press S at the Guild counter to visit Dairon.
+  The first launch builds the story scenes from your US ROM offline. Allow
+  about 170 MiB of extra space in the data folder. The game reuses the
+  cache on later launches. No account or separate download is required.
+
+  If space runs out, the original dialogue remains available. To rebuild
+  the cache, close the game and remove only the story-*.bin files from
+  the data folder. An older custom office.bin takes priority if present.
 
 Run from Terminal (Optional)
 ----------------------------

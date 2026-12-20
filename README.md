@@ -27,8 +27,8 @@ Play natively on **Windows**, **macOS**, **Linux**, **Android**, **PlayStation V
   - Internal 3D rendering up to **4× resolution** (`1024×768`) with crisp UI compositing.
   - **60 FPS frame interpolation** for camera, character models, and animations at authentic `1.0×` game speed (toggleable back to classic 30 FPS at any time).
   - Instant live toggle (`F2` / `Tab`) back to classic **Vertical** or **Side-by-Side Dual-Screen** layouts.
-- **Optional 3D story scenes on Mac**
-  - The [local story pack](port/office/README.md) adds in-world dialogue, Dairon’s office and animated encounters before battle. The release archive excludes the pack. Without it, the game uses the original story views.
+- **3D story scenes on Mac**
+  - Choose your US ROM once. The app builds [in-world dialogue, Dairon’s office and animated encounters](port/office/README.md) locally and reuses about 170 MiB of cached data. Play in single-screen mode. No account, separate asset pack or development tools are required.
 - **Modern Controls & Quality of Life**
   - True **360° analog movement** and smooth **right-stick camera rotation**.
   - Dynamic controller button prompts that automatically adapt to **Xbox**, **PlayStation**, **Nintendo Switch**, and **Keyboard** inputs.

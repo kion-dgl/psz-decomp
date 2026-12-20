@@ -1,11 +1,19 @@
 # Principal’s office and story dialogue
 
-The Mac host uses this optional pack in single-screen mode. From the
-repository root, run the local build with your own US ROM.
+## Play on Mac
 
-```sh
-port/dist/dairon/psz-mac --rom ../psz-decomp/assets/psz-us.nds --layout single
-```
+Choose your own US `.nds` (C24E) in the app’s first-run setup. In
+single-screen mode, the story runs in the city, the Guild, the office and
+the fields. Everything needed beyond the ROM is included in the app.
+No Meshy account, API key, Godot project or separate download is required.
+
+The app builds a **169.7 MiB** local cache in the data folder on first
+graphical launch. Later launches reuse it. You can delete
+`story-*.bin` with the game closed to free space or force a rebuild.
+The default Mac folder is `~/Library/Application Support/DashGL/PhantasyStarZero/`.
+RecompLauncher or `--data` can select a different folder. Keep the ROM,
+saves and settings in place. If the cache cannot be created, the original
+dialogue still works.
 
 * Press **S** (north face button) at the single-player Hunters Guild
   counter. Use the arrows to climb the stairs. Press **Z** near the desk
@@ -182,19 +190,28 @@ lean and cast. Version 7 includes all 71 field views and keeps the
 original illustration during the healing sequence. Earlier packs still
 work for the locations they include. Version 6 has the first Valley
 room and version 5 has only the city locations. The host looks for
-`office.bin` in the data directory first, then beside the executable. With
-no pack it keeps the original story and Guild views.
+`office.bin` in the data directory first, then beside the executable.
+A valid custom pack takes priority. Move it out of those folders to use
+the automatic version, which includes a procedurally modeled Dairon.
+Keep the signed app bundle intact.
 
-## Use with the packaged Mac app
+## Desktop build and verification
 
-The release ZIP excludes `office.bin`. For single-screen mode, copy your
-locally built pack to `~/Library/Application Support/DashGL/PhantasyStarZero/`
-or the data folder selected by RecompLauncher or `--data`. Check that
-folder for an older copy if a new pack beside the executable has no effect.
-Keep the app bundle intact. Remove the pack from the data folder to
-restore the built-in presentation on the next launch.
+The desktop build scripts embed [the authored scene seed](rom/README.md).
+They never need a developer ROM or the optional custom model. To test
+the installed-ROM path against an isolated game data directory, use a
+desktop binary with no adjacent `office.bin`.
 
-## Rebuild locally
+```sh
+python3 port/office/test_first_run.py --game port/build/psz-mac --rom "$ROM"
+```
+
+This runs muted with dummy video and audio, checks cold and warm starts,
+truncated-cache recovery, custom override and failure handling. The test
+only writes to a disposable directory. Normal headless and self-test
+launches skip story generation.
+
+## Optional authoring workflow for a custom Meshy pack
 
 Keep the GLBs and generated pack in the ignored output directories. These
 commands assume a sibling `psz-godot` checkout with its assets and installed

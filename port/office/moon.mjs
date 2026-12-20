@@ -5,6 +5,11 @@ import { readFileSync } from 'node:fs';
 import { join } from 'node:path';
 
 export async function moonRoom(T,add,root,id,deck) {
+  for (const [tex,{xyz,uv,rgb,idx}] of moonGeometry(T,deck))
+    await add(id,xyz,uv,rgb,idx,1,0,tex?readFileSync(join(root,tex+'.png')):null);
+}
+
+export function moonGeometry(T,deck) {
   const batches=new Map();
   const station='tower_7/s087_na1/lndmd/s08_';
   const base='arca_b/s06b_sa1/lndmd/s06_0_';
@@ -70,6 +75,5 @@ export async function moonRoom(T,add,root,id,deck) {
     put(new T.CylinderGeometry(.64,.78,.1,12),'',dark,0,.994,-3.42);
     put(new T.CylinderGeometry(.57,.57,.04,12),'',0x86f0c8,0,1.056,-3.42);
   }
-  for(const [tex,{xyz,uv,rgb,idx}] of batches)
-    await add(id,xyz,uv,rgb,idx,1,0,tex?readFileSync(join(root,tex+'.png')):null);
+  return batches;
 }
