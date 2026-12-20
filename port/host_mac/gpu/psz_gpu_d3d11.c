@@ -52,6 +52,11 @@ static const char *k_psz_d3d11_hlsl =
     "    float4 c = u_tex.SampleLevel(u_samp, v.uv, 0.0f) * v.col;\n"
     "    if (c.a < 0.004f) discard;\n"
     "    return float4(c.rgb * c.a, c.a);\n"
+    "}\n"
+    "float4 ps_untex(VOut v) : SV_TARGET {\n"
+    "    float4 c = v.col;\n"
+    "    if (c.a < 0.004f) discard;\n"
+    "    return float4(c.rgb * c.a, c.a);\n"
     "}\n";
 
 typedef struct {
@@ -63,6 +68,7 @@ typedef struct {
     ID3D11DeviceContext      *ctx;
     ID3D11VertexShader       *vs;
     ID3D11PixelShader        *ps;
+    ID3D11PixelShader        *ps_untex;
     ID3D11InputLayout        *layout;
     ID3D11RasterizerState    *rs;
     ID3D11DepthStencilState  *ds_rw;
@@ -80,8 +86,6 @@ typedef struct {
     int                       rt_w;
     int                       rt_h;
 
-    ID3D11Texture2D          *white_tex;
-    ID3D11ShaderResourceView *white_srv;
     ID3D11Texture2D          *tex_obj[PSZ_GPU_MAX_TEX_SLOTS];
     ID3D11ShaderResourceView *tex_srv[PSZ_GPU_MAX_TEX_SLOTS];
     int                       tex_w[PSZ_GPU_MAX_TEX_SLOTS];
@@ -156,8 +160,6 @@ static void d11_clear_textures(void) {
 static void d11_shutdown(void) {
     d11_clear_textures();
     d11_destroy_rt();
-    D11_RELEASE(s_d11.white_srv);
-    D11_RELEASE(s_d11.white_tex);
     D11_RELEASE(s_d11.vbuf);
     for (int i = 0; i < 9; i++) D11_RELEASE(s_d11.samplers[i]);
     D11_RELEASE(s_d11.bs_blend);
@@ -166,6 +168,7 @@ static void d11_shutdown(void) {
     D11_RELEASE(s_d11.ds_rw);
     D11_RELEASE(s_d11.rs);
     D11_RELEASE(s_d11.layout);
+    D11_RELEASE(s_d11.ps_untex);
     D11_RELEASE(s_d11.ps);
     D11_RELEASE(s_d11.vs);
     D11_RELEASE(s_d11.ctx);
@@ -201,7 +204,7 @@ static int d11_init(void) {
     }
     if (FAILED(hr) || !s_d11.dev || !s_d11.ctx) { d11_shutdown(); return 0; }
 
-    ID3DBlob *vs_blob = NULL, *ps_blob = NULL;
+    ID3DBlob *vs_blob = NULL, *ps_blob = NULL, *ps_untex_blob = NULL;
     size_t slen = strlen(k_psz_d3d11_hlsl);
     if (FAILED(fn_compile(k_psz_d3d11_hlsl, slen, "psz3d.hlsl", NULL, NULL,
                           "vs_main", "vs_4_0", 0, 0, &vs_blob, NULL)) || !vs_blob) {
@@ -214,12 +217,23 @@ static int d11_init(void) {
         d11_shutdown();
         return 0;
     }
+    if (FAILED(fn_compile(k_psz_d3d11_hlsl, slen, "psz3d.hlsl", NULL, NULL,
+                          "ps_untex", "ps_4_0", 0, 0, &ps_untex_blob, NULL)) || !ps_untex_blob) {
+        D11_RELEASE(ps_blob);
+        D11_RELEASE(vs_blob);
+        d11_shutdown();
+        return 0;
+    }
 
     hr = ID3D11Device_CreateVertexShader(s_d11.dev,
         ID3D10Blob_GetBufferPointer(vs_blob), ID3D10Blob_GetBufferSize(vs_blob), NULL, &s_d11.vs);
     if (SUCCEEDED(hr)) {
         hr = ID3D11Device_CreatePixelShader(s_d11.dev,
             ID3D10Blob_GetBufferPointer(ps_blob), ID3D10Blob_GetBufferSize(ps_blob), NULL, &s_d11.ps);
+    }
+    if (SUCCEEDED(hr)) {
+        hr = ID3D11Device_CreatePixelShader(s_d11.dev,
+            ID3D10Blob_GetBufferPointer(ps_untex_blob), ID3D10Blob_GetBufferSize(ps_untex_blob), NULL, &s_d11.ps_untex);
     }
     if (SUCCEEDED(hr)) {
         D3D11_INPUT_ELEMENT_DESC ied[3] = {
@@ -230,6 +244,7 @@ static int d11_init(void) {
         hr = ID3D11Device_CreateInputLayout(s_d11.dev, ied, 3,
             ID3D10Blob_GetBufferPointer(vs_blob), ID3D10Blob_GetBufferSize(vs_blob), &s_d11.layout);
     }
+    D11_RELEASE(ps_untex_blob);
     D11_RELEASE(vs_blob);
     D11_RELEASE(ps_blob);
     if (FAILED(hr)) { d11_shutdown(); return 0; }
@@ -292,22 +307,6 @@ static int d11_init(void) {
     vbd.CPUAccessFlags = D3D11_CPU_ACCESS_WRITE;
     if (FAILED(ID3D11Device_CreateBuffer(s_d11.dev, &vbd, NULL, &s_d11.vbuf))) { d11_shutdown(); return 0; }
 
-    /* 1x1 white texture */
-    uint32_t white = 0xffffffffu;
-    D3D11_TEXTURE2D_DESC wtd;
-    memset(&wtd, 0, sizeof(wtd));
-    wtd.Width = 1; wtd.Height = 1; wtd.MipLevels = 1; wtd.ArraySize = 1;
-    wtd.Format = DXGI_FORMAT_R8G8B8A8_UNORM;
-    wtd.SampleDesc.Count = 1;
-    wtd.Usage = D3D11_USAGE_IMMUTABLE;
-    wtd.BindFlags = D3D11_BIND_SHADER_RESOURCE;
-    D3D11_SUBRESOURCE_DATA initd = { &white, 4, 0 };
-    if (FAILED(ID3D11Device_CreateTexture2D(s_d11.dev, &wtd, &initd, &s_d11.white_tex))) { d11_shutdown(); return 0; }
-    if (FAILED(ID3D11Device_CreateShaderResourceView(s_d11.dev, (ID3D11Resource *)s_d11.white_tex, NULL, &s_d11.white_srv))) {
-        d11_shutdown();
-        return 0;
-    }
-
     s_d11.inited = 1;
     return 1;
 }
@@ -332,7 +331,7 @@ static void d11_upload_texture(int slot, int w, int h, const uint32_t *rgba,
     td.SampleDesc.Count = 1;
     td.Usage = D3D11_USAGE_IMMUTABLE;
     td.BindFlags = D3D11_BIND_SHADER_RESOURCE;
-    D3D11_SUBRESOURCE_DATA srd = { rgba, (UINT)w * 4u, (UINT)w * (UINT)h * 4u };
+    D3D11_SUBRESOURCE_DATA srd = { rgba, (UINT)w * 4u, 0 };
     HRESULT hr = ID3D11Device_CreateTexture2D(s_d11.dev, &td, &srd, &s_d11.tex_obj[slot]);
     if (FAILED(hr)) {
         static int s_tex_err_logged = 0;
@@ -404,10 +403,16 @@ static int d11_render_frame(int w, int h, uint32_t clear_argb,
         ID3D11DeviceContext_IASetVertexBuffers(s_d11.ctx, 0, 1, &s_d11.vbuf, &stride, &offset);
         ID3D11DeviceContext_IASetPrimitiveTopology(s_d11.ctx, D3D11_PRIMITIVE_TOPOLOGY_TRIANGLELIST);
         ID3D11DeviceContext_VSSetShader(s_d11.ctx, s_d11.vs, NULL, 0);
-        ID3D11DeviceContext_PSSetShader(s_d11.ctx, s_d11.ps, NULL, 0);
 
-        int cur_pass = -1, cur_dw = -1, cur_samp = -1;
+        /* Use a dedicated untextured pixel shader (ps_untex) instead of binding a 1x1
+         * immutable white_srv at t0: Windows/Intel D3D11 drivers can stick t0 on a 1x1
+         * immutable SRV for the remainder of a pass (e.g. Dairon City Teleporter Room
+         * s00e_sa3, whose bi=0 is untextured before all Pass-0 room/player draws) until
+         * OM blend/depth state changes in Pass 1. Also clear t0 before rebinding SRVs
+         * to prevent stale driver SRV descriptor caching across draws. */
+        int cur_pass = -1, cur_dw = -1, cur_samp = -1, cur_ps = -1;
         ID3D11ShaderResourceView *cur_srv = NULL;
+        ID3D11ShaderResourceView *null_srv = NULL;
         float bf[4] = { 0, 0, 0, 0 };
 
         for (uint32_t bi = 0; bi < batch_cnt; bi++) {
@@ -421,19 +426,37 @@ static int d11_render_frame(int w, int h, uint32_t clear_argb,
                 cur_dw = (int)b->depth_write;
                 ID3D11DeviceContext_OMSetDepthStencilState(s_d11.ctx, cur_dw ? s_d11.ds_rw : s_d11.ds_ro, 0);
             }
-            ID3D11ShaderResourceView *srv = s_d11.white_srv;
+            ID3D11ShaderResourceView *srv = NULL;
             int samp = 0;
             if (b->tex_slot >= 0 && b->tex_slot < PSZ_GPU_MAX_TEX_SLOTS && s_d11.tex_srv[b->tex_slot]) {
                 srv = s_d11.tex_srv[b->tex_slot];
                 samp = (int)s_d11.tex_samp[b->tex_slot];
             }
-            if (srv != cur_srv) {
-                cur_srv = srv;
-                ID3D11DeviceContext_PSSetShaderResources(s_d11.ctx, 0, 1, &srv);
-            }
-            if (samp != cur_samp) {
-                cur_samp = samp;
-                ID3D11DeviceContext_PSSetSamplers(s_d11.ctx, 0, 1, &s_d11.samplers[samp]);
+            if (srv) {
+                if (cur_ps != 1) {
+                    cur_ps = 1;
+                    ID3D11DeviceContext_PSSetShader(s_d11.ctx, s_d11.ps, NULL, 0);
+                }
+                if (srv != cur_srv) {
+                    if (cur_srv) {
+                        ID3D11DeviceContext_PSSetShaderResources(s_d11.ctx, 0, 1, &null_srv);
+                    }
+                    cur_srv = srv;
+                    ID3D11DeviceContext_PSSetShaderResources(s_d11.ctx, 0, 1, &srv);
+                }
+                if (samp != cur_samp) {
+                    cur_samp = samp;
+                    ID3D11DeviceContext_PSSetSamplers(s_d11.ctx, 0, 1, &s_d11.samplers[samp]);
+                }
+            } else {
+                if (cur_ps != 0) {
+                    cur_ps = 0;
+                    ID3D11DeviceContext_PSSetShader(s_d11.ctx, s_d11.ps_untex, NULL, 0);
+                }
+                if (cur_srv != NULL) {
+                    cur_srv = NULL;
+                    ID3D11DeviceContext_PSSetShaderResources(s_d11.ctx, 0, 1, &null_srv);
+                }
             }
             ID3D11DeviceContext_Draw(s_d11.ctx, b->vert_count, b->first_vert);
         }
@@ -463,6 +486,9 @@ static int d11_render_frame(int w, int h, uint32_t clear_argb,
         }
     }
     ID3D11DeviceContext_Unmap(s_d11.ctx, (ID3D11Resource *)s_d11.staging, 0);
+    if (FAILED(ID3D11Device_GetDeviceRemovedReason(s_d11.dev))) {
+        return 0;
+    }
     return 1;
 }
 
