@@ -4,6 +4,7 @@
  * NPC conversations play out natively.
  */
 #include "port_host_api.h"
+#include "../host_mac/psz_frontend_state.h"
 
 /* ---- External ARM9 functions ---- */
 extern u32   FUN_02001540(void *, int, u32);
@@ -1089,6 +1090,77 @@ int FUN_overlay_17__02121c90(u8 *self) {
 }
 
 extern int g_psz_verify_dialog_capture;
+
+/* Read the live choice window. ov017 still owns the input lock, selection,
+ * history and branching. 02121b80 fills one line per entry (up to six). */
+static int story_query_choices(PszFrontendUiState *out, const u8 *msg) {
+    int count = *(const s32 *)(msg + 568);
+    int selected = *(const s32 *)(msg + 572);
+    if (count < 1 || count > 6 || selected < 0 || selected > count) return 0;
+    int rows = 0, len = 0;
+    for (int i = 0; i < 255 && msg[588 + i]; i++) {
+        u8 c = msg[588 + i];
+        if (c == '\r') continue;
+        if (c == '\n') rows++;
+        else if (c < 32 || c > 126) return 0;
+        out->story_choices[len++] = (char)c;
+    }
+    if (!len) return 0;
+    if (out->story_choices[len-1] != '\n') rows++;
+    if (rows != count) return 0;
+    out->story_choices[len] = 0;
+    out->item_count = count;
+    out->cursor = selected;
+    out->can_input = *(const s32 *)(msg + 564) == 2 && *(const s32 *)(msg + 576) >= 10;
+    out->story_confirmed = *(const s32 *)(msg + 564) == 3;
+    return 1;
+}
+
+/* The last question is still in the message buffer during the response.
+ * Keep it above the speaker. Backlog and special controls stay native. */
+void psz_ov017_query_dialog(PszFrontendUiState *out) {
+    u8 *em = (u8 *)FUN_overlay_17__02120980();
+    u8 *msg = em ? *(u8 **)(em + 12) : (u8 *)0;
+    out->story_speaker = 0;
+    out->story_position = -1;
+    out->story_choices[0] = 0;
+    out->story_confirmed = 0;
+    out->story_between = msg && *(s32 *)(msg + 260) == 0;
+    u8 *actors = em ? *(u8 **)(em + 16) : (u8 *)0;
+    out->story_cast = 0;
+    if (actors) for (int id = 1; id < 32; id++) {
+        if (*(s32 *)(actors + id * 40 + 4)) out->story_cast |= 1u << id;
+    }
+    if (!msg) return;
+    s32 mode = *(s32 *)(msg + 260);
+    if (mode == 2) {
+        if (!story_query_choices(out, msg)) return;
+    } else if (mode != 1 || *(s32 *)(msg + 272) < 0 || *(s32 *)(msg + 296)) return;
+    if (!msg[304]) return;
+    int n = 0;
+    while (n < 255 && msg[304 + n]) {
+        u8 c = msg[304 + n];
+        if (c == '\n' || c == '\r') c = ' ';
+        if (c < 32 || c > 126) return;
+        out->msg_text[n++] = (char)c;
+    }
+    out->msg_text[n] = 0;
+    int name_id = *(s32 *)(msg + 280);
+    const s8 *name = name_id >= 0 ? FUN_overlay_17__0212239c(msg, name_id) : (const s8 *)0;
+    int i;
+    /* The name table ends each printable run with a 0x01 control. */
+    for (i = 0; name && i < 31 && name[i] && name[i] != 1; i++) {
+        if (name[i] < 32 || name[i] > 126) { out->story_name[0] = 0; return; }
+        out->story_name[i] = (char)name[i];
+    }
+    out->story_name[i] = 0;
+    int id = *(s32 *)(msg + 276);
+    out->story_speaker = id;
+    out->story_position = actors && id > 0 && id < 33 && *(s32 *)(actors + id*40 + 4)
+        ? *(s32 *)(actors + id*40 + 16) : -1;
+    u32 cursor = *(u32 *)(msg + 288);
+    out->story_visible = mode == 1 && cursor < (u32)n ? (int)cursor : n;
+}
 
 /* Read-only helper for headless verify_suite.c: reports exact ov017 choice box state
  * so multi-page NPC / tutorial menus deterministically select the exit/next option

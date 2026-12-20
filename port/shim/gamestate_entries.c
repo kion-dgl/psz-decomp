@@ -1360,6 +1360,7 @@ extern void  FUN_02077b30(void *, void *);
 extern void *FUN_02077c44(void *, s32, s32);
 extern void *FUN_020b07b0(void *);
 extern void *FUN_020b0828(void *);
+extern void *FUN_020b08a0(void *);
 extern void  FUN_02039534(void *, void *);
 extern int   FUN_020b5b64(void *, void *, int);
 extern int   FUN_020b5c64(void *, void *, int);
@@ -1723,7 +1724,26 @@ u32 psz_port_query_frontend_ui(void) {
         if (aslot >= 0 && aslot < 3) st->active_slot = aslot;
     }
 
-    if (gs == 1) {
+    st->msg_text[0] = '\0';
+    st->story_name[0] = '\0';
+    st->story_visible = 0;
+    if ((gs == 12 || gs == 1) && st->active_slot >= 0) {
+        const u8 *src = (const u8 *)FUN_020870c4(sm);
+        if (src) {
+            st->slots[st->active_slot].class_id = (s32)src[36];
+            st->cc_head = src[37];
+            st->cc_hair_col = src[38];
+            st->cc_skin = src[39];
+            st->cc_costume = src[40];
+            /* After creation, the color lives on the equipped Mag. */
+            const u8 *mag = (const u8 *)FUN_020b08a0(sm);
+            st->cc_mag_col = mag && mag[0]==0 && mag[1]==17 ? mag[2] : -1;
+        }
+    }
+    if (gs == 12) {
+        extern void psz_ov017_query_dialog(PszFrontendUiState *);
+        psz_ov017_query_dialog(st);
+    } else if (gs == 1) {
         s32 *hm = (s32 *)FUN_02072af0();
         void *hud_src = FUN_02077930();
         if (psz_inline_shop_cam_active()) {

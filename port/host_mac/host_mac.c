@@ -59,6 +59,7 @@
 #include "psz_audio.h"
 #include "psz_setup_ui.h"
 #include "psz_frontend_ui.h"
+#include "psz_story.h"
 #include "psz_field_map.h"
 #include "host_mac_dialog.h"
 #include "psz_net_ws.h"
@@ -923,6 +924,7 @@ static void draw_single_screen_vn_prompts(struct w2c_env *env, SDL_Rect r_main) 
 /* Composite Main Engine (eng 0) at native HD 3D scale (base_w*S x 192*S, where base_w is
  * 256 for 4:3, 308 for 16:10, 342 for 16:9, 448 for 21:9, or dynamic Fit-to-Device width). */
 static PszShopUiState g_mac_shop_ui;
+static PszOffice g_office;
 static uint32_t       g_mac_shop_bg_3d[GX_MAX_W * GX_MAX_H];
 static int            g_mac_shop_bg_w = 0, g_mac_shop_bg_h = 0;
 static int            g_mac_cur_gs = -1;
@@ -1971,6 +1973,14 @@ static void pump_input_and_render(struct w2c_env *env) {
         keyxy    &= (uint16_t)~(env->verify_keys & 0x2c00u);
     }
 
+    if (office_input(&g_office, &g_mac_shop_ui,
+                     env->screen_mode == PSZ_LAYOUT_SINGLE && !env->single_swap && env->last_fe_gs == 1,
+                     ((~keyinput) & 0x03ff) | ((~keyxy) & 0x0c00))) {
+        keyinput = 0x03ffu;
+        keyxy = 0x2c00u;
+        env->touch_down = 0;
+    }
+
     m->data[DS_KEYINPUT_ADDR + 0] = (uint8_t)(keyinput & 0xffu);
     m->data[DS_KEYINPUT_ADDR + 1] = (uint8_t)(keyinput >> 8);
     m->data[DS_KEYXY_ADDR + 0]    = (uint8_t)(keyxy & 0xffu);
@@ -2069,7 +2079,7 @@ static void pump_input_and_render(struct w2c_env *env) {
                 } else if (cur_gs == 1 && g_mac_shop_ui.active && g_mac_shop_ui.view_mode > 0) {
                     /* Seamless Live-3D In-Game Shop (Weapon/Armor/Item/Photon Collector) */
                     env->rect_bot = r_main;
-                    psz_draw_desktop_shop_chrome(env->ren, r_main, env->tex_prompts, plat, env->confirm_south, &fe, &g_mac_shop_ui);
+                    office_guild(&g_office, env->ren, r_main, env->tex_prompts, plat, env->confirm_south, &fe, &g_mac_shop_ui);
                 } else if (cur_gs == 1 && fe.hud_id >= 2 && fe.hud_id != 19 && env->tex_eng1_alpha) {
                     /* PSO L-Shaped Start Menu submenus (Items/Equip/Palette/Mags/Techs/Quest/Save):
                      * Draw seamless translucent PSO L-frame + Status Card + Submenu Header +
@@ -2136,7 +2146,9 @@ static void pump_input_and_render(struct w2c_env *env) {
                 } else if (cur_gs == 12) {
                     /* Story Visual Novel Cutscenes: Top screen ONLY + sleek CC0 Skip/Log corner prompts */
                     env->rect_bot = r_main;
+                    story_render(&g_office, env->ren, r_main, &fe);
                     draw_single_screen_vn_prompts(env, r_main);
+                    story_boss_close(&g_office, env->ren, r_main, &fe, rd16(m->data, DS_IO_BASE + 0x6c));
                 } else {
                     int fe_mode = psz_draw_single_screen_frontend(env->ren, r_main, env->tex_eng1_alpha,
                                                                   env->tex_prompts, plat, env->confirm_south, &fe);
@@ -2217,6 +2229,12 @@ static void pump_input_and_render(struct w2c_env *env) {
                         }
                     }
                 }
+                if (g_office.handoff && !env->single_swap) {
+                    uint16_t bright = rd16(m->data, DS_IO_BASE + 0x6c);
+                    int ready = g_gx.has_front && g_gx.tri_drawn_last && fe.hud_id == 0 &&
+                                ((bright >> 14) != 1 || !(bright & 31));
+                    story_handoff(&g_office, env->ren, r_main, &fe, ready);
+                }
             } else if (env->screen_mode == PSZ_LAYOUT_DUAL_HORIZ) {
                 SDL_Rect total = fit_aspect_rect(ww, wh, DS_W * 2, DS_H);
                 int half = total.w / 2;
@@ -2241,7 +2259,7 @@ static void pump_input_and_render(struct w2c_env *env) {
                 }
             }
             /* Live non-blocking PSO Field Map overlay (toggled via SELECT during gameplay) */
-            if (env->game && !env->single_swap) {
+            if (env->game && !env->single_swap && !g_office.active) {
                 u32 fm_ptr = w2c_psz__game_psz_port_query_field_map(env->game);
                 if (fm_ptr && (size_t)fm_ptr + sizeof(PszFieldMapState) <= m->size) {
                     PszFieldMapState fm;
@@ -2480,6 +2498,7 @@ u32 w2c_env_psz_host_fs_open(struct w2c_env *env, u32 path_ptr) {
     const char *rel = (const char *)mem_ptr(env, path_ptr);
     if (!rel) return (u32)-1;
     while (*rel == '/') rel++;
+    story_location(&g_office,rel);
     /* Drop-in custom NFTR font override: if {data}/font.nftr exists, serve it in place of ROM .NFTR (#87) */
     {
         size_t rlen = strlen(rel);
@@ -3978,6 +3997,13 @@ int psz_app_main(int argc, char **argv) {
         {
             const char *pref_drv = psz_gpu_preferred_sdl_driver(env.gpu_backend);
             if (pref_drv) SDL_SetHint(SDL_HINT_RENDER_DRIVER, pref_drv);
+#if defined(__APPLE__) && defined(SDL_HINT_RENDER_BATCHING)
+            /* Selecting Metal explicitly disables SDL's default batching.
+             * The UI draws each bitmap glyph as many small rectangles.
+             * Only SDL touches the presenter, so queue them until present. */
+            if (pref_drv && strcmp(pref_drv, "metal") == 0)
+                SDL_SetHint(SDL_HINT_RENDER_BATCHING, "1");
+#endif
         }
         env.ren = SDL_CreateRenderer(env.win, -1, SDL_RENDERER_ACCELERATED | SDL_RENDERER_PRESENTVSYNC);
         if (!env.ren) {
@@ -4167,11 +4193,12 @@ int psz_app_main(int argc, char **argv) {
         return load_rc;
     }
 
+    if (!headless) office_init(&g_office, env.data_dir);
     u32 patched = w2c_psz__game_psz_port_apply_relocs(game);
     HOST_LOG("[host] Runtime relocator patched %u internal data/vtable/dispatch pointers.\n", patched);
     env.arm9_arena_ptr = w2c_psz__game_psz_port_arena_ptr(game, 0);
 
-    rl_ach_set_info("psz-decomp", "0.9.3");
+    rl_ach_set_info("psz-decomp", "0.10.0");
     if (rl_ach_init("nds", psz_ach_read_ds_ram, &env)) {
         HOST_LOG("[ach] Connected to RecompLauncher Achievements.\n");
     }
@@ -4190,6 +4217,10 @@ int psz_app_main(int argc, char **argv) {
         int eff_south = (env.verify_mode == 0 && env.confirm_south && env.pad != NULL) ? 1 : 0;
         w2c_psz__game_psz_port_set_control_opts(game, (u32)eff_south, (u32)(env.verify_mode == 0 ? env.live_menu_walk : 0));
     }
+#ifdef PSZ_SAMPLE_MARKET
+    if (env.verify_mode != 6 || !getenv("PSZ_SAMPLE_MAG")) return 1;
+    sample_mag = atoi(getenv("PSZ_SAMPLE_MAG"));
+#endif
     u32 ok = w2c_psz__game_psz_boot_init(game);
     if (env.verify_mode == 18 && (env.chaos_seed != 0u || env.chaos_frames != 0u)) {
         w2c_psz__game_psz_verify_set_chaos(game, env.chaos_seed, env.chaos_frames);
@@ -4209,6 +4240,9 @@ int psz_app_main(int argc, char **argv) {
         if (env.verify_mode != 0) {
             u32 vr = w2c_psz__game_psz_verify_tick(game, (u32)env.verify_mode);
             env.verify_keys = (uint16_t)(vr & 0xffffu);
+#ifdef PSZ_SAMPLE_MARKET
+            env.verify_keys = sample_buttons(game, env.verify_keys);
+#endif
             if (vr & (1u << 16)) env.dbg_one_hit = 1;
             if (vr & (1u << 17)) env.dbg_kill_wave = 1;
             if (vr & (1u << 31)) { env.verify_rc = 0; env.running = 0; }
@@ -4241,6 +4275,7 @@ int psz_app_main(int argc, char **argv) {
             if (env.tex_prompts[pl][ic]) SDL_DestroyTexture(env.tex_prompts[pl][ic]);
         }
     }
+    office_free(&g_office.scene);
     if (env.tex_eng0) SDL_DestroyTexture(env.tex_eng0);
     if (env.tex_eng1) SDL_DestroyTexture(env.tex_eng1);
     if (env.tex_eng1_alpha) SDL_DestroyTexture(env.tex_eng1_alpha);

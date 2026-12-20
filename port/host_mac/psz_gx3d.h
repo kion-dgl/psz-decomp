@@ -785,7 +785,13 @@ static void gx_raster_tri_clipped(const uint8_t *ram, const GxVert *v0, const Gx
 #endif /* PSZ_GX_HW_BACKEND */
 }
 
+#ifdef PSZ_SAMPLE_MARKET
+#include "../office/sample_market.h"
+#endif
 static void gx_submit_tri(const uint8_t *ram, const GxVert *a, const GxVert *b, const GxVert *c) {
+#ifdef PSZ_SAMPLE_MARKET
+    sample_market(ram,a,b,c);
+#endif
     g_gx.dbg_submits++;
     /* Clip against near plane: z + w >= 0 (and w > 0.001) */
     const GxVert *in_v[3] = { a, b, c };

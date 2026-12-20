@@ -99,7 +99,17 @@ typedef struct {
     psz_i32_t      save_page;
     /* Live Message Pack / Info / Quest Stage Notice text (HUD[15] & HUD[16]) — offsets 592..847 (#83) */
     char           msg_text[256];
-} PszFrontendUiState;        /* 848 bytes */
+    /* Append-only extension. ov017 owns the text, active page and reveal timing.
+     * Other hosts can continue to read the original 848-byte prefix. */
+    psz_i32_t story_speaker;
+    psz_i32_t story_position; /* -1 offscreen, 0 right, 1 left, 2 center */
+    psz_i32_t story_visible;  /* number of bytes visible in msg_text */
+    char      story_name[32];
+    psz_i32_t story_between;  /* message window is closed */
+    psz_u32_t story_cast;     /* bit per visible portrait */
+    char story_choices[256]; /* GS 12: newline-separated labels, item_count/cursor select a row */
+    psz_i32_t story_confirmed; /* ov017 accepted the highlighted reply */
+} PszFrontendUiState;
 
 /* Class ID 0..13 metadata (exact NTR-C24E retail ROM ordering) */
 static const char *const k_psz_class_names[14] = {

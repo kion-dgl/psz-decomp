@@ -52,6 +52,14 @@ Where Your Data Is Stored
     - settings.ini         (layout & fullscreen preferences)
     - logs/psz.log         (diagnostic log)
 
+Optional 3D Story Scenes
+------------------------
+  The story and the Guild work with the ROM alone. To enable the 3D scenes,
+  place a locally built office.bin (pack 13) in the data folder above and
+  select single-screen mode. Press S at the Guild counter to visit Dairon.
+  This archive excludes the pack and all retail assets. The source tree's
+  port/office/README.md describes the required inputs and build steps.
+
 Run from Terminal (Optional)
 ----------------------------
   "./Phantasy Star Zero.app/Contents/MacOS/psz-mac" --rom "Phantasy Star 0 (USA).nds"
@@ -59,7 +67,7 @@ Run from Terminal (Optional)
 Optional flags:
   --rom <path> / --game <path>   Explicit path to Phantasy Star 0 (USA).nds
   --data <dir>                   Override data directory (saves, settings, logs)
-  --layout vertical|horizontal   Dual-screen layout (default: vertical)
+  --layout single|vertical|horizontal   Screen layout (default: single)
   --scale <1..4>                 Internal 3D resolution scale: 1x..4x (default: 2)
   --fullscreen / --windowed      Start in fullscreen or windowed mode
 
