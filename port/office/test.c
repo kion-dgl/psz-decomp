@@ -507,6 +507,35 @@ static void landing_page(SDL_Rect vp,const char *line,int beat) {
     assert(office.actors[0]==1 && !office.actors[1] && office.handoff==HANDOFF_ARMED);
 }
 
+static void test_landing_steps(int sideways,float dx,float dz) {
+    float angle=1.06f+landing_stance(&office.scene), sn=sinf(angle), cs=cosf(angle);
+    float last_x[2]={0},last_z[2]={0},last_y[2]={0};
+    int lifts[2]={0};
+    for (int frame=0;frame<=120;frame++) {
+        LandingSteps feet={.blend=1,.cast_cos=1};
+        float root=landing_walk(&feet,frame/120.f,sideways,dx,dz,angle);
+        assert(feet.dy[0]==0 || feet.dy[1]==0);
+        for (int i=0;i<2;i++) {
+            /* An airborne source sample must not pull a planted sole
+             * off the ground or slide it as Sarisa passes over it. */
+            float sole[]={i?.1f:-.1f,0,0}, x=.12f,y=.32f,z=-.22f;
+            landing_pose(&feet,sole,&x,&y,&z);
+            x-=sole[0];
+            float wx=root*dx+cs*x+sn*z, wz=root*dz+cs*z-sn*x;
+            assert(y>=0 && y<=.13f);
+            if (!y && !last_y[i]) {
+                assert(fabsf(wx-last_x[i])<.0001f && fabsf(wz-last_z[i])<.0001f);
+            }
+            if (y && !last_y[i]) lifts[i]++;
+            last_x[i]=wx; last_z[i]=wz; last_y[i]=y;
+        }
+    }
+    for (int i=0;i<2;i++) {
+        assert(lifts[i]>=2 && !last_y[i]);
+        assert(fabsf(last_x[i]-dx)<.0001f && fabsf(last_z[i]-dz)<.0001f);
+    }
+}
+
 static void test_landing(SDL_Rect vp) {
     story_location(&office,"event/script/st01h_ev06.zbb");
     story_location(&office,"event/background/b10.ntft");
@@ -515,6 +544,8 @@ static void test_landing(SDL_Rect vp) {
         assert(!office.backdrop && !office.landing);
         return;
     }
+    test_landing_steps(0,1.67f,1.39f);
+    test_landing_steps(1,-.53f,.36f);
     fe=(PszFrontendUiState){.gs=12,.cc_mag_col=-1};
     landing_page(vp,"Rrrngh... Whew!",LAND_IMPACT);
     OfficeCamera camera=office.scene.cam;
@@ -530,7 +561,9 @@ static void test_landing(SDL_Rect vp) {
     landing_page(vp,"",LAND_APPROACH);
     story_location(&office,"event/event/event.dscse");
     story_location(&office,"event/event/e12.ntft");
-    ticks+=3000;
+    ticks+=750;
+    landing_page(vp,"",LAND_APPROACH);
+    ticks+=2250;
     landing_page(vp,"A human?",LAND_CHECK);
     landing_page(vp,"A-ha! Techniques!",LAND_PREPARE);
     landing_page(vp,"Aaand, Resta!",LAND_RESTA);
@@ -547,7 +580,9 @@ static void test_landing(SDL_Rect vp) {
     landing_page(vp,"When you get up...",LAND_WAIT);
     landing_page(vp,"",LAND_WAKE);
     story_location(&office,"event/background/b10.ntft");
-    ticks+=1700;
+    ticks+=650;
+    landing_page(vp,"",LAND_WAKE);
+    ticks+=1050;
     landing_page(vp,"Eeeeek!",LAND_JUMP);
     ticks+=610;
     landing_page(vp,"I'm sorryyy!",LAND_SORRY);

@@ -126,8 +126,9 @@ use the same fade into gameplay as the city introductions.
 
 At the Valley checkpoint, `st01h_ev06` keeps the field camera through
 Sarisa's illustrated close-up (`e12`). The blast knocks the hunter down.
-Sarisa runs over, checks on the hunter, casts Resta and bolts when they
-wake up. `../host_mac/psz_story_landing.h` follows the US dialogue and
+Sarisa walks over, plants her feet to cast Resta, then steps aside as
+the hunter wakes up. She jumps back and bolts, kicking up dust.
+`../host_mac/psz_story_landing.h` follows the US dialogue and
 the pauses between pages. Resta is a story effect and leaves HP and PP
 unchanged. Other uses of the illustration stay with the original game.
 

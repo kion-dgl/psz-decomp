@@ -243,8 +243,12 @@ static void office_triangle(OfficeScene *s, const OfficeMesh *m, OfficeVertex a,
     }
 }
 
-static void office_draw_skinned(OfficeScene *s, int id, float x,float y,float z,
-                                float angle, int action, float cycle, const uint32_t *skin) {
+/* A directed scene can layer a pose on the interpolated clip, in model
+ * space. The first idle sample provides a stable reference for each vertex. */
+typedef void (*OfficePoseFn)(const void *,const float *,float *,float *,float *);
+static void office_draw_posed(OfficeScene *s, int id, float x,float y,float z,
+                              float angle, int action, float cycle, const uint32_t *skin,
+                              OfficePoseFn pose, const void *context) {
     int detached=id==OGI_HEAD || id==OGI_BODY, head=id==OGI_HEAD;
     if (detached) {
         id=22;
@@ -305,6 +309,7 @@ static void office_draw_skinned(OfficeScene *s, int id, float x,float y,float z,
         float f=t-floorf(t);
         for (uint32_t i=0;i<m->n;i++,p+=3,q+=3) {
             float px=p[0]+(q[0]-p[0])*f, py=p[1]+(q[1]-p[1])*f, pz=p[2]+(q[2]-p[2])*f;
+            if (pose) pose(context,m->xyz+3*i,&px,&py,&pz);
             uint32_t rgb=m->rgb[i];
             if (gesture && (rgb>>24)) {
                 float weight=(rgb>>24)/255.f;
@@ -332,6 +337,11 @@ static void office_draw_skinned(OfficeScene *s, int id, float x,float y,float z,
             office_triangle(s,m,s->vertices[idx[0]],s->vertices[idx[1]],s->vertices[idx[2]]);
         }
     }
+}
+
+static void office_draw_skinned(OfficeScene *s,int id,float x,float y,float z,
+                                float angle,int action,float cycle,const uint32_t *skin) {
+    office_draw_posed(s,id,x,y,z,angle,action,cycle,skin,NULL,NULL);
 }
 
 static void office_draw_mesh(OfficeScene *s,int id,float x,float y,float z,

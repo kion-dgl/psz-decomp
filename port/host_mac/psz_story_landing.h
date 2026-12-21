@@ -42,6 +42,78 @@ static float landing_ease(float t) {
     return t*t*(3-2*t);
 }
 
+typedef struct {
+    float dx[2],dy[2],dz[2]; /* boot offsets relative to the moving hips */
+    float blend;
+    float cast_cos,cast_sin;
+} LandingSteps;
+
+/* The ROM city idle turns 45 degrees to one side. Authored packs use a
+ * forward idle. Measure the line across the cuffs in the reference pose
+ * so the walk faces down the path with either set of samples. */
+static float landing_stance(const OfficeScene *s) {
+    for (int k=0;k<s->count;k++) {
+        const OfficeMesh *m=&s->meshes[k];
+        if (m->id!=17) continue;
+        float xx_zz=0,xz=0;
+        for (uint32_t i=0;i<m->n;i++) {
+            const float *v=m->xyz+3*i;
+            if (v[1]<.60f || v[1]>1.03f || v[0]*v[0]+v[2]*v[2]<.24f*.24f) continue;
+            xx_zz+=v[0]*v[0]-v[2]*v[2];
+            xz+=v[0]*v[2];
+        }
+        if (xz || xx_zz) return .5f*atan2f(2*xz,xx_zz);
+    }
+    return 0;
+}
+
+/* During each stride one boot holds its world position. The other passes
+ * it, with half strides at either end so both feet start and finish level.
+ * For a sidestep the trailing boot closes before the lead boot moves again. */
+static float landing_walk(LandingSteps *feet,float u,int sideways,float dx,float dz,float angle) {
+    int count=sideways?4:5;
+    float time=SDL_clamp(u,0.f,1.f)*count;
+    int step=SDL_min((int)time,count-1), swing=step%2;
+    float t=time-step, arc=4*t*(1-t), plant, from, to, root;
+    if (sideways) {
+        from=(step/2)*.5f;
+        to=from+.5f;
+        plant=swing?to:from;
+        root=(step+t)/count;
+    } else {
+        plant=step*.25f;
+        from=SDL_max(0.f,plant-.25f);
+        to=SDL_min(1.f,plant+.25f);
+        root=step==0?.125f*t*t:step==4?1-.125f*(1-t)*(1-t):(step+t-.5f)*.25f;
+    }
+    float forward=dx*sinf(angle)+dz*cosf(angle), side=dx*cosf(angle)-dz*sinf(angle);
+    for (int i=0;i<2;i++) {
+        float pos=i==swing?from+(to-from)*landing_ease(t):plant;
+        feet->dx[i]=side*(pos-root);
+        feet->dz[i]=forward*(pos-root);
+        feet->dy[i]=i==swing?arc*(sideways?.08f:.12f):0;
+    }
+    return root;
+}
+
+/* Sarisa's idle stance is turned slightly across the model axes. Split
+ * her legs in that stance, then blend through the knees to the moving
+ * torso. The baked bow tips the entire body, including the soles. */
+static void landing_pose(const void *context,const float *idle,float *x,float *y,float *z) {
+    const LandingSteps *feet=context;
+    int leg=idle[0]+idle[2]>0;
+    float upper=landing_ease((idle[1]-.40f)/.24f)*feet->blend;
+    float boot=1-landing_ease((idle[1]-.18f)/.52f);
+    float knee=1-fabsf(2*boot-1);
+    /* The technique already faces forward. Keep its aim independent of
+     * the idle correction while the boots stay in the same stance. */
+    float px=feet->cast_cos*(*x)-feet->cast_sin*(*z);
+    float pz=feet->cast_cos*(*z)+feet->cast_sin*(*x);
+    *x=idle[0]+(px-idle[0])*upper+boot*feet->dx[leg];
+    *y=idle[1]+(*y-idle[1])*upper+boot*feet->dy[leg];
+    *z=idle[2]+(pz-idle[2])*upper+boot*feet->dz[leg]+knee*feet->dy[leg];
+}
+
 /* Screen-facing particles in the field depth buffer. A bright core and
  * narrow outline keep the shapes readable at the game's pixel scale. */
 enum { PARTICLE_DUST, PARTICLE_SPARK, PARTICLE_SNOW, PARTICLE_SMOKE };
@@ -128,25 +200,30 @@ static void story_landing(PszOffice *o,SDL_Renderer *r,SDL_Rect vp,
     story_player(s,fe,px,0,0,yaw,rise>=1?HUNTER_IDLE:rise>0?MOTION_RISE:MOTION_FALL,
                  rise>=1?clock*.5f:rise>0?rise:fall);
 
-    float x=-.58f,z=-.91f,angle=.93f,y=0,phase=clock*.51f;
+    float stance=landing_stance(s);
+    float x=-.58f,z=-.91f,angle=1.06f+stance,y=0,phase=clock*.51f;
+    LandingSteps feet={.blend=1,.cast_cos=1};
     int motion=MOTION_IDLE;
     if (beat<=LAND_NOTICE) {
         x=-2.25f; z=-2.30f;
         if (beat==LAND_IMPACT) {
             motion=MOTION_LEAN;
             phase=1-landing_ease((t-.28f)/.76f);
-            angle=-.23f;
+            angle=stance-.23f;
         } else if (beat==LAND_LOOK) {
-            angle=-.23f-.91f*landing_ease(t/1.65f)+1.35f*landing_ease((t-2)/2.4f);
-        } else angle=.21f+.68f*landing_ease(t/.39f);
+            angle=stance-.23f-.91f*landing_ease(t/1.65f)+1.35f*landing_ease((t-2)/2.4f);
+        } else angle=stance+.21f+.85f*landing_ease(t/.39f);
     } else if (beat==LAND_APPROACH) {
-        float run=SDL_clamp(t/1.15f,0.f,1.f);
-        x-=1.67f*(1-run); z-=1.39f*(1-run);
-        if (run<1) { motion=MOTION_RUN; phase=run*2; }
-        else {
+        float walk=t/1.5f;
+        if (walk<1) {
+            float progress=landing_walk(&feet,walk,0,1.67f,1.39f,angle);
+            x-=1.67f*(1-progress); z-=1.39f*(1-progress);
+            motion=MOTION_ACTION; phase=walk*2.5f;
+            feet.blend=.38f*landing_ease(walk*8)*landing_ease((1-walk)*8);
+        } else {
             motion=MOTION_LEAN;
             float glance=landing_ease((t-3.3f)/.8f)-landing_ease((t-4.7f)/1.4f);
-            phase=landing_ease((t-1.15f)/1.12f)-.89f*glance;
+            phase=landing_ease((t-1.5f)/1.12f)-.89f*glance;
             angle-=1.45f*glance;
         }
     } else if (beat==LAND_CHECK || beat==LAND_PANIC || beat==LAND_PREPARE) {
@@ -155,16 +232,21 @@ static void story_landing(PszOffice *o,SDL_Renderer *r,SDL_Rect vp,
         if (beat==LAND_PANIC) phase=1-.92f*landing_ease(t/.35f)+.76f*landing_ease((t-.52f)/.51f);
         if (beat==LAND_PREPARE) phase=.84f*(1-landing_ease(t/.4f));
     } else if (beat==LAND_RESTA) {
-        if (t<1.03f) { motion=MOTION_CAST; phase=landing_ease(t/1.03f); }
+        if (t<1.03f) {
+            motion=MOTION_CAST; phase=landing_ease(t/1.03f);
+            feet.blend=landing_ease(t/.13f)*landing_ease((1.03f-t)/.16f);
+            feet.cast_cos=cosf(stance);
+            feet.cast_sin=sinf(stance);
+        }
     } else if (beat<=LAND_WAIT) {
         motion=MOTION_LEAN;
         phase=beat==LAND_RELIEF?.6f*landing_ease(t/.86f):.6f;
     } else if (beat==LAND_WAKE) {
-        float step=landing_ease((t-.32f)/.7f);
+        float step=landing_walk(&feet,(t-.23f)/1.02f,1,-.53f,.36f,angle);
         x-=step*.53f; z+=step*.36f;
         motion=MOTION_LEAN; phase=.6f*(1-step);
     } else {
-        x=-1.11f; z=-.55f; angle=1.1f;
+        x=-1.11f; z=-.55f;
         if (beat==LAND_JUMP) {
             float u=SDL_min(t/.44f,1.f);
             y=1.39f*u*(1-u);
@@ -175,12 +257,19 @@ static void story_landing(PszOffice *o,SDL_Renderer *r,SDL_Rect vp,
         } else {
             float d=landing_dash(t);
             x-=.55f+d; z-=.48f*d;
-            angle+=3.15f*landing_ease(t/.21f);
-            motion=MOTION_RUN; phase=t*3.2f;
+            float turn=landing_ease(t/.32f);
+            angle+=(4.27f-angle)*turn;
+            if (d>0) {
+                motion=MOTION_RUN;
+                phase=(t-.32f)*3.2f;
+            } else {
+                motion=MOTION_LEAN;
+                phase=.28f*turn;
+            }
         }
     }
     office_shadow(s,x,0,z);
-    office_draw_mesh(s,17,x,y,z,angle,motion,phase);
+    office_draw_posed(s,17,x,y,z,angle,motion,phase,NULL,motion==MOTION_RUN?NULL:landing_pose,&feet);
     if (impact<1.2f) {
         for (int i=0;i<13;i++) {
             float a=i*.48332f, radius=.34f+1.9f*impact;
