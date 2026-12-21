@@ -827,10 +827,16 @@ def main(argv=None):
     if any(a in ("--tree", "--diff", "-h", "--help") or a.startswith("--tree=") for a in args):
         return _run_debt_cli(args)
     if args:
-        files = [pathlib.Path(a) for a in args]
+        files = []
+        for a in args:
+            p = pathlib.Path(a)
+            if p.is_dir():
+                files.extend(sorted(p.rglob("FUN_*.c")))
+            else:
+                files.append(p)
     else:
-        rd = pathlib.Path(__file__).resolve().parent.parent.parent / "src-readable" / "arm9"
-        files = sorted(rd.glob("FUN_*.c"))
+        sr = pathlib.Path(__file__).resolve().parent.parent.parent / "src-readable"
+        files = sorted(sr.glob("arm9/FUN_*.c")) + sorted(sr.glob("ov*/FUN_*.c"))
     fail = False
     for f in files:
         text = f.read_text(encoding="utf-8")

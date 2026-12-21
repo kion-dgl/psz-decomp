@@ -35,7 +35,9 @@ MW = (pathlib.Path(os.environ["MWCCARM_DIR"]).expanduser().resolve()
       else REPO / "tools" / "mwccarm")
 MW_FROM_ENV = bool(os.environ.get("MWCCARM_DIR"))
 LICENSE = MW / "license.dat"
-DSD_EXTRACT = REPO / "assets" / "extracted"
+DSD_EXTRACT = (pathlib.Path(os.environ["PSZ_EXTRACT_DIR"]).expanduser().resolve()
+               if os.environ.get("PSZ_EXTRACT_DIR")
+               else REPO / "assets" / "extracted")
 
 # Module name -> (bin path relative to assets/extracted/, base RAM address).
 # Derived from the dsd extraction of Phantasy Star 0 (USA, C24E):
