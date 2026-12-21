@@ -482,16 +482,20 @@ void FUN_overlay_4__02121a18(u8 *self) {
     *(s32 *)(self + 0x158) = 3;
     for (i = 0; i < 9; i++) {
         u8 *dst = self + 0xa4 + i * 20;
-        if (i < 2) {
-            FUN_overlay_4__02121974(dst, tbl + i * 20);
+        if (i == 0) {
+            /* Row 0: Save */
+            FUN_overlay_4__02121974(dst, tbl + 0);
             if (*(u32 *)dst == 11u && !FUN_overlay_4__02121abc(self)) {
                 *(u16 *)(dst + 12) = 0x2bu;
             }
-        } else if (i == 2) {
-            /* Port Options (Camera, Controls & Display) entry under Start -> System */
+        } else if (i == 1) {
+            /* Row 1: Options directly under Save (#106) */
             FUN_overlay_4__02121974(dst, tbl + 20);
             *(u32 *)dst = 13u;
             *(u16 *)(dst + 12) = 0x27u; /* System gear/label glyph for dual-screen DS view */
+        } else if (i == 2) {
+            /* Row 2: Quit / Return to Title */
+            FUN_overlay_4__02121974(dst, tbl + 20);
         } else {
             FUN_overlay_4__0212058c(dst);
         }

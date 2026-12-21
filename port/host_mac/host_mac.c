@@ -184,6 +184,10 @@ struct w2c_env {
     int fullscreen;
     int res_scale;        /* 1..6 internal 3D resolution scale (default 2 = HD, #85) */
     int fps_mode;         /* 30 (classic DS) or 60 (interpolated 60 FPS at 1.0x speed) */
+    int show_fps;         /* 1 = show live FPS counter pill overlay (#106) */
+    uint64_t fps_win_t0;  /* Performance counter timestamp at start of FPS window */
+    uint32_t fps_win_frames;
+    uint32_t fps_tenths;  /* Measured FPS * 10 */
     int gpu_backend;      /* PSZ_GPU_AUTO / D3D11 / D3D12 / VULKAN / OPENGL / METAL / SOFTWARE */
     int font_mode;        /* 0 = Classic DS NFTR, 1 = Clean Sans-Serif (OCR / MORT) (#87) */
     int audio_muted;      /* 0 = sound on, 1 = muted */
@@ -1472,6 +1476,7 @@ static void open_ingame_setup_overlay(struct w2c_env *env) {
     st.cam_rstick_sens = env->cam_rstick_sens;
     st.res_scale = env->res_scale;
     st.fps_mode = env->fps_mode;
+    st.show_fps = env->show_fps;
     st.gpu_backend = env->gpu_backend;
     st.font_mode = env->font_mode;
     st.skip_intro = env->skip_intro;
@@ -1507,6 +1512,7 @@ static void open_ingame_setup_overlay(struct w2c_env *env) {
     }
     env->res_scale = st.res_scale;
     env->fps_mode = st.fps_mode;
+    env->show_fps = st.show_fps;
     env->gpu_backend = st.gpu_backend;
     env->font_mode = st.font_mode;
     env->skip_intro = st.skip_intro;
@@ -1588,31 +1594,35 @@ static void trigger_desktop_option_row(struct w2c_env *env, int row, int dir, in
         update_window_title(env);
         save_settings_ini(env);
         break;
-    case 8: /* Graphics API */
+    case 8: /* FPS Counter (#106) */
+        env->show_fps = !env->show_fps;
+        save_settings_ini(env);
+        break;
+    case 9: /* Graphics API */
         env->gpu_backend = psz_gpu_cycle_option(env->gpu_backend, dir);
         psz_gpu_init_backend(env->gpu_backend, 0);
         update_window_title(env);
         save_settings_ini(env);
         break;
-    case 9: /* Text Font (#87) */
+    case 10: /* Text Font (#87) */
         env->font_mode = !env->font_mode;
         save_settings_ini(env);
         break;
-    case 10: /* Screen Layout */
+    case 11: /* Screen Layout */
         env->screen_mode = (env->screen_mode + dir + 3) % 3;
         apply_window_layout(env);
         sync_gx_and_textures(env);
         update_window_title(env);
         save_settings_ini(env);
         break;
-    case 11: /* Aspect Ratio */
+    case 12: /* Aspect Ratio */
         env->aspect_mode = (env->aspect_mode + dir + 5) % 5;
         apply_window_layout(env);
         sync_gx_and_textures(env);
         update_window_title(env);
         save_settings_ini(env);
         break;
-    case 12: /* Return to Select File */
+    case 13: /* Return to Select File */
         if (is_accept) env->opt_exit_frames = 6;
         break;
     default:
@@ -1674,8 +1684,8 @@ static void pump_input_and_render(struct w2c_env *env) {
                 SDL_Keycode sym = ev.key.keysym.sym;
                 SDL_Keymod mod = ev.key.keysym.mod;
                 if (env->screen_mode == PSZ_LAYOUT_SINGLE && !env->single_swap && env->last_fe_gs == 10 && !ev.key.repeat) {
-                    if (sym == SDLK_UP) { env->opt_cursor = (env->opt_cursor + 12) % 13; continue; }
-                    if (sym == SDLK_DOWN) { env->opt_cursor = (env->opt_cursor + 1) % 13; continue; }
+                    if (sym == SDLK_UP) { env->opt_cursor = (env->opt_cursor + 13) % 14; continue; }
+                    if (sym == SDLK_DOWN) { env->opt_cursor = (env->opt_cursor + 1) % 14; continue; }
                     if (sym == SDLK_LEFT) { trigger_desktop_option_row(env, env->opt_cursor, -1, 0); continue; }
                     if (sym == SDLK_RIGHT) { trigger_desktop_option_row(env, env->opt_cursor, 1, 0); continue; }
                     if (sym == SDLK_z || sym == SDLK_RETURN || sym == SDLK_SPACE) {
@@ -1710,10 +1720,6 @@ static void pump_input_and_render(struct w2c_env *env) {
                              psz_aspect_label(env->aspect_mode), g_gx.w, g_gx.h);
                 } else if (sym == SDLK_TAB && env->screen_mode == PSZ_LAYOUT_SINGLE) {
                     env->single_swap = !env->single_swap;
-                } else if (sym == SDLK_h && !(mod & (KMOD_CTRL | KMOD_GUI | KMOD_ALT)) &&
-                           env->screen_mode == PSZ_LAYOUT_SINGLE) {
-                    env->hud_prompts = !env->hud_prompts;
-                    save_settings_ini(env);
                 } else if (sym == SDLK_F6 || (!env->debug_hotkeys && sym == SDLK_F3)) {
                     env->res_scale = (env->res_scale % GX_MAX_SCALE) + 1;
                     sync_gx_and_textures(env);
@@ -1762,8 +1768,8 @@ static void pump_input_and_render(struct w2c_env *env) {
                 if (env->screen_mode == PSZ_LAYOUT_SINGLE && !env->single_swap && env->last_fe_gs == 10) {
                     int ok_btn   = env->confirm_south ? SDL_CONTROLLER_BUTTON_A : SDL_CONTROLLER_BUTTON_B;
                     int back_btn = env->confirm_south ? SDL_CONTROLLER_BUTTON_B : SDL_CONTROLLER_BUTTON_A;
-                    if (cb == SDL_CONTROLLER_BUTTON_DPAD_UP) { env->opt_cursor = (env->opt_cursor + 12) % 13; continue; }
-                    if (cb == SDL_CONTROLLER_BUTTON_DPAD_DOWN) { env->opt_cursor = (env->opt_cursor + 1) % 13; continue; }
+                    if (cb == SDL_CONTROLLER_BUTTON_DPAD_UP) { env->opt_cursor = (env->opt_cursor + 13) % 14; continue; }
+                    if (cb == SDL_CONTROLLER_BUTTON_DPAD_DOWN) { env->opt_cursor = (env->opt_cursor + 1) % 14; continue; }
                     if (cb == SDL_CONTROLLER_BUTTON_DPAD_LEFT) { trigger_desktop_option_row(env, env->opt_cursor, -1, 0); continue; }
                     if (cb == SDL_CONTROLLER_BUTTON_DPAD_RIGHT) { trigger_desktop_option_row(env, env->opt_cursor, 1, 0); continue; }
                     if (cb == ok_btn) { trigger_desktop_option_row(env, env->opt_cursor, 1, 1); continue; }
@@ -1780,9 +1786,6 @@ static void pump_input_and_render(struct w2c_env *env) {
                 }
                 if (cb == SDL_CONTROLLER_BUTTON_RIGHTSTICK && env->screen_mode == PSZ_LAYOUT_SINGLE) {
                     env->single_swap = !env->single_swap;
-                } else if (cb == SDL_CONTROLLER_BUTTON_LEFTSTICK && env->screen_mode == PSZ_LAYOUT_SINGLE) {
-                    env->hud_prompts = !env->hud_prompts;
-                    save_settings_ini(env);
                 } else if (cb == SDL_CONTROLLER_BUTTON_GUIDE) {
                     open_ingame_setup_overlay(env);
                     break;
@@ -1883,8 +1886,8 @@ static void pump_input_and_render(struct w2c_env *env) {
                 static uint32_t s_opt_stick_ms = 0;
                 uint32_t now_ms = SDL_GetTicks();
                 if (now_ms - s_opt_stick_ms > 180) {
-                    if (ly < -60) { env->opt_cursor = (env->opt_cursor + 12) % 13; s_opt_stick_ms = now_ms; }
-                    else if (ly > 60) { env->opt_cursor = (env->opt_cursor + 1) % 13; s_opt_stick_ms = now_ms; }
+                    if (ly < -60) { env->opt_cursor = (env->opt_cursor + 13) % 14; s_opt_stick_ms = now_ms; }
+                    else if (ly > 60) { env->opt_cursor = (env->opt_cursor + 1) % 14; s_opt_stick_ms = now_ms; }
                     else if (lx < -60) { trigger_desktop_option_row(env, env->opt_cursor, -1, 0); s_opt_stick_ms = now_ms; }
                     else if (lx > 60) { trigger_desktop_option_row(env, env->opt_cursor, 1, 0); s_opt_stick_ms = now_ms; }
                 }
@@ -2123,16 +2126,28 @@ static void pump_input_and_render(struct w2c_env *env) {
                     psz_draw_desktop_options(env->ren, r_main, env->tex_prompts, plat,
                                              env->confirm_south, env->live_menu_walk, env->opt_cursor,
                                              env->screen_mode, env->aspect_mode, env->controller_style,
-                                             env->res_scale, env->fps_mode, env->gpu_backend, env->font_mode,
-                                             env->skip_intro, env->cam_auto_follow, env->cam_rstick_sens,
-                                             psz_gpu_active_tag());
+                                             env->res_scale, env->fps_mode, env->show_fps, env->gpu_backend,
+                                             env->font_mode, env->skip_intro, env->cam_auto_follow,
+                                             env->cam_rstick_sens, psz_gpu_active_tag());
                     env->rect_bot = r_main;
                 } else if (cur_gs == 8) {
-                    /* Adapted psz-godot ShopScreen (GS 8): Left Menu Panel + Right-Top DetailPanel + Right-Bottom Portrait */
-                    int mx, my, mw, mh;
-                    psz_shop_menu_rect_in(r_main.x, r_main.y, r_main.w, r_main.h, &mx, &my, &mw, &mh);
-                    env->rect_bot = (SDL_Rect){ mx, my, mw, mh };
-                    psz_draw_desktop_shop_chrome(env->ren, r_main, env->tex_prompts, plat, env->confirm_south, &fe, &g_mac_shop_ui);
+                    if (g_mac_shop_ui.active && g_mac_shop_ui.view_mode > 0) {
+                        /* Adapted psz-godot ShopScreen (GS 8): Left Menu Panel + Right-Top DetailPanel + Right-Bottom Portrait */
+                        int mx, my, mw, mh;
+                        psz_shop_menu_rect_in(r_main.x, r_main.y, r_main.w, r_main.h, &mx, &my, &mw, &mh);
+                        env->rect_bot = (SDL_Rect){ mx, my, mw, mh };
+                        psz_draw_desktop_shop_chrome(env->ren, r_main, env->tex_prompts, plat, env->confirm_south, &fe, &g_mac_shop_ui);
+                    } else {
+                        /* Retail DS touch-driven GS 8 facilities (Password/Vending Machine, Title Collector, etc., #101):
+                         * show full interactive DS sub-screen centered over dimmed backdrop so touch/d-pad work directly! */
+                        SDL_Rect r_sub = fit_aspect_rect(ww, wh, DS_W, DS_H);
+                        env->rect_bot = r_sub;
+                        SDL_SetRenderDrawBlendMode(env->ren, SDL_BLENDMODE_BLEND);
+                        SDL_SetRenderDrawColor(env->ren, 4, 8, 18, 175);
+                        SDL_Rect full = { 0, 0, ww, wh };
+                        SDL_RenderFillRect(env->ren, &full);
+                        SDL_RenderCopy(env->ren, env->tex_eng1, NULL, &r_sub);
+                    }
                 } else if (cur_gs == 12) {
                     /* Story Visual Novel Cutscenes: Top screen ONLY + sleek CC0 Skip/Log corner prompts */
                     env->rect_bot = r_main;
@@ -2158,9 +2173,9 @@ static void pump_input_and_render(struct w2c_env *env) {
                         SDL_RenderCopy(env->ren, env->tex_eng1_alpha, NULL, &r_sub);
                     } else {
                         env->rect_bot = r_main;
-                        if (cur_gs == 1 && env->hud_prompts && env->tex_eng1_alpha) {
-                            /* Adapt official live DS Engine B HUD[0] widgets (HP/PP/PB, Action Palette, Radar)
-                             * with pixel-exact 45-deg notched polygon masks onto the 16:9 corners! */
+                        if (cur_gs == 1 && env->tex_eng1_alpha) {
+                            /* Always draw core gameplay HUD (HP/PP/PB, Action Palette, Radar, Party, Target, Name)
+                             * even if hud_prompts is OFF in settings.ini (#96); hud_prompts only gates button badges! */
                             static uint32_t hud_masked[DS_W * DS_H];
                             psz_extract_eng1_hud_widgets(env->fb_bot, hud_masked);
                             SDL_UpdateTexture(env->tex_eng1_alpha, NULL, hud_masked, DS_W * (int)sizeof(uint32_t));
@@ -2212,8 +2227,10 @@ static void pump_input_and_render(struct w2c_env *env) {
                                 SDL_RenderDrawRect(env->ren, &sbg);
                                 psz_ui_draw_text(env->ren, sx + pad_x, sy + (sh - 7 * ts) / 2, ts, 240, 248, 255, 255, pname);
                             }
-                            int ctx_act = (fe.pal_page == 0 && (fe.pal_slots[0] == 0 || fe.pal_slots[1] == 0)) ? 1 : 0;
-                            psz_draw_desktop_palette_badges(env->ren, r_main, env->tex_prompts, plat, fe.pal_page == 1 ? 1 : 0, ctx_act);
+                            if (env->hud_prompts) {
+                                int ctx_act = (fe.pal_page == 0 && (fe.pal_slots[0] == 0 || fe.pal_slots[1] == 0)) ? 1 : 0;
+                                psz_draw_desktop_palette_badges(env->ren, r_main, env->tex_prompts, plat, fe.pal_page == 1 ? 1 : 0, ctx_act);
+                            }
                         }
                     }
                 }
@@ -2252,6 +2269,42 @@ static void pump_input_and_render(struct w2c_env *env) {
                         psz_draw_desktop_field_map(env->ren, area, &fm,
                                                    is_single ? env->tex_eng1_alpha : NULL, is_single);
                     }
+                }
+            }
+            /* Optional live FPS counter overlay (#106) */
+            {
+                uint64_t now_pc = SDL_GetPerformanceCounter();
+                uint64_t freq = SDL_GetPerformanceFrequency();
+                env->fps_win_frames++;
+                if (env->fps_win_t0 == 0) {
+                    env->fps_win_t0 = now_pc;
+                } else if (freq > 0 && (now_pc - env->fps_win_t0) >= (freq / 4u)) {
+                    uint64_t span = now_pc - env->fps_win_t0;
+                    env->fps_tenths = (uint32_t)(((uint64_t)env->fps_win_frames * 10ULL * freq) / span);
+                    env->fps_win_t0 = now_pc;
+                    env->fps_win_frames = 0;
+                }
+                if (env->show_fps) {
+                    char ftxt[64];
+                    snprintf(ftxt, sizeof(ftxt), "%u.%u FPS  [%s %dX]",
+                             env->fps_tenths / 10u, env->fps_tenths % 10u,
+                             psz_gpu_active_tag(), env->res_scale);
+                    int ts = (wh >= 900) ? 2 : 1;
+                    int tw = psz_ui_text_width(ftxt, ts);
+                    int pad_x = 8 * ts;
+                    int pw = tw + pad_x * 2;
+                    int ph = 7 * ts + 8 * ts;
+                    int px = 10;
+                    int py = wh - ph - 10;
+                    if (py < 6) py = 6;
+                    SDL_SetRenderDrawBlendMode(env->ren, SDL_BLENDMODE_BLEND);
+                    SDL_Rect fbg = { px, py, pw, ph };
+                    SDL_SetRenderDrawColor(env->ren, 12, 22, 42, 215);
+                    SDL_RenderFillRect(env->ren, &fbg);
+                    SDL_SetRenderDrawColor(env->ren, 96, 178, 240, 215);
+                    SDL_RenderDrawRect(env->ren, &fbg);
+                    psz_ui_draw_text(env->ren, px + pad_x, py + (ph - 7 * ts) / 2, ts,
+                                     168, 232, 255, 255, ftxt);
                 }
             }
             SDL_RenderPresent(env->ren);
@@ -3174,6 +3227,8 @@ static void load_settings_ini(struct w2c_env *env) {
         } else if (strcasecmp(k, "fps") == 0) {
             int f = atoi(v);
             env->fps_mode = (f >= 60) ? 60 : 30;
+        } else if (strcasecmp(k, "show_fps") == 0) {
+            env->show_fps = (strcasecmp(v, "true") == 0 || strcmp(v, "1") == 0 || strcasecmp(v, "yes") == 0) ? 1 : 0;
         } else if (strcasecmp(k, "renderer") == 0 || strcasecmp(k, "graphics_api") == 0) {
             env->gpu_backend = psz_gpu_id_from_str(v);
         } else if (strcasecmp(k, "font_mode") == 0 || strcasecmp(k, "font") == 0) {
@@ -3221,6 +3276,7 @@ static void save_settings_ini(const struct w2c_env *env) {
     fprintf(f, "fullscreen = %s\n", env->fullscreen ? "true" : "false");
     fprintf(f, "res_scale = %d\n", (env->res_scale >= 1 && env->res_scale <= GX_MAX_SCALE) ? env->res_scale : 2);
     fprintf(f, "fps = %d\n", (env->fps_mode == 60) ? 60 : 30);
+    fprintf(f, "show_fps = %s\n", env->show_fps ? "true" : "false");
     fprintf(f, "renderer = %s\n", psz_gpu_id_to_ini(env->gpu_backend));
     fprintf(f, "font_mode = %s\n", env->font_mode ? "clean" : "classic");
     fprintf(f, "volume = %d\n", (env->audio_vol_pct >= 0 && env->audio_vol_pct <= 100) ? env->audio_vol_pct : 100);
@@ -3752,6 +3808,7 @@ int psz_app_main(int argc, char **argv) {
             else if (strcmp(vm, "v093") == 0) env.verify_mode = 16;
             else if (strcmp(vm, "interactions") == 0) env.verify_mode = 17;
             else if (strcmp(vm, "chaos") == 0) env.verify_mode = 18;
+            else if (strcmp(vm, "soak") == 0) env.verify_mode = 19;
             else { fprintf(stderr, "[host] Unknown --verify suite: %s\n", vm); return 2; }
         } else if (strcmp(argv[i], "--chaos-seed") == 0 && i + 1 < argc) {
             env.chaos_seed = (uint32_t)strtoul(argv[++i], NULL, 0);
@@ -4024,6 +4081,7 @@ int psz_app_main(int argc, char **argv) {
             st.cam_rstick_sens = env.cam_rstick_sens;
             st.res_scale = env.res_scale;
             st.fps_mode = env.fps_mode;
+            st.show_fps = env.show_fps;
             st.gpu_backend = env.gpu_backend;
             st.font_mode = env.font_mode;
             st.skip_intro = env.skip_intro;
@@ -4065,6 +4123,7 @@ int psz_app_main(int argc, char **argv) {
             env.cam_rstick_sens = st.cam_rstick_sens;
             env.res_scale = st.res_scale;
             env.fps_mode = st.fps_mode;
+            env.show_fps = st.show_fps;
             env.gpu_backend = st.gpu_backend;
             env.font_mode = st.font_mode;
             env.skip_intro = st.skip_intro;

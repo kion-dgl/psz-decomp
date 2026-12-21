@@ -143,6 +143,7 @@ typedef struct {
     int cam_rstick_sens;   /* right-stick camera orbit sensitivity % (50..200, default 100) */
     int res_scale;         /* 1..GX_MAX_SCALE */
     int fps_mode;          /* 60 or 30 */
+    int show_fps;          /* 1 = show live FPS counter overlay (#106) */
     int gpu_backend;       /* PSZ_GPU_AUTO / D3D11 / D3D12 / VULKAN / OPENGL / METAL / SOFTWARE */
     int font_mode;         /* 0 = Classic DS NFTR, 1 = Clean Sans-Serif (OCR / MORT) (#87) */
     int skip_intro;        /* 1 = skip boot logos (GS 14) straight to Title Screen */
@@ -321,6 +322,7 @@ static int psz_run_setup_screen(SDL_Window *win, SDL_Renderer *ren, SDL_GameCont
         ROW_CAM_RSTICK_SENS,
         ROW_RES_SCALE,
         ROW_FPS,
+        ROW_SHOW_FPS,
         ROW_GRAPHICS_API,
         ROW_TEXT_FONT,
         ROW_SKIP_INTRO,
@@ -548,6 +550,9 @@ static int psz_run_setup_screen(SDL_Window *win, SDL_Renderer *ren, SDL_GameCont
             case ROW_FPS:
                 st->fps_mode = (st->fps_mode == 60) ? 30 : 60;
                 break;
+            case ROW_SHOW_FPS:
+                st->show_fps = !st->show_fps;
+                break;
             case ROW_GRAPHICS_API:
                 st->gpu_backend = psz_gpu_cycle_option(st->gpu_backend, dir);
                 break;
@@ -672,7 +677,7 @@ static int psz_run_setup_screen(SDL_Window *win, SDL_Renderer *ren, SDL_GameCont
                 snprintf(val_buf, sizeof(val_buf), "< %s >", psz_aspect_label(st->aspect_mode));
                 break;
             case ROW_HUD_PROMPTS:
-                lbl = "SINGLE-SCREEN HUD";
+                lbl = "BUTTON PROMPT BADGES";
                 snprintf(val_buf, sizeof(val_buf), "< %s >", st->hud_prompts ? "ON (NATIVE PROMPTS)" : "OFF (CLEAN)");
                 break;
             case ROW_CTRL_STYLE:
@@ -708,6 +713,10 @@ static int psz_run_setup_screen(SDL_Window *win, SDL_Renderer *ren, SDL_GameCont
             case ROW_FPS:
                 lbl = "FRAME RATE";
                 snprintf(val_buf, sizeof(val_buf), "< %d FPS >", st->fps_mode == 60 ? 60 : 30);
+                break;
+            case ROW_SHOW_FPS:
+                lbl = "FPS COUNTER";
+                snprintf(val_buf, sizeof(val_buf), "< %s >", st->show_fps ? "ON" : "OFF");
                 break;
             case ROW_GRAPHICS_API:
                 lbl = "GRAPHICS API";

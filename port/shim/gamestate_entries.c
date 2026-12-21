@@ -701,8 +701,21 @@ void *FUN_overlay_14__02121770(u8 *st) {
 }
 
 void FUN_overlay_14__02121268(void) {
+    extern void  FUN_0207820c(void);
+    extern void *FUN_02096488(void);
+    extern void  FUN_02096984(void *);
+    extern void  FUN_02084d98(void);
     int i;
     psz_host_log((u32)(unsigned long)"[GameState 3: ov014 Main Menu] ENTER");
+    /* Reset stale session spawn/quest/party/player-slot state on return to Main Menu /
+     * Character Select so switching or reloading characters (esp. Lv 1) never inherits
+     * a previous character's return-spawn coords or party slots (#96/#98). */
+    FUN_0207820c();
+    {
+        void *nm = FUN_02096488();
+        if (nm) FUN_02096984(nm);
+    }
+    FUN_02084d98();
     ov14_clear_disp_plane(1);
     ov14_clear_disp_plane(2);
     ov14_clear_disp_plane(4);

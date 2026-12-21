@@ -136,6 +136,7 @@ static int       g_swap_xo         = 0; /* 0: Western (X=Confirm+Interact, O=Can
 static int       g_live_menu_walk  = 1; /* 1: PSO/PSU-style left-stick walk while navigating open menus with D-Pad (ON by default) */
 static int       g_cam_auto_follow = 1; /* 1: classic auto-follow behind movement, 0: free manual camera */
 static int       g_cam_rstick_sens = 100; /* 50..200% right-stick orbit speed */
+static int       g_rear_touch_dodge = 1; /* 1: back touchpad left half triggers L2 dodge roll (#103) */
 static int       g_skip_intro      = 0; /* 1: auto-skip GS 14 boot logos straight to Title Screen */
 static int       g_skip_intro_done = 0;
 static int       g_vita_in_game_opt = 0; /* 1: Port Settings overlay opened via TRIANGLE from Start Menu */
@@ -179,6 +180,9 @@ static void vita_cfg_load(void) {
     if ((p = strstr(buf, "cam_rstick_sens=")) != NULL && sscanf(p + 16, "%d", &v) == 1) {
         if (v >= 50 && v <= 200) g_cam_rstick_sens = v;
     }
+    if ((p = strstr(buf, "rear_touch_dodge=")) != NULL && sscanf(p + 17, "%d", &v) == 1) {
+        g_rear_touch_dodge = v ? 1 : 0;
+    }
     if (g_dev_mode) {
         if ((p = strstr(buf, "dev_exp_mult=")) != NULL && sscanf(p + 13, "%d", &v) == 1) {
             if (v == 1 || v == 5 || v == 20 || v == 100) g_dev_exp_mult = v;
@@ -195,17 +199,17 @@ static void vita_cfg_load(void) {
 static void vita_cfg_save(void) {
     SceUID fd = sceIoOpen(PSZ_CFG_PATH, SCE_O_WRONLY | SCE_O_CREAT | SCE_O_TRUNC, 0777);
     if (fd < 0) return;
-    char buf[320];
+    char buf[384];
     int n;
     if (g_dev_mode) {
         n = snprintf(buf, sizeof(buf),
-                     "swap_xo=%d\nlive_menu_walk_v2=%d\nshow_fps=%d\nskip_intro=%d\ncam_auto_follow=%d\ncam_rstick_sens=%d\n"
+                     "swap_xo=%d\nlive_menu_walk_v2=%d\nshow_fps=%d\nskip_intro=%d\ncam_auto_follow=%d\ncam_rstick_sens=%d\nrear_touch_dodge=%d\n"
                      "dev_exp_mult=%d\ndev_god_mode=%d\ndev_inf_pp=%d\n",
-                     g_swap_xo, g_live_menu_walk, g_show_fps, g_skip_intro, g_cam_auto_follow, g_cam_rstick_sens,
+                     g_swap_xo, g_live_menu_walk, g_show_fps, g_skip_intro, g_cam_auto_follow, g_cam_rstick_sens, g_rear_touch_dodge,
                      g_dev_exp_mult, g_dev_god_mode, g_dev_inf_pp);
     } else {
-        n = snprintf(buf, sizeof(buf), "swap_xo=%d\nlive_menu_walk_v2=%d\nshow_fps=%d\nskip_intro=%d\ncam_auto_follow=%d\ncam_rstick_sens=%d\n",
-                     g_swap_xo, g_live_menu_walk, g_show_fps, g_skip_intro, g_cam_auto_follow, g_cam_rstick_sens);
+        n = snprintf(buf, sizeof(buf), "swap_xo=%d\nlive_menu_walk_v2=%d\nshow_fps=%d\nskip_intro=%d\ncam_auto_follow=%d\ncam_rstick_sens=%d\nrear_touch_dodge=%d\n",
+                     g_swap_xo, g_live_menu_walk, g_show_fps, g_skip_intro, g_cam_auto_follow, g_cam_rstick_sens, g_rear_touch_dodge);
     }
     if (n > 0) sceIoWrite(fd, buf, (SceSize)n);
     sceIoClose(fd);
@@ -1341,7 +1345,7 @@ static const char *sm_item_name(int id) {
         case 10: return "SYSTEM";
         case 11: return "SAVE";
         case 12: return "TITLE";
-        case 13: return "PORT OPTIONS";
+        case 13: return "OPTIONS";
         default: return "MENU";
     }
 }
@@ -1595,8 +1599,8 @@ static void render_vita_overlays(uint32_t *fb, const PszFrontendUiState *fe, uin
             return;
         }
         const char *opt_hdr = g_dev_mode
-            ? (g_vita_in_game_opt ? "PORT SETTINGS  [L/R: DEV TOOLS]" : "OPTIONS  [L/R: DEV TOOLS]")
-            : (g_vita_in_game_opt ? "PORT SETTINGS - PS VITA" : "OPTIONS");
+            ? (g_vita_in_game_opt ? "OPTIONS  [L/R: DEV TOOLS]" : "OPTIONS  [L/R: DEV TOOLS]")
+            : (g_vita_in_game_opt ? "OPTIONS - PS VITA" : "OPTIONS");
         draw_psz_win(fb, 24, 16, 520, 444, opt_hdr);
         const char *xo_val   = g_swap_xo         ? "< JAPANESE (O) >"   : "< WESTERN (X) >";
         const char *lmw_val  = g_live_menu_walk  ? "< ON (PSO/PSU) >"   : "< OFF (CLASSIC) >";
@@ -1605,15 +1609,17 @@ static void render_vita_overlays(uint32_t *fb, const PszFrontendUiState *fe, uin
         snprintf(sens_val, sizeof(sens_val), "< %d%% >", g_cam_rstick_sens);
         const char *skip_val = g_skip_intro      ? "< ON >"             : "< OFF >";
         const char *fps_val  = g_show_fps        ? "< SHOW >"           : "< HIDE >";
+        const char *rt_val   = g_rear_touch_dodge ? "< ON (BACK TOUCH) >" : "< OFF (L2 ONLY) >";
         const char *back_lbl = g_swap_xo         ? "X: BACK"            : "O: BACK";
-        draw_psz_pill(fb, 34, 62,  500, 46, g_vita_opt_cur == 0, "CONFIRM & INTERACT",    xo_val,   "X=OK/TALK/PICKUP (WESTERN) OR O (JP)");
-        draw_psz_pill(fb, 34, 114, 500, 46, g_vita_opt_cur == 1, "LIVE MENU WALK",        lmw_val,  "WALK WITH STICK WHILE D-PAD NAVS MENU");
-        draw_psz_pill(fb, 34, 166, 500, 42, g_vita_opt_cur == 2, "CAMERA AUTO-FOLLOW",    cam_val,  "");
-        draw_psz_pill(fb, 34, 214, 500, 42, g_vita_opt_cur == 3, "RIGHT-STICK CAMERA",    sens_val, "");
-        draw_psz_pill(fb, 34, 262, 500, 42, g_vita_opt_cur == 4, "SKIP INTRO LOGOS",      skip_val, "");
-        draw_psz_pill(fb, 34, 310, 500, 42, g_vita_opt_cur == 5, "FPS COUNTER",           fps_val,  "");
-        draw_psz_pill(fb, 34, 358, 500, 42, g_vita_opt_cur == 6,
-                      g_vita_in_game_opt ? "CLOSE SETTINGS" : "RETURN TO SELECT FILE", back_lbl, "");
+        draw_psz_pill(fb, 34, 60,  500, 46, g_vita_opt_cur == 0, "CONFIRM & INTERACT",    xo_val,   "X=OK/TALK/PICKUP (WESTERN) OR O (JP)");
+        draw_psz_pill(fb, 34, 110, 500, 46, g_vita_opt_cur == 1, "LIVE MENU WALK",        lmw_val,  "WALK WITH STICK WHILE D-PAD NAVS MENU");
+        draw_psz_pill(fb, 34, 160, 500, 44, g_vita_opt_cur == 2, "CAMERA AUTO-FOLLOW",    cam_val,  "");
+        draw_psz_pill(fb, 34, 208, 500, 44, g_vita_opt_cur == 3, "RIGHT-STICK CAMERA",    sens_val, "");
+        draw_psz_pill(fb, 34, 256, 500, 44, g_vita_opt_cur == 4, "SKIP INTRO LOGOS",      skip_val, "");
+        draw_psz_pill(fb, 34, 304, 500, 44, g_vita_opt_cur == 5, "FPS COUNTER",           fps_val,  "");
+        draw_psz_pill(fb, 34, 352, 500, 44, g_vita_opt_cur == 6, "REAR TOUCH DODGE",      rt_val,   "");
+        draw_psz_pill(fb, 34, 400, 500, 44, g_vita_opt_cur == 7,
+                      g_vita_in_game_opt ? "CLOSE OPTIONS" : "RETURN TO SELECT FILE", back_lbl, "");
         draw_hint_bar(fb, g_swap_xo
             ? (g_dev_mode ? "L/R: DEV TOOLS   UP/DOWN: MOVE   LEFT/RIGHT/O: CHANGE   X: BACK"
                           : "UP/DOWN: MOVE   LEFT/RIGHT/O: CHANGE   X: BACK")
@@ -2399,8 +2405,9 @@ static void poll_vita_input(struct w2c_env *env) {
             g_vita_opt_tab = !g_vita_opt_tab;
             g_vita_opt_cur = 0;
         }
-        if ((newly & SCE_CTRL_UP)   || (snew & 1)) g_vita_opt_cur = (g_vita_opt_cur + 6) % 7;
-        if ((newly & SCE_CTRL_DOWN) || (snew & 2)) g_vita_opt_cur = (g_vita_opt_cur + 1) % 7;
+        int opt_count = (g_dev_mode && g_vita_opt_tab == 1) ? 7 : 8;
+        if ((newly & SCE_CTRL_UP)   || (snew & 1)) g_vita_opt_cur = (g_vita_opt_cur + opt_count - 1) % opt_count;
+        if ((newly & SCE_CTRL_DOWN) || (snew & 2)) g_vita_opt_cur = (g_vita_opt_cur + 1) % opt_count;
         int dir = ((newly & SCE_CTRL_LEFT) || (snew & 4)) ? -1 : 1;
         int do_toggle = ((newly & (SCE_CTRL_LEFT | SCE_CTRL_RIGHT | btn_accept)) != 0u) || ((snew & (4 | 8)) != 0);
         if (do_toggle && g_dev_mode && g_vita_opt_tab == 1) {
@@ -2481,7 +2488,12 @@ static void poll_vita_input(struct w2c_env *env) {
                 vita_cfg_save();
                 snprintf(g_toast_msg, sizeof(g_toast_msg), "FPS COUNTER: %s", g_show_fps ? "SHOW" : "HIDE");
                 g_toast_frames = 60;
-            } else if (g_vita_opt_cur == 6 && (newly & btn_accept)) {
+            } else if (g_vita_opt_cur == 6) {
+                g_rear_touch_dodge = !g_rear_touch_dodge;
+                vita_cfg_save();
+                snprintf(g_toast_msg, sizeof(g_toast_msg), "REAR TOUCH DODGE: %s", g_rear_touch_dodge ? "ON" : "OFF");
+                g_toast_frames = 60;
+            } else if (g_vita_opt_cur == 7 && (newly & btn_accept)) {
                 if (g_vita_in_game_opt) g_vita_in_game_opt = 0;
                 else s_opt_exit_frames = 5;
             }
@@ -2784,13 +2796,15 @@ static void poll_vita_input(struct w2c_env *env) {
         {
             u32 extra_btns = 0u;
             if (!g_autotest_active && g_fe.gs == 1 && g_fe.hud_id <= 0 && !g_single_swapped && !g_vita_in_game_opt && !g_shop_ui.active) {
-                /* Direct L2 Dodge Roll: true L2 trigger (PSTV/DS4/reVita via Ext2) OR Back Touchpad Left Half (Hori L2/R2 grip / handheld) */
+                /* Direct L2 Dodge Roll: true L2 trigger (PSTV/DS4/reVita via Ext2) OR optional Back Touchpad Left Half (#103) */
                 if (btn_l2) extra_btns |= 1u;
-                SceTouchData btd;
-                memset(&btd, 0, sizeof(btd));
-                if (sceTouchPeek(SCE_TOUCH_PORT_BACK, &btd, 1) > 0 && btd.reportNum > 0) {
-                    for (int ti = 0; ti < (int)btd.reportNum && ti < 4; ti++) {
-                        if (btd.report[ti].x < 960) { extra_btns |= 1u; break; }
+                if (g_rear_touch_dodge) {
+                    SceTouchData btd;
+                    memset(&btd, 0, sizeof(btd));
+                    if (sceTouchPeek(SCE_TOUCH_PORT_BACK, &btd, 1) > 0 && btd.reportNum > 0) {
+                        for (int ti = 0; ti < (int)btd.reportNum && ti < 4; ti++) {
+                            if (btd.report[ti].x < 960) { extra_btns |= 1u; break; }
+                        }
                     }
                 }
             }

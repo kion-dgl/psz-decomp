@@ -877,6 +877,34 @@ def _run_w2c_frontend(args, t_total):
         impl_h,
         count=1,
     )
+    # Match ARM9 / CodeWarrior _s32_div_f / _u32_div_f non-trapping integer division semantics:
+    # on retail DS hardware, divide-by-zero (e.g. FUN_0207aa84 Rafoie at close range, #97/#99)
+    # does NOT trap/abort; return 0 on /0 or %0 and wrap INT_MIN / -1 instead of WASM_RT_TRAP_DIV_BY_ZERO.
+    impl_h_patched = re.sub(
+        r"#define DIV_S\(ut, min, x, y\)[^\n]*\\\n[^\n]*TRAP\(DIV_BY_ZERO\)[^\n]*\\\n[^\n]*TRAP\(INT_OVERFLOW\)[^\n]*\\\n[^\n]*",
+        "#define DIV_S(ut, min, x, y)                                  \\\n"
+        "  ((UNLIKELY((y) == 0))                  ? (ut)0              \\\n"
+        "   : (UNLIKELY((x) == min && (y) == -1)) ? (ut)(min)          \\\n"
+        "                                         : (ut)((x) / (y)))",
+        impl_h_patched,
+        count=1,
+    )
+    impl_h_patched = re.sub(
+        r"#define REM_S\(ut, min, x, y\)[^\n]*\\\n[^\n]*TRAP\(DIV_BY_ZERO\)[^\n]*\\\n[^\n]*\\\n[^\n]*",
+        "#define REM_S(ut, min, x, y)                                 \\\n"
+        "  ((UNLIKELY((y) == 0))                  ? (ut)0             \\\n"
+        "   : (UNLIKELY((x) == min && (y) == -1)) ? (ut)0             \\\n"
+        "                                         : (ut)((x) % (y)))",
+        impl_h_patched,
+        count=1,
+    )
+    impl_h_patched = re.sub(
+        r"#define DIVREM_U\(op, x, y\)[^\n]*\\\n[^\n]*TRAP\(DIV_BY_ZERO\)[^\n]*",
+        "#define DIVREM_U(op, x, y) \\\n"
+        "  ((UNLIKELY((y) == 0)) ? 0 : ((x)op(y)))",
+        impl_h_patched,
+        count=1,
+    )
     # Hook 32-bit stores into DS 3D GX engine MMIO [0x04000400, 0x04000600) so our host 3D renderer sees every command!
     store_target = "    wasm_rt_memcpy(MEM_ADDR_MEMOP(mem, addr, sizeof(t1)), &wrapped,    \\\n                   sizeof(t1));                                        \\"
     store_repl = (

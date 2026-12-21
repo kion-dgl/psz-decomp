@@ -147,7 +147,12 @@ extern void  FUN_020c4560(void *);
 extern void  FUN_02030b2c(void *);
 extern void  FUN_02031014(void *, void *);
 extern void  FUN_02031144(void *, void *, u16);
-extern void  FUN_02031240(void *, void *, u16 *);
+extern int   FUN_02031240(void *, void *, u16 *, u32);
+extern void  FUN_02031254(void *, void *, u16 *);
+extern int   FUN_02032c80(void *, void *, u16 *);
+extern void *FUN_02034b8c(void *, u32);
+extern void  FUN_02037ff0(void *, const s32 *);
+extern void *FUN_02034680(void *, const void *);
 extern void  FUN_02031498(void *);
 extern void  FUN_020314c4(void *);
 extern void  FUN_02031560(void *, void *);
@@ -652,26 +657,65 @@ void FUN_02032874(u8 *stage_mgr) {
 
 void FUN_0203286c(u8 *stage_mgr) { FUN_02032874(stage_mgr); }
 
+extern void *FUN_02031c74(void *);
+extern void  FUN_020966dc(void *, int);
+extern void  FUN_02096948(void *);
+extern void  FUN_02096920(void *, int);
+void         FUN_02084f1c(void);
+void         FUN_02096a24(u8 *self);
+void         FUN_020851d8(void);
+static void *g_npc_synced_quest = (void *)0;
+
+/* Mark active quest's mandatory story partners (disabled=={0,0}) in npc_m+36/+38
+ * matching retail ov012 FUN_overlay_12__021225b0 + FUN_overlay_12__02122904 so
+ * FUN_020965cc registers them with flag=0 (visible active ally) instead of hidden
+ * type=1, and FUN_02096a24 activates their AI on stage entry (#96/#97). */
+static void psz_npc_mark_mandatory_party(u8 *npc_m) {
+    typedef struct { s32 lo, hi; s8 disabled[2]; s8 ids[3]; s8 pad[3]; } PartyRule;
+    u8 *record;
+    u8 *sm;
+    u8 *pdata;
+    int level, rcount, i, j;
+    const PartyRule *rule;
+    if (!npc_m) return;
+    record = (u8 *)FUN_02031c74(FUN_02031a74());
+    if (!record) return;
+    sm = (u8 *)FUN_02086e3c();
+    pdata = (sm && FUN_02087138(sm) != 0) ? (u8 *)FUN_020870c4(sm) : (u8 *)0;
+    level = pdata ? *(s32 *)(pdata + 0xd38) : 0;
+    rcount = (int)record[0x3b];
+    rule = *(const PartyRule **)(record + 0x40);
+    if (!rule) return;
+    for (i = 0; i < rcount; i++, rule++) {
+        if (rule->disabled[0] == 0 && rule->disabled[1] == 0) {
+            int lo_ok = (rule->lo < 0 || rule->lo <= level);
+            int hi_ok = (rule->hi < 0 || level <= rule->hi);
+            if (lo_ok && hi_ok) {
+                for (j = 0; j < 3; j++) {
+                    int id = (int)rule->ids[j];
+                    if (id >= 0 && id < 5) {
+                        FUN_02096920(npc_m, id);
+                    }
+                }
+            }
+        }
+    }
+}
+
 void FUN_020964c8(u8 *self) {
     if (FUN_02084be8(DAT_0211a51c)) {
         FUN_020968e0(self);
         *(u32 *)(self + 0) = 1u;
+        psz_npc_mark_mandatory_party(self);
         FUN_02096b98(self);
         FUN_02096c38(self);
     }
 }
 
-extern void *FUN_02031c74(void *);
-extern void  FUN_020966dc(void *, int);
-extern void  FUN_02096948(void *);
-extern void  FUN_02096920(void *, int);
-void         FUN_02096a24(u8 *self);
-void         FUN_020851d8(void);
-static void *g_npc_synced_quest = (void *)0;
-
-/* Atomically apply Single-Screen Guild Counter NPC party selection (#94):
- * clears existing party NPCs, spawns quest-mandatory story partners (FUN_02096b98),
- * then adds up to 3 player-selected optional partners (FUN_02096920 + FUN_02096c38). */
+/* Atomically apply Single-Screen Guild Counter NPC party selection (#94/#96/#97):
+ * clears existing party NPCs, marks mandatory story partners + optional picks in
+ * npc_m+36/+38 (matching retail FUN_overlay_12__02122904), spawns slots via
+ * FUN_02096b98 + FUN_02096c38, and instantiates 3D NPC actors via FUN_02084f1c(). */
 void psz_npc_party_apply(const s32 *opt_ids, int opt_cnt) {
     u8 *npc_m;
     int i;
@@ -684,13 +728,15 @@ void psz_npc_party_apply(const s32 *opt_ids, int opt_cnt) {
         FUN_020966dc(npc_m, prev_id);
     }
     FUN_02096948(npc_m);
-    FUN_02096b98(npc_m);
+    psz_npc_mark_mandatory_party(npc_m);
     for (i = 0; i < opt_cnt && i < 3; i++) {
         if (opt_ids[i] >= 0 && opt_ids[i] < 5) {
             FUN_02096920(npc_m, (int)opt_ids[i]);
         }
     }
+    FUN_02096b98(npc_m);
     FUN_02096c38(npc_m);
+    FUN_02084f1c();
     FUN_02091040(FUN_02090c20());
     if (DAT_02108c64 && (s8)((u8 *)DAT_02108c64)[20] == 1) {
         FUN_02096a24(npc_m);
@@ -876,7 +922,10 @@ void FUN_020851d8(void) {
         u8 *ent = pm + i * 148;
         u8 *pl = *(u8 **)(ent + 140);
         if (!pl || ent[149] == 1) continue;
-        {
+        /* Guard against double-calling vt[33] (FUN_0203dbcc) if FUN_020851d8 is invoked mid-stage
+         * (e.g. quest/party sync on a live field): calling vt[33] twice without vt[35] (FUN_0203de2c)
+         * orphans pl+0x294 (FUN_02048f5c ground-marker effect) and triggers a UAF trap on ov004 EXIT! */
+        if (*(void **)(pl + 0x294) == (void *)0) {
             void (**vt)(void *) = *(void (***)(void *))pl;
             if (vt && vt[33]) vt[33](pl);
         }
@@ -925,6 +974,7 @@ void FUN_02031754(void) {
         void *m = FUN_0209f170();
         if (m) FUN_0209f1b8((u8 *)m);
     }
+    FUN_02084f1c();
     {
         void *m = FUN_02096488();
         if (m) FUN_02096a24((u8 *)m);
@@ -939,7 +989,36 @@ void FUN_02031754(void) {
     if (DAT_02108d04) {
         u8 *pl = (u8 *)DAT_02108d04;
         *(u32 *)(pl + 0x250) |= 1u;
-        if (DAT_02108c58) FUN_02031240(DAT_02108c58, pos, &rot);
+        if (DAT_02108c58) FUN_02031240(DAT_02108c58, pos, &rot, 0u);
+        /* Defensive spawn-bounds & floor-collision guard (#98/#70):
+         * if a stale/missing spawn dropped the player inside geometry or off-floor
+         * (e.g. inside a rock in Dairon City), recover using the stage's default safe spawn! */
+        {
+            s32 ppos[3];
+            ppos[0] = *(s32 *)(pl + 0x9c);
+            ppos[1] = *(s32 *)(pl + 0xa0);
+            ppos[2] = *(s32 *)(pl + 0xa4);
+            if (!FUN_02034b8c(ppos, 256u) || ppos[1] < -8192 || ppos[1] > 16384) {
+                s32 safe_pos[3] = { 0, 0, 0 };
+                u16 safe_rot = rot;
+                int got_safe = 0;
+                if (DAT_02108c58) {
+                    FUN_02031254(DAT_02108c58, safe_pos, &safe_rot);
+                    if (FUN_02034b8c(safe_pos, 256u)) got_safe = 1;
+                }
+                if (!got_safe && FUN_02032c80(stage_mgr, safe_pos, &safe_rot)) {
+                    if (FUN_02034b8c(safe_pos, 256u)) got_safe = 1;
+                }
+                if (got_safe) {
+                    FUN_02037ff0(pl, safe_pos);
+                    FUN_02034680(pl + 168, FUN_02034680(pl + 180, pl + 156));
+                    pos[0] = (u32)safe_pos[0];
+                    pos[1] = (u32)safe_pos[1];
+                    pos[2] = (u32)safe_pos[2];
+                    rot = safe_rot;
+                }
+            }
+        }
         FUN_02038084(pl, rot);
     }
     if (DAT_02108c84) {
@@ -1241,13 +1320,15 @@ void FUN_overlay_4__0211e8d8(void) {
         if (cur_q != g_npc_synced_quest) {
             g_npc_synced_quest = cur_q;
             if (cur_q && FUN_02084be8(DAT_0211a51c)) {
-                void *npc_m = FUN_02096488();
+                u8 *npc_m = (u8 *)FUN_02096488();
                 if (npc_m && *(s32 *)npc_m != 0) {
+                    psz_npc_mark_mandatory_party(npc_m);
                     FUN_02096b98(npc_m);
                     FUN_02096c38(npc_m);
+                    FUN_02084f1c();
                     FUN_02091040(FUN_02090c20());
                     if (DAT_02108c64 && (s8)((u8 *)DAT_02108c64)[20] == 1) {
-                        FUN_02096a24((u8 *)npc_m);
+                        FUN_02096a24(npc_m);
                         FUN_020851d8();
                     }
                 }

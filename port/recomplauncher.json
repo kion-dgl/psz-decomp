@@ -64,6 +64,7 @@
         "fullscreen": "false",
         "res_scale": "2",
         "fps": "60",
+        "show_fps": "false",
         "renderer": "auto",
         "font_mode": "classic",
         "volume": "100",
@@ -233,6 +234,29 @@
       ],
       "defaults": {
         "fps": "60"
+      }
+    },
+    {
+      "id": "show_fps",
+      "label": "FPS Counter",
+      "group": "Display",
+      "help": "Display a live FPS and graphics backend overlay in the corner of the screen.",
+      "choices": [
+        {
+          "label": "Off",
+          "set": {
+            "show_fps": "false"
+          }
+        },
+        {
+          "label": "On",
+          "set": {
+            "show_fps": "true"
+          }
+        }
+      ],
+      "defaults": {
+        "show_fps": "false"
       }
     },
     {

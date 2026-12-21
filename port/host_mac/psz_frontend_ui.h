@@ -665,7 +665,7 @@ static const char *psz_sm_item_name(int id) {
         case 10: return "SYSTEM";
         case 11: return "SAVE";
         case 12: return "TITLE";
-        case 13: return "PORT OPTIONS";
+        case 13: return "OPTIONS";
         default: return "MENU";
     }
 }
@@ -862,7 +862,7 @@ static void psz_draw_desktop_start_menu(SDL_Renderer *ren, SDL_Rect vp, SDL_Text
     const PszHintItem items[5] = {
         { ok_ic, "SELECT" }, { back_ic, "CLOSE" },
         { PSZ_PROMPT_L, "INFO" }, { PSZ_PROMPT_R, "INFO" },
-        { PSZ_PROMPT_NORTH, "PORT SETTINGS (F1)" }
+        { PSZ_PROMPT_NORTH, "OPTIONS (F1)" }
     };
     int ic = (vp.h >= 620) ? 20 : 16;
     int fsc = (vp.h >= 720) ? 2 : 1;
@@ -1795,9 +1795,9 @@ static void psz_draw_desktop_shop_chrome(SDL_Renderer *ren, SDL_Rect vp, SDL_Tex
 static void psz_draw_desktop_options(SDL_Renderer *ren, SDL_Rect vp, SDL_Texture *prompts[4][8],
                                      int plat, int confirm_south, int live_menu_walk, int cursor,
                                      int screen_mode, int aspect_mode, int ctrl_style,
-                                     int res_scale, int fps_mode, int gpu_backend, int font_mode,
-                                     int skip_intro, int cam_auto_follow, int cam_rstick_sens,
-                                     const char *gpu_tag) {
+                                     int res_scale, int fps_mode, int show_fps, int gpu_backend,
+                                     int font_mode, int skip_intro, int cam_auto_follow,
+                                     int cam_rstick_sens, const char *gpu_tag) {
     SDL_SetRenderDrawBlendMode(ren, SDL_BLENDMODE_BLEND);
     int tsc = (vp.h >= 620) ? 2 : 1;
     int margin = (vp.w >= 900) ? 26 : 14;
@@ -1811,7 +1811,7 @@ static void psz_draw_desktop_options(SDL_Renderer *ren, SDL_Rect vp, SDL_Texture
     int rib_h = 24 + tsc * 6;
     fe_draw_psz_window(ren, card_x, card_y, card_w, card_h, tsc, "OPTIONS - CONTROLS, CAMERA & DISPLAY");
 
-    const char *labels[13] = {
+    const char *labels[14] = {
         "BUTTON PROMPTS",
         "CONFIRM & INTERACT",
         "LIVE MENU WALK",
@@ -1820,13 +1820,14 @@ static void psz_draw_desktop_options(SDL_Renderer *ren, SDL_Rect vp, SDL_Texture
         "SKIP INTRO LOGOS",
         "3D RESOLUTION",
         "FRAME RATE",
+        "FPS COUNTER",
         "GRAPHICS API",
         "TEXT FONT",
         "SCREEN LAYOUT",
         "ASPECT RATIO",
         "RETURN TO SELECT FILE"
     };
-    char vals[13][64];
+    char vals[14][64];
     snprintf(vals[0], 64, "< %s >", psz_ctrl_label(ctrl_style));
     snprintf(vals[1], 64, "< %s >", confirm_south ? "WESTERN (SOUTH = OK/INTERACT)" : "JAPANESE (EAST = OK/INTERACT)");
     snprintf(vals[2], 64, "< %s >", live_menu_walk ? "ON (ANALOG WALK + D-PAD MENU)" : "OFF (CLASSIC)");
@@ -1835,21 +1836,22 @@ static void psz_draw_desktop_options(SDL_Renderer *ren, SDL_Rect vp, SDL_Texture
     snprintf(vals[5], 64, "< %s >", skip_intro ? "ON" : "OFF");
     snprintf(vals[6], 64, "< %s >", psz_res_scale_label(res_scale));
     snprintf(vals[7], 64, "< %d FPS >", fps_mode == 60 ? 60 : 30);
-    snprintf(vals[8], 64, "< %s [%s] >", psz_gpu_label(gpu_backend), gpu_tag ? gpu_tag : "AUTO");
-    snprintf(vals[9], 64, "< %s >", font_mode ? "CLEAN SANS (OCR)" : "CLASSIC DS");
-    snprintf(vals[10], 64, "< %s >", psz_layout_label(screen_mode));
-    snprintf(vals[11], 64, "< %s >", psz_aspect_label(aspect_mode));
-    snprintf(vals[12], 64, "SAVE & BACK");
+    snprintf(vals[8], 64, "< %s >", show_fps ? "ON" : "OFF");
+    snprintf(vals[9], 64, "< %s [%s] >", psz_gpu_label(gpu_backend), gpu_tag ? gpu_tag : "AUTO");
+    snprintf(vals[10], 64, "< %s >", font_mode ? "CLEAN SANS (OCR)" : "CLASSIC DS");
+    snprintf(vals[11], 64, "< %s >", psz_layout_label(screen_mode));
+    snprintf(vals[12], 64, "< %s >", psz_aspect_label(aspect_mode));
+    snprintf(vals[13], 64, "SAVE & BACK");
 
     int inner_x = card_x + 12;
     int inner_w = card_w - 24;
     int cur_y = card_y + 12 + rib_h;
     int avail_h = card_h - rib_h - 24;
-    int row_h = (avail_h - 12 * 3) / 13;
+    int row_h = (avail_h - 13 * 3) / 14;
     if (row_h < 18) row_h = 18;
     if (row_h > 36) row_h = 36;
 
-    for (int i = 0; i < 13; i++) {
+    for (int i = 0; i < 14; i++) {
         fe_draw_pill(ren, inner_x, cur_y, inner_w, row_h, cursor == i,
                      (row_h >= 34 && tsc == 2) ? 2 : 1, labels[i], vals[i], NULL);
         cur_y += row_h + 3;

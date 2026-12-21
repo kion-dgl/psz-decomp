@@ -2103,10 +2103,11 @@ typedef struct {
     int  quest_sel;
     InlineQuestEntry quests[48];
 
-    /* Guild Counter NPC Party Member Selection (#94, Single-Play) */
-    int  party_from_root; /* 0=post-quest accept, 1=opened from Guild root menu */
-    int  party_wait_ticks;
-    int  party_avail_cnt; /* 0..5 unlocked NPC partners */
+    /* Guild Counter NPC Party Member Selection (#94/#96, Single-Play) */
+    int   party_from_root; /* 0=post-quest accept, 1=opened from Guild root menu */
+    int   party_wait_ticks;
+    void *party_prev_quest_rec; /* previous FUN_02031c74 ptr so switching quests waits for new .rel */
+    int   party_avail_cnt; /* 0..5 unlocked NPC partners */
     int  party_avail_ids[5];
     u8   party_locked[5]; /* 1=mandatory for active quest (cannot unselect) */
     u8   party_selected[5];
@@ -3495,6 +3496,7 @@ void psz_inline_shop_tick(void) {
                 int sel = g_inline_shop.quest_sel;
                 if (sel >= 0 && sel < g_inline_shop.quest_cnt) {
                     const InlineQuestEntry *q = &g_inline_shop.quests[sel];
+                    g_inline_shop.party_prev_quest_rec = FUN_02031c74(FUN_02031a74());
                     FUN_02033448(DAT_02108c68, (u32)q->id, (u32)q->cat, (u32)g_inline_shop.quest_diff, 0u);
                     FUN_020c193c(6u, (q->cat == 0) ? 8u : 6u, 0, 0u, -1);
                     if (ishop_can_select_party()) {
@@ -4082,10 +4084,13 @@ void psz_inline_shop_tick(void) {
         return;
     }
 
-    /* Phase 12: Wait 1..30 frames for accepted quest .rel to load so mandatory partners are known */
+    /* Phase 12: Wait 1..30 frames for newly accepted quest .rel to load so mandatory partners are known */
     if (g_inline_shop.phase == INLINE_PARTY_WAIT_QUEST) {
+        void *cur_rec = FUN_02031c74(FUN_02031a74());
+        int loaded_new = (cur_rec != (void *)0 && cur_rec != g_inline_shop.party_prev_quest_rec) ? 1 : 0;
         g_inline_shop.party_wait_ticks++;
-        if (FUN_02031c74(FUN_02031a74()) != (void *)0 || g_inline_shop.party_wait_ticks >= 30) {
+        if (loaded_new || (cur_rec != (void *)0 && g_inline_shop.party_wait_ticks >= 10) ||
+            g_inline_shop.party_wait_ticks >= 30) {
             int toggleable = ishop_build_party_list();
             if (toggleable > 0) {
                 g_inline_shop.phase = INLINE_PARTY_SELECT;
