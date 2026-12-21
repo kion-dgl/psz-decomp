@@ -877,13 +877,13 @@ def _run_w2c_frontend(args, t_total):
         impl_h,
         count=1,
     )
-    # Match ARM9 / CodeWarrior _s32_div_f / _u32_div_f non-trapping integer division semantics:
-    # on retail DS hardware, divide-by-zero (e.g. FUN_0207aa84 Rafoie at close range, #97/#99)
-    # does NOT trap/abort; return 0 on /0 or %0 and wrap INT_MIN / -1 instead of WASM_RT_TRAP_DIV_BY_ZERO.
+    # Match ARM9 / CodeWarrior _s32_div_f (0x0200a3a0) & _u32_div_f (0x0200a5ac) exact semantics:
+    # on retail DS hardware, divide-by-zero (e.g. FUN_0207aa84 point-blank Rafoie, #97/#99/#107)
+    # does NOT trap: quotient = numerator (x), remainder = 0, and INT_MIN / -1 wraps to INT_MIN.
     impl_h_patched = re.sub(
         r"#define DIV_S\(ut, min, x, y\)[^\n]*\\\n[^\n]*TRAP\(DIV_BY_ZERO\)[^\n]*\\\n[^\n]*TRAP\(INT_OVERFLOW\)[^\n]*\\\n[^\n]*",
         "#define DIV_S(ut, min, x, y)                                  \\\n"
-        "  ((UNLIKELY((y) == 0))                  ? (ut)0              \\\n"
+        "  ((UNLIKELY((y) == 0))                  ? (ut)(x)            \\\n"
         "   : (UNLIKELY((x) == min && (y) == -1)) ? (ut)(min)          \\\n"
         "                                         : (ut)((x) / (y)))",
         impl_h_patched,
@@ -899,9 +899,11 @@ def _run_w2c_frontend(args, t_total):
         count=1,
     )
     impl_h_patched = re.sub(
-        r"#define DIVREM_U\(op, x, y\)[^\n]*\\\n[^\n]*TRAP\(DIV_BY_ZERO\)[^\n]*",
+        r"#define DIVREM_U\(op, x, y\)[^\n]*\\\n[^\n]*TRAP\(DIV_BY_ZERO\)[^\n]*\n\n#define DIV_U\(x, y\) DIVREM_U\(/, x, y\)\n#define REM_U\(x, y\) DIVREM_U\(%, x, y\)",
         "#define DIVREM_U(op, x, y) \\\n"
-        "  ((UNLIKELY((y) == 0)) ? 0 : ((x)op(y)))",
+        "  ((UNLIKELY((y) == 0)) ? 0 : ((x)op(y)))\n\n"
+        "#define DIV_U(x, y) ((UNLIKELY((y) == 0)) ? (x) : ((x) / (y)))\n"
+        "#define REM_U(x, y) ((UNLIKELY((y) == 0)) ? 0 : ((x) % (y)))",
         impl_h_patched,
         count=1,
     )

@@ -3347,6 +3347,16 @@ static u32 tick_verify_chaos(void) {
     /* Advance through 5 distinct live gameplay segments so every subsystem gets fuzzed! */
     target_seg = (int)(g_chaos_frame / seg_len);
     if (target_seg > g_chaos_stage_idx && target_seg <= 4) {
+        static const u32 k_chaos_fields[7] = {
+            10100u, /* Gurhacia Valley + Reyburn (ov020) */
+            10200u, /* Ozette Wetlands + Octo Diablo (ov021) */
+            10300u, /* Rioh Snowfield (ov026) */
+            10400u, /* Makara Ruins + Chaos & Mobius (ov022) */
+            10500u, /* Oblivion City Paru + Humilias (ov022) */
+            10600u, /* Arca Plant + Mother Trinity (ov031) */
+            10700u  /* Dark Shrine + Dark Falz (ov019) */
+        };
+        u32 chosen_qid = k_chaos_fields[(g_chaos_seed >> 4) % 7u];
         g_chaos_stage_idx = target_seg;
         psz_port_set_analog(0, 0, 0);
         if (gs == 1 && stm && *(u32 *)(stm + 8) == 0u) {
@@ -3356,14 +3366,25 @@ static u32 tick_verify_chaos(void) {
                 FUN_0207f40c(key, 0, 0, 1); /* Guild/Bank Hall */
                 if (FUN_02093d24(stm, key, 0)) *(u32 *)(stm + 8) = 1u;
             } else if (target_seg == 2) {
-                vlogf_ii("[CHAOS] Segment 2 (Gurhacia Valley Field Combat) frame=%d gs=%d", (int)g_chaos_frame, gs);
-                FUN_02033448(DAT_02108c68, 10100u, 0u, 0u, 0u);
+                extern void psz_npc_party_apply(const s32 *ids, int count);
+                s32 npc_pool[4] = { 0, 1, 2, 3 };
+                s32 npc_ids[3];
+                int npc_cnt = (int)((g_chaos_seed >> 8) % 4u); /* 0..3 allies */
+                int ni;
+                for (ni = 0; ni < npc_cnt; ni++) {
+                    npc_ids[ni] = npc_pool[(ni + (int)(g_chaos_seed & 3u)) % 4];
+                }
+                vlogf_iii("[CHAOS] Segment 2 (Field qid=%d npcs=%d) frame=%d",
+                          (int)chosen_qid, npc_cnt, (int)g_chaos_frame);
+                FUN_02033448(DAT_02108c68, chosen_qid, 0u, 0u, 0u);
+                if (npc_cnt > 0) psz_npc_party_apply(npc_ids, npc_cnt);
                 FUN_0207f40c(key, 1, 1, 0);
                 if (FUN_02093d24(stm, key, 0)) *(u32 *)(stm + 8) = 1u;
             } else if (target_seg == 3) {
                 void *q = FUN_02031c88(FUN_02031a74());
                 int na = q ? FUN_02094270(q) : 3;
-                vlogf_ii("[CHAOS] Segment 3 (Reyburn Boss Arena Combat) frame=%d gs=%d", (int)g_chaos_frame, gs);
+                vlogf_iii("[CHAOS] Segment 3 (Boss Arena qid=%d area=%d) frame=%d",
+                          (int)chosen_qid, na - 1, (int)g_chaos_frame);
                 FUN_0207f40c(key, 1, na - 1, 0);
                 if (FUN_02093d24(stm, key, 0)) *(u32 *)(stm + 8) = 1u;
             } else if (target_seg == 4) {
