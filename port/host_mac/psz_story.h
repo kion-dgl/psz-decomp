@@ -272,7 +272,7 @@ static int office_input(PszOffice *o, const PszShopUiState *sh, int enabled, int
     if (!o->active) {
         if (!(press&1024)) return 0;
         o->active=1;
-        o->x=0; o->z=3.8f; o->angle=3.14159f; o->walking=0;
+        o->x=0; o->z=3.8f; o->angle=3.14159f; o->walking=0; o->stride=0;
         office_pages(o,sh);
         if (sh->office==1) o->page=o->pages;
         return 1;
@@ -287,19 +287,24 @@ static int office_input(PszOffice *o, const PszShopUiState *sh, int enabled, int
         return 1;
     }
     if ((press&1) && office_near_desk(o)) {
+        o->angle=atan2f(-o->x,-4.90f-o->z);
         office_pages(o,sh);
         o->walking=0;
         return 1;
     }
     int dx=!!(keys&16)-!!(keys&32), dz=!!(keys&128)-!!(keys&64);
     float speed=dx && dz ? .048f:.068f;
-    float x=o->x+speed*dx, z=o->z+speed*dz;
-    o->walking=0;
-    if (dx || dz) {
-        o->angle=atan2f((float)dx,(float)dz);
-        if (dx && office_walkable(x,o->z)) { o->x=x; o->walking=1; }
-        if (dz && office_walkable(o->x,z)) { o->z=z; o->walking=1; }
-        if (o->walking) o->stride+=.03f;
+    float x=o->x, z=o->z;
+    if (dx && office_walkable(x+speed*dx,z)) o->x+=speed*dx;
+    if (dz && office_walkable(o->x,z+speed*dz)) o->z+=speed*dz;
+    float travel=hypotf(o->x-x,o->z-z);
+    o->walking=travel>0;
+    if (o->walking) {
+        o->angle=atan2f(o->x-x,o->z-z);
+        /* One full city run cycle covers two 1.32 m steps. Only count
+         * movement accepted by the collision checks, including wall slides. */
+        o->stride+=travel/2.64f;
+        o->stride-=floorf(o->stride);
     }
     if ((press&2) || (o->z>5.88f && fabsf(o->x)<2)) {
         o->active=0;
@@ -479,7 +484,11 @@ static int office_render(PszOffice *o, SDL_Renderer *r, SDL_Rect vp,
     speaker=story_actor(speaker);
     if (follow) {
         float climb=fabsf(o->x)<2 || o->z<= -2.25f ? SDL_clamp((.4f-o->z)*.5f,0.f,1.2f) : 0;
+        /* Follow the stair slope in motion instead of snapping the entire
+         * body up 20 cm at each riser. Rest on the actual tread when idle. */
         floor=climb>0 ? ceilf(climb*5)*.2f : .03f;
+        if (o->walking && fabsf(o->x)<2)
+            floor=SDL_clamp((.60f-o->z)*.5f,.03f,1.20f);
         camera=(OfficeCamera){o->x*.82f,3.24f+climb,o->z+5.7f,.20f,1.05f,.50f};
     }
     if (!office_begin(s,r,vp,camera,1)) return 0;
@@ -490,7 +499,16 @@ static int office_render(PszOffice *o, SDL_Renderer *r, SDL_Rect vp,
     SDL_Point head=story_head(s,vp,0,2.80f,-4.90f);
     if (follow) {
         office_shadow(s,o->x,floor,o->z);
-        story_player(s,fe,o->x,floor,o->z,o->angle,o->walking,o->walking?o->stride:t*.5f);
+        /* The walk slot on ROM packs is a gesture over a turned idle.
+         * Use the city's forward run. Slow the two planted footfalls and
+         * recover the time during the airborne part of each step. */
+        int pose=o->walking ? (s->has_reply_motion?MOTION_RUN:HUNTER_WALK) : HUNTER_IDLE;
+        float cycle=o->walking ? o->stride : t*.5f;
+        if (pose==MOTION_RUN) cycle-=.036f*sinf(12.56637f*cycle);
+        /* The relaxed stance is open to one side. Keep the shoulders
+         * aimed down the aisle when settling from the straight run. */
+        float yaw=o->angle+(o->walking?0:.68f);
+        story_player(s,fe,o->x,floor,o->z,yaw,pose,cycle);
     } else {
         StoryAction *a=&o->action;
         uint32_t now=SDL_GetTicks();
@@ -547,7 +565,7 @@ static void office_guild(PszOffice *o, SDL_Renderer *r, SDL_Rect vp, SDL_Texture
         o->active=0;
         psz_draw_desktop_shop_chrome(r,vp,prompts,plat,south,fe,sh);
         if (o->scene.pack && sh->office && !sh->dialog_active) {
-            const PszHintItem hint={PSZ_PROMPT_NORTH,sh->office==2?"MISSION BRIEFING":"PRINCIPAL'S OFFICE"};
+            const PszHintItem hint={PSZ_PROMPT_NORTH,sh->office==2?"MISSION BRIEFING":"MAYOR'S OFFICE"};
             fe_draw_hint_bar(r,vp,prompts,plat,&hint,1);
         }
         return;

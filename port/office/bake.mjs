@@ -12,8 +12,8 @@ import { buildLibrary } from './library.mjs';
 import { bakeStoryStages, camera } from './city.mjs';
 import { addMarketActors } from './market.mjs';
 
-const [, , source, output, principal, market] = process.argv;
-if (!principal) throw Error('Usage: node bake.mjs PATH_TO_PSZ_GODOT OUTPUT.bin rigged-principal.glb [market.bin]');
+const [, , source, output, mayor, market] = process.argv;
+if (!mayor) throw Error('Usage: node bake.mjs PATH_TO_PSZ_GODOT OUTPUT.bin rigged-mayor.glb [market.bin]');
 const require = createRequire(resolve(source, 'package.json'));
 const sharp = require('sharp');
 const three = await import(pathToFileURL(join(require.resolve('three'), '../three.module.js')));
@@ -61,7 +61,7 @@ async function add(id, xyz, uv, color, indices, idle, action, texture, neck, gri
     Buffer.from(new Float32Array(grip).buffer)]));
 }
 
-// Slot 0 is the set. Slot 1 is the Principal. Slots 2..15 follow the game's
+// Slot 0 is the set. Slot 1 is the Mayor. Slots 2..15 follow the game's
 // class IDs. Two regular briefing guests use the same skeleton as the player.
 const room=await buildLibrary(three,sharp);
 console.log('Game room:', room.reduce((n,m)=>n+m.indices.length/3,0), 'triangles');
@@ -334,8 +334,8 @@ async function actor(id, path, height, sex, png, shopIdle) {
       grip.map(x=>x*scale));
   }
 }
-await actor(1, principal, 1.85);
-await actor(18, principal, 1.85);
+await actor(1, mayor, 1.85);
+await actor(18, mayor, 1.85);
 const playerPaths=[];
 for (let id=0; id<14; id++) for (let head=0;head<4;head++) {
   const name = 'pc_' + String(id).padStart(2,'0') + head;

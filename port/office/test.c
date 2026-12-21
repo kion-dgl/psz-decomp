@@ -1124,10 +1124,22 @@ int main(int argc,char **argv) {
     fe.slots[0].class_id=0;
     assert(!office_walkable(-2,-.2f) && !office_walkable(3,-1.8f));
     assert(!office_walkable(5.6f,4));
+    /* The footfall clock follows actual travel, including sliding along
+     * the banister. A held direction against a solid surface stays idle. */
+    assert(!office.walking && office.stride==0);
+    office.x=1.69f; office.z=.6f;
+    assert(keys(16) && !office.walking && office.stride==0);
+    assert(keys(16|64) && office.walking && office.x==1.69f);
+    assert(fabsf(office.stride-.048f/2.64f)<.0001f && cosf(office.angle)<-.999f);
+    keys(0);
+    office.x=0; office.z=3.8f; office.stride=0;
     for(int i=0;i<60;i++) assert(keys(64));
+    assert(office.walking && fabsf(office.stride-fmodf(60*.068f/2.64f,1))<.0001f);
     draw(out,"stairs");
     for(int i=0;i<50;i++) assert(keys(64));
-    assert(office_near_desk(&office) && office.z>=-2.85f);
+    assert(office_near_desk(&office) && office.z>=-2.85f && !office.walking);
+    float stop=office.stride;
+    assert(keys(64) && !office.walking && office.stride==stop);
     keys(0);
     draw(out,"landing");
     keys(1);
@@ -1147,7 +1159,7 @@ int main(int argc,char **argv) {
         shop.office=i;
         PszShopUiState original=shop;
         keys(1024); keys(0);
-        assert(office.active && office.page==0);
+        assert(office.active && office.page==0 && office.stride==0);
         assert(office.pages==(i==4?2:7));
         while(office.page<office.pages) {
             keys(1); keys(0);

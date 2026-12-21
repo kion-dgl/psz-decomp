@@ -15,7 +15,7 @@ mkdirSync(target,{recursive:true});
 
 function glb(parts) {
   const primitives=[], buffers=[], bufferViews=[], accessors=[], materials=[], images=[], textures=[];
-  const doc={asset:{version:'2.0'}, scene:0, scenes:[{nodes:[0]}], nodes:[{name:'Principal’s office',mesh:0}],
+  const doc={asset:{version:'2.0'}, scene:0, scenes:[{nodes:[0]}], nodes:[{name:'Mayor’s office',mesh:0}],
     meshes:[{primitives}], buffers,bufferViews,accessors,materials,images,textures,
     samplers:[{magFilter:9728,minFilter:9986,wrapS:33071,wrapT:33071}],
     extensionsUsed:['KHR_materials_unlit']};

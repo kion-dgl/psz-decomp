@@ -1,4 +1,4 @@
-# Principal’s office and story dialogue
+# Mayor’s office and story dialogue
 
 ## Play on Mac
 
