@@ -578,8 +578,8 @@ static void office_guild(PszOffice *o, SDL_Renderer *r, SDL_Rect vp, SDL_Texture
         fe_draw_hint_bar(r,vp,prompts,plat,items,2);
     } else {
         PszHintItem items[]={{ok,"TALK TO DAIRON"},{back,"RETURN TO GUILD"}};
-        int near=office_near_desk(o);
-        fe_draw_hint_bar(r,vp,prompts,plat,items+!near,1+near);
+        int at_desk=office_near_desk(o);
+        fe_draw_hint_bar(r,vp,prompts,plat,items+!at_desk,1+at_desk);
     }
 }
 

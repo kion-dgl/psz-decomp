@@ -22,17 +22,17 @@ static StoryShape sb_clip_room(StoryBake *b,StoryShape src,int id) {
     for (int i=0;i<src.count;i+=3) {
         StoryVertex *prev=src.v+src.indices[i+2];
         int first=out.n;
-        int far=1,bad=0;
+        int is_far=1,bad=0;
         for (int j=0;j<3;j++) {
             StoryVertex *v=src.v+src.indices[i+j];
-            if (v->xyz[2]>(id==19 || id>=81?-190:-80)) far=0;
+            if (v->xyz[2]>(id==19 || id>=81?-190:-80)) is_far=0;
             for (int k=0;k<3;k++) if (!(fabsf(v->xyz[k])<255)) bad=1;
             float da=sb_depth(prev,slope),db=sb_depth(v,slope);
             if ((da<0)!=(db<0)) out.v[out.n++]=sb_edge(*prev,*v,da/(da-db));
             if (db>=0) out.v[out.n++]=*v;
             prev=v;
         }
-        if (far || bad || out.n-first<3) { out.n=first; continue; }
+        if (is_far || bad || out.n-first<3) { out.n=first; continue; }
         for (int j=first+2;j<out.n;j++) {
             out.indices[out.count++]=first;out.indices[out.count++]=j-1;out.indices[out.count++]=j;
         }
