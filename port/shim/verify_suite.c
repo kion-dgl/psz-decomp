@@ -3317,8 +3317,8 @@ static u32 tick_verify_chaos(void) {
     }
     g_chaos_frame++;
 
-    /* Invariant 1: GameState must always be valid (0..16) */
-    if (gs < 0 || gs > 16) {
+    /* Invariant 1: GameState must always be valid (0..18; 17=WFC, 18=ov002 QuitToTitle) */
+    if (gs < 0 || gs > 18) {
         vlogf_ii("[VERIFY FAIL] CHAOS invalid GameState=%d at frame=%d", gs, (int)g_chaos_frame);
         return VERIFY_DONE_FAIL;
     }
@@ -3505,7 +3505,7 @@ static u32 tick_verify_soak(void) {
     u8 *pl = (u8 *)DAT_02108d04;
     g_soak_timer++;
 
-    if (gs < 0 || gs > 16) {
+    if (gs < 0 || gs > 18) {
         vlogf_ii("[VERIFY FAIL] SOAK invalid GameState=%d phase=%d", gs, g_soak_phase);
         return VERIFY_DONE_FAIL;
     }
