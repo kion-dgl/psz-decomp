@@ -2222,50 +2222,45 @@ static void pump_input_and_render(struct w2c_env *env) {
                     } else {
                         env->rect_bot = r_main;
                         if (cur_gs == 1 && env->tex_eng1_alpha) {
-                            /* Always draw core gameplay HUD (HP/PP/PB, Action Palette, Radar, Party, Target, Name)
-                             * even if hud_prompts is OFF in settings.ini (#96); hud_prompts only gates button badges! */
+                            /* PSZ-Native Single-Screen Gameplay HUD (#96/#102):
+                             * Top-left native chamfered Player Status + Party Ally cards,
+                             * Top-center Enemy Lock-On bar, Top-right chamfered Radar frame,
+                             * Bottom-right 3-slot Action Palette + R FLIP pill. */
                             static uint32_t hud_masked[DS_W * DS_H];
                             psz_extract_eng1_hud_widgets(env->fb_bot, hud_masked);
                             SDL_UpdateTexture(env->tex_eng1_alpha, NULL, hud_masked, DS_W * (int)sizeof(uint32_t));
-                            int pad = (r_main.w * 12) / 960;
+                            int pad = (r_main.w * 14) / 960;
                             if (pad < 8) pad = 8;
                             int bw_w = (r_main.w * 256) / 960;
                             int bw_h = (bw_w * 58) / 128;
+                            int pal_lift = env->hud_prompts ? ((r_main.h * 20) / 544) : 0;
                             SDL_Rect src_hp  = { 0, 2, 128, 58 };
                             SDL_Rect dst_hp  = { r_main.x + pad, r_main.y + pad, bw_w, bw_h };
                             SDL_Rect src_pal = { 128, 2, 128, 58 };
-                            SDL_Rect dst_pal = { r_main.x + r_main.w - bw_w - pad, r_main.y + r_main.h - bw_h - pad, bw_w, bw_h };
+                            SDL_Rect dst_pal = { r_main.x + r_main.w - bw_w - pad, r_main.y + r_main.h - bw_h - pad - pal_lift, bw_w, bw_h };
                             int rw = (r_main.w * 144) / 960;
                             int rh = (rw * 96) / 98;
                             SDL_Rect src_rad = { 128, 96, 98, 96 };
                             SDL_Rect dst_rad = { r_main.x + r_main.w - rw - pad, r_main.y + pad, rw, rh };
-                            SDL_RenderCopy(env->ren, env->tex_eng1_alpha, &src_hp,  &dst_hp);
+
+                            /* Top-left Player Status Card: native HD chamfered glass when live stats ready */
+                            if (fe.play_max_hp > 0) {
+                                psz_draw_desktop_status_card(env->ren, r_main, &fe);
+                            } else {
+                                SDL_RenderCopy(env->ren, env->tex_eng1_alpha, &src_hp, &dst_hp);
+                            }
                             SDL_RenderCopy(env->ren, env->tex_eng1_alpha, &src_pal, &dst_pal);
                             if (!fm_live.visible) {
+                                int rpad = (r_main.h >= 620) ? 8 : 5;
+                                int rcut = (r_main.h >= 620) ? 10 : 7;
+                                psz_draw_glass_panel(env->ren, dst_rad.x - rpad, dst_rad.y - rpad,
+                                                     dst_rad.w + rpad * 2, dst_rad.h + rpad * 2, rcut);
                                 SDL_RenderCopy(env->ren, env->tex_eng1_alpha, &src_rad, &dst_rad);
                             }
                             /* Native Party Member HP Bars (Kai, Sarisa, Ogi, Reve, Co-op allies) */
                             psz_draw_desktop_party_hud(env->ren, r_main, &fe);
-                            /* Native Target / Enemy / Dropped Item / Object / NPC Info HUD (never sliced from VRAM!) */
+                            /* Native Target / Enemy Lock-On (Top-Center) & Item/NPC Info HUD (Bottom-Left) */
                             psz_draw_desktop_target_hud(env->ren, r_main, &fe);
-                            if (fe.play_max_hp > 0) {
-                                const char *pname = (fe.active_slot >= 0 && fe.active_slot < 3 && fe.slots[fe.active_slot].name[0])
-                                                  ? fe.slots[fe.active_slot].name : "HUNTER";
-                                int ts = (r_main.w >= 1400) ? 2 : 1;
-                                int sx = r_main.x + (r_main.w * 174) / 960;
-                                int sy = r_main.y + (r_main.w * 9) / 960;
-                                if (sy < r_main.y + 4) sy = r_main.y + 4;
-                                int pad_x = 7 * ts;
-                                int sh = 7 * ts + 8 * ts;
-                                int sw = psz_ui_text_width(pname, ts) + pad_x * 2;
-                                SDL_SetRenderDrawBlendMode(env->ren, SDL_BLENDMODE_BLEND);
-                                SDL_Rect sbg = { sx, sy, sw, sh };
-                                SDL_SetRenderDrawColor(env->ren, 24, 42, 72, 226);
-                                SDL_RenderFillRect(env->ren, &sbg);
-                                SDL_SetRenderDrawColor(env->ren, 132, 188, 232, 200);
-                                SDL_RenderDrawRect(env->ren, &sbg);
-                                psz_ui_draw_text(env->ren, sx + pad_x, sy + (sh - 7 * ts) / 2, ts, 240, 248, 255, 255, pname);
-                            }
                             if (env->hud_prompts) {
                                 int ctx_act = (fe.pal_page == 0 && (fe.pal_slots[0] == 0 || fe.pal_slots[1] == 0)) ? 1 : 0;
                                 psz_draw_desktop_palette_badges(env->ren, r_main, env->tex_prompts, plat, fe.pal_page == 1 ? 1 : 0, ctx_act);
