@@ -337,7 +337,9 @@ static int psz_run_setup_screen(SDL_Window *win, SDL_Renderer *ren, SDL_GameCont
         }
     }
 
-    int sel = st->rom_ready ? ROW_LAUNCH : ROW_ROM;
+    int first_row = st->in_game_overlay ? ROW_SCREEN_MODE : ROW_ROM;
+    int vis_count = ROW_COUNT - first_row;
+    int sel = st->in_game_overlay ? ROW_SCREEN_MODE : (st->rom_ready ? ROW_LAUNCH : ROW_ROM);
     SDL_EventState(SDL_DROPFILE, SDL_ENABLE);
     SDL_SetRenderDrawBlendMode(ren, SDL_BLENDMODE_BLEND);
 
@@ -345,7 +347,9 @@ static int psz_run_setup_screen(SDL_Window *win, SDL_Renderer *ren, SDL_GameCont
     int testing_ctrl = 0;
     int test_seen_mask = 0; /* bit0=West(PAL1), bit1=South(PAL2), bit2=East(PAL3), bit3=North */
     char test_last_msg[128] = "PRESS LEFT, BOTTOM, RIGHT, OR TOP ON YOUR CONTROLLER";
-    uint32_t last_axis_ms = 0;
+    int prev_hold_dy = 0, prev_hold_dx = 0;
+    uint32_t next_rep_y_ms = 0, next_rep_x_ms = 0;
+    uint32_t last_nav_ms = 0;
     int mouse_primed = 0;
     int last_mouse_x = 0, last_mouse_y = 0;
     for (;;) {
@@ -356,25 +360,46 @@ static int psz_run_setup_screen(SDL_Window *win, SDL_Renderer *ren, SDL_GameCont
         float sx_scale = (win_w > 0) ? ((float)ww / (float)win_w) : 1.0f;
         float sy_scale = (win_h > 0) ? ((float)wh / (float)win_h) : 1.0f;
 
-        /* Compute layout metrics dynamically so it fits 960x544 Vita, 1280x720, HiDPI, etc. */
-        int panel_w = (ww * 86) / 100;
-        if (panel_w > 980) panel_w = 980;
-        if (panel_w < 460) panel_w = ww - 20;
+        /* Responsive layout scaling across 960x544, 1280x800 Steam Deck, 1080p, 1440p, and 4K TVs. */
+        int panel_w = (ww * 88) / 100;
+        int max_pw = (wh * 165) / 100;
+        if (max_pw < 980) max_pw = 980;
+        if (panel_w > max_pw) panel_w = max_pw;
+        if (panel_w > ww - 20) panel_w = ww - 20;
+        if (panel_w < 460 && ww > 480) panel_w = 460;
+
         int panel_h = (wh * 90) / 100;
-        if (panel_h > 680) panel_h = 680;
-        if (panel_h < 390) panel_h = wh - 20;
+        if (panel_h > wh - 20) panel_h = wh - 20;
+        if (panel_h < 390 && wh > 410) panel_h = 390;
+
         int px = (ww - panel_w) / 2;
         int py = (wh - panel_h) / 2;
-        int ts = (panel_h >= 540 && panel_w >= 740) ? 2 : 1;
-        int header_h = (ts == 2) ? 72 : 46;
-        int footer_h = (ts == 2) ? 84 : 62;
+
+        int ts = panel_h / 290;
+        if (ts < 1) ts = 1;
+        if (ts > 6) ts = 6;
+        while (ts > 1 && (340 * ts > panel_w - 48 || (7 * ts + 8) * vis_count > (panel_h * 74) / 100)) {
+            ts--;
+        }
+        int sub_ts = (ts >= 4) ? (ts / 2) : (ts >= 3 ? 2 : 1);
+        while (sub_ts > 1 && 78 * 6 * sub_ts > panel_w - 48) {
+            sub_ts--;
+        }
+
+        int pad_x = 14 * ts;
+        if (pad_x < 16) pad_x = 16;
+        int ic_sz = 14 + 7 * sub_ts;
+        int header_h = 12 * ts + 7 * ts + 6 * sub_ts + 7 * sub_ts + 8 * sub_ts;
+        int footer_h = ic_sz + 8 * sub_ts + 7 * sub_ts + 6 * sub_ts + 7 * sub_ts + 12 * sub_ts;
         int list_y = py + header_h;
         int list_h = panel_h - header_h - footer_h;
-        int row_h = list_h / ROW_COUNT;
-        if (row_h < 24) row_h = 24;
+        int row_h = list_h / vis_count;
+        if (row_h < 7 * ts + 6) row_h = 7 * ts + 6;
 
         SDL_Event ev;
-        int move_y = 0, move_x = 0, activate = 0;
+        int move_y = 0, move_x = 0, page_y = 0, activate = 0;
+        int nav_from_event = 0;
+        uint32_t now = SDL_GetTicks();
         while (SDL_PollEvent(&ev)) {
             if (ev.type == SDL_QUIT) {
                 ret_code = 0;
@@ -420,13 +445,16 @@ static int psz_run_setup_screen(SDL_Window *win, SDL_Renderer *ren, SDL_GameCont
                 } else if (k == SDLK_ESCAPE || k == SDLK_F1) {
                     if (st->in_game_overlay && st->rom_ready) { ret_code = 1; goto done; }
                     if (k == SDLK_ESCAPE && !st->in_game_overlay) { ret_code = 0; goto done; }
-                } else if (k == SDLK_UP || k == SDLK_w) move_y = -1;
-                else if (k == SDLK_DOWN || k == SDLK_s) move_y = 1;
-                else if (k == SDLK_LEFT || k == SDLK_a) move_x = -1;
-                else if (k == SDLK_RIGHT || k == SDLK_d) move_x = 1;
-                else if (k == SDLK_RETURN || k == SDLK_SPACE || k == SDLK_z) activate = 1;
+                } else if (k == SDLK_UP || k == SDLK_w) { move_y = -1; last_nav_ms = now; }
+                else if (k == SDLK_DOWN || k == SDLK_s) { move_y = 1; last_nav_ms = now; }
+                else if (k == SDLK_PAGEUP) { page_y = -4; last_nav_ms = now; }
+                else if (k == SDLK_PAGEDOWN) { page_y = 4; last_nav_ms = now; }
+                else if (k == SDLK_LEFT || k == SDLK_a) { move_x = -1; last_nav_ms = now; }
+                else if (k == SDLK_RIGHT || k == SDLK_d) { move_x = 1; last_nav_ms = now; }
+                else if (k == SDLK_RETURN || k == SDLK_SPACE || k == SDLK_z) { activate = 1; last_nav_ms = now; }
             } else if (ev.type == SDL_CONTROLLERBUTTONDOWN) {
                 int b = ev.cbutton.button;
+                last_nav_ms = now;
                 if (testing_ctrl) {
                     if (b == SDL_CONTROLLER_BUTTON_START || b == SDL_CONTROLLER_BUTTON_BACK) {
                         testing_ctrl = 0;
@@ -452,25 +480,38 @@ static int psz_run_setup_screen(SDL_Window *win, SDL_Renderer *ren, SDL_GameCont
                 } else {
                     int ok_btn   = st->confirm_south ? SDL_CONTROLLER_BUTTON_A : SDL_CONTROLLER_BUTTON_B;
                     int back_btn = st->confirm_south ? SDL_CONTROLLER_BUTTON_B : SDL_CONTROLLER_BUTTON_A;
-                    if (b == SDL_CONTROLLER_BUTTON_DPAD_UP) move_y = -1;
-                    else if (b == SDL_CONTROLLER_BUTTON_DPAD_DOWN) move_y = 1;
-                    else if (b == SDL_CONTROLLER_BUTTON_DPAD_LEFT) move_x = -1;
-                    else if (b == SDL_CONTROLLER_BUTTON_DPAD_RIGHT) move_x = 1;
-                    else if (b == ok_btn || b == SDL_CONTROLLER_BUTTON_START) activate = 1;
-                    else if (b == back_btn && st->in_game_overlay && st->rom_ready) { ret_code = 1; goto done; }
+                    if (b == SDL_CONTROLLER_BUTTON_DPAD_UP) { move_y = -1; nav_from_event = 1; }
+                    else if (b == SDL_CONTROLLER_BUTTON_DPAD_DOWN) { move_y = 1; nav_from_event = 1; }
+                    else if (b == SDL_CONTROLLER_BUTTON_DPAD_LEFT) { move_x = -1; nav_from_event = 1; }
+                    else if (b == SDL_CONTROLLER_BUTTON_DPAD_RIGHT) { move_x = 1; nav_from_event = 1; }
+                    else if (b == SDL_CONTROLLER_BUTTON_LEFTSHOULDER) page_y = -4;
+                    else if (b == SDL_CONTROLLER_BUTTON_RIGHTSHOULDER) page_y = 4;
+                    else if (b == SDL_CONTROLLER_BUTTON_START) {
+                        if (st->rom_ready) { ret_code = 1; goto done; }
+                        activate = 1;
+                    } else if (b == ok_btn) activate = 1;
+                    else if ((b == back_btn || b == SDL_CONTROLLER_BUTTON_GUIDE) && st->in_game_overlay && st->rom_ready) {
+                        ret_code = 1;
+                        goto done;
+                    }
                 }
             } else if (ev.type == SDL_MOUSEMOTION && !testing_ctrl) {
                 int mx = (int)((float)ev.motion.x * sx_scale);
                 int my = (int)((float)ev.motion.y * sy_scale);
+                int min_delta = (int)(12.0f * sx_scale);
+                if (min_delta < 12) min_delta = 12;
                 if (!mouse_primed) {
                     mouse_primed = 1;
                     last_mouse_x = mx;
                     last_mouse_y = my;
-                } else if (abs(mx - last_mouse_x) + abs(my - last_mouse_y) >= 4) {
+                } else if (abs(mx - last_mouse_x) + abs(my - last_mouse_y) >= min_delta) {
                     last_mouse_x = mx;
                     last_mouse_y = my;
-                    if (mx >= px + 16 && mx <= px + panel_w - 16 && my >= list_y && my < list_y + ROW_COUNT * row_h) {
-                        sel = (my - list_y) / row_h;
+                    /* Ignore mouse jitter while user is actively navigating via controller/keyboard */
+                    if (now - last_nav_ms >= 400 &&
+                        mx >= px + pad_x && mx <= px + panel_w - pad_x &&
+                        my >= list_y && my < list_y + vis_count * row_h) {
+                        sel = first_row + (my - list_y) / row_h;
                     }
                 }
             } else if (ev.type == SDL_MOUSEBUTTONDOWN && ev.button.button == SDL_BUTTON_LEFT) {
@@ -479,8 +520,9 @@ static int psz_run_setup_screen(SDL_Window *win, SDL_Renderer *ren, SDL_GameCont
                 } else {
                     int mx = (int)((float)ev.button.x * sx_scale);
                     int my = (int)((float)ev.button.y * sy_scale);
-                    if (mx >= px + 16 && mx <= px + panel_w - 16 && my >= list_y && my < list_y + ROW_COUNT * row_h) {
-                        sel = (my - list_y) / row_h;
+                    if (mx >= px + pad_x && mx <= px + panel_w - pad_x &&
+                        my >= list_y && my < list_y + vis_count * row_h) {
+                        sel = first_row + (my - list_y) / row_h;
                         if (sel == ROW_ROM || sel == ROW_LAUNCH || sel == ROW_CTRL_TEST) activate = 1;
                         else move_x = 1;
                     }
@@ -488,19 +530,62 @@ static int psz_run_setup_screen(SDL_Window *win, SDL_Renderer *ren, SDL_GameCont
             }
         }
 
+        /* Smooth controller D-Pad & Left Stick hold-to-repeat (260ms initial delay, 90ms repeat) */
         if (pad && !testing_ctrl) {
-            uint32_t now = SDL_GetTicks();
-            if (now - last_axis_ms > 180) {
-                int16_t lx = SDL_GameControllerGetAxis(pad, SDL_CONTROLLER_AXIS_LEFTX);
-                int16_t ly = SDL_GameControllerGetAxis(pad, SDL_CONTROLLER_AXIS_LEFTY);
-                if (ly < -16000) { move_y = -1; last_axis_ms = now; }
-                else if (ly > 16000) { move_y = 1; last_axis_ms = now; }
-                else if (lx < -16000) { move_x = -1; last_axis_ms = now; }
-                else if (lx > 16000) { move_x = 1; last_axis_ms = now; }
+            int hold_dy = 0, hold_dx = 0;
+            if (SDL_GameControllerGetButton(pad, SDL_CONTROLLER_BUTTON_DPAD_UP)) hold_dy = -1;
+            else if (SDL_GameControllerGetButton(pad, SDL_CONTROLLER_BUTTON_DPAD_DOWN)) hold_dy = 1;
+            if (SDL_GameControllerGetButton(pad, SDL_CONTROLLER_BUTTON_DPAD_LEFT)) hold_dx = -1;
+            else if (SDL_GameControllerGetButton(pad, SDL_CONTROLLER_BUTTON_DPAD_RIGHT)) hold_dx = 1;
+
+            int16_t lx = SDL_GameControllerGetAxis(pad, SDL_CONTROLLER_AXIS_LEFTX);
+            int16_t ly = SDL_GameControllerGetAxis(pad, SDL_CONTROLLER_AXIS_LEFTY);
+            if (hold_dy == 0) {
+                if (ly < -16000) hold_dy = -1;
+                else if (ly > 16000) hold_dy = 1;
             }
+            if (hold_dx == 0) {
+                if (lx < -16000) hold_dx = -1;
+                else if (lx > 16000) hold_dx = 1;
+            }
+
+            if (hold_dy != 0) {
+                if (hold_dy != prev_hold_dy) {
+                    if (!nav_from_event && move_y == 0) move_y = hold_dy;
+                    next_rep_y_ms = now + 260;
+                    last_nav_ms = now;
+                } else if (now >= next_rep_y_ms) {
+                    if (move_y == 0) move_y = hold_dy;
+                    next_rep_y_ms = now + 90;
+                    last_nav_ms = now;
+                }
+            }
+            if (hold_dx != 0) {
+                if (hold_dx != prev_hold_dx) {
+                    if (!nav_from_event && move_x == 0) move_x = hold_dx;
+                    next_rep_x_ms = now + 260;
+                    last_nav_ms = now;
+                } else if (now >= next_rep_x_ms) {
+                    if (move_x == 0) move_x = hold_dx;
+                    next_rep_x_ms = now + 90;
+                    last_nav_ms = now;
+                }
+            }
+            prev_hold_dy = hold_dy;
+            prev_hold_dx = hold_dx;
+        } else {
+            prev_hold_dy = 0;
+            prev_hold_dx = 0;
         }
 
-        if (!testing_ctrl && move_y != 0) sel = (sel + move_y + ROW_COUNT) % ROW_COUNT;
+        if (!testing_ctrl && page_y != 0) {
+            sel += page_y;
+            if (sel < first_row) sel = first_row;
+            if (sel >= ROW_COUNT) sel = ROW_COUNT - 1;
+        } else if (!testing_ctrl && move_y != 0) {
+            int idx = (sel - first_row + move_y + vis_count) % vis_count;
+            sel = first_row + idx;
+        }
 
         if (!testing_ctrl && (move_x != 0 || (activate && sel != ROW_ROM && sel != ROW_LAUNCH && sel != ROW_CTRL_TEST))) {
             int dir = (move_x < 0) ? -1 : 1;
@@ -605,7 +690,7 @@ static int psz_run_setup_screen(SDL_Window *win, SDL_Renderer *ren, SDL_GameCont
         SDL_RenderClear(ren);
 
         /* Subtle top accent glow */
-        SDL_Rect top_glow = { 0, 0, ww, 4 };
+        SDL_Rect top_glow = { 0, 0, ww, 3 + ts };
         SDL_SetRenderDrawColor(ren, 56, 189, 248, 255);
         SDL_RenderFillRect(ren, &top_glow);
 
@@ -615,19 +700,28 @@ static int psz_run_setup_screen(SDL_Window *win, SDL_Renderer *ren, SDL_GameCont
         SDL_RenderFillRect(ren, &card);
         SDL_SetRenderDrawColor(ren, 45, 72, 118, 255);
         SDL_RenderDrawRect(ren, &card);
+        if (ts >= 2) {
+            SDL_Rect card2 = { px + 1, py + 1, panel_w - 2, panel_h - 2 };
+            SDL_RenderDrawRect(ren, &card2);
+        }
 
         /* Header */
-        const char *hdr = st->in_game_overlay ? "PHANTASY STAR ZERO - DISPLAY & INPUT SETTINGS"
+        const char *hdr = st->in_game_overlay ? "PHANTASY STAR ZERO - PORT SETTINGS"
                                               : "PHANTASY STAR ZERO - FIRST-BOOT SETUP";
-        psz_ui_draw_text(ren, px + 24, py + 16, ts, 56, 189, 248, 255, hdr);
-        psz_ui_draw_text(ren, px + 24, py + 16 + 11 * ts, 1, 148, 163, 184, 255,
-                         "DRAG & DROP YOUR .NDS ROM ONTO THIS WINDOW OR SELECT OPTIONS BELOW (F1 ANYTIME)");
+        const char *sub_hdr = st->in_game_overlay
+            ? "CHANGES APPLY IMMEDIATELY ON RESUME  (PRESS START OR BACK TO RESUME)"
+            : "DRAG & DROP YOUR .NDS ROM ONTO THIS WINDOW OR SELECT OPTIONS BELOW";
+        psz_ui_draw_text(ren, px + pad_x, py + 10 * ts, ts, 56, 189, 248, 255, hdr);
+        psz_ui_draw_text(ren, px + pad_x, py + 10 * ts + 7 * ts + 6 * sub_ts, sub_ts,
+                         148, 163, 184, 255, sub_hdr);
 
         /* Rows */
         char val_buf[128];
-        for (int r = 0; r < ROW_COUNT; r++) {
-            int ry = list_y + r * row_h;
-            SDL_Rect rbox = { px + 18, ry + 2, panel_w - 36, row_h - 4 };
+        int row_gap = (ts >= 3) ? 3 : 2;
+        for (int r = first_row; r < ROW_COUNT; r++) {
+            int vr_idx = r - first_row;
+            int ry = list_y + vr_idx * row_h;
+            SDL_Rect rbox = { px + pad_x, ry + row_gap, panel_w - 2 * pad_x, row_h - 2 * row_gap };
             int is_sel = (r == sel);
             int is_launch = (r == ROW_LAUNCH);
             int dimmed = (st->screen_mode != PSZ_LAYOUT_SINGLE && (r == ROW_WIDESCREEN || r == ROW_HUD_PROMPTS));
@@ -641,6 +735,10 @@ static int psz_run_setup_screen(SDL_Window *win, SDL_Renderer *ren, SDL_GameCont
                 SDL_RenderFillRect(ren, &rbox);
                 SDL_SetRenderDrawColor(ren, is_sel ? 125 : 56, is_sel ? 211 : 189, 252, 255);
                 SDL_RenderDrawRect(ren, &rbox);
+                if (is_sel && ts >= 2) {
+                    SDL_Rect rb2 = { rbox.x + 1, rbox.y + 1, rbox.w - 2, rbox.h - 2 };
+                    SDL_RenderDrawRect(ren, &rb2);
+                }
                 const char *ltxt = st->in_game_overlay ? "[ APPLY & RESUME GAME ]"
                                                        : (st->rom_ready ? "[ LAUNCH PHANTASY STAR ZERO ]"
                                                                         : "[ SELECT .NDS ROM TO LAUNCH ]");
@@ -655,6 +753,14 @@ static int psz_run_setup_screen(SDL_Window *win, SDL_Renderer *ren, SDL_GameCont
                 SDL_RenderFillRect(ren, &rbox);
                 SDL_SetRenderDrawColor(ren, 56, 189, 248, 255);
                 SDL_RenderDrawRect(ren, &rbox);
+                /* Bold left-edge focus indicator bar for clear couch/TV visibility */
+                SDL_Rect accent = { rbox.x, rbox.y, 3 + ts * 2, rbox.h };
+                SDL_SetRenderDrawColor(ren, 56, 189, 248, 255);
+                SDL_RenderFillRect(ren, &accent);
+                if (ts >= 2) {
+                    SDL_Rect rb2 = { rbox.x + 1, rbox.y + 1, rbox.w - 2, rbox.h - 2 };
+                    SDL_RenderDrawRect(ren, &rb2);
+                }
             } else {
                 SDL_SetRenderDrawColor(ren, 22, 32, 52, 255);
                 SDL_RenderFillRect(ren, &rbox);
@@ -738,21 +844,23 @@ static int psz_run_setup_screen(SDL_Window *win, SDL_Renderer *ren, SDL_GameCont
             uint8_t lr = dimmed ? 100 : (is_sel ? 255 : 203);
             uint8_t lg = dimmed ? 116 : (is_sel ? 255 : 213);
             uint8_t lb = dimmed ? 139 : (is_sel ? 255 : 225);
-            psz_ui_draw_text(ren, rbox.x + 14, ty, ts, lr, lg, lb, 255, lbl);
+            int lbl_pad = 10 + ts * 4;
+            psz_ui_draw_text(ren, rbox.x + lbl_pad, ty, ts, lr, lg, lb, 255, lbl);
 
-            uint8_t vr = (r == ROW_ROM && st->rom_ready) ? 74 : (dimmed ? 90 : 56);
-            uint8_t vg = (r == ROW_ROM && st->rom_ready) ? 222 : (dimmed ? 105 : 189);
-            uint8_t vb = (r == ROW_ROM && st->rom_ready) ? 128 : (dimmed ? 128 : 248);
+            uint8_t vr = (r == ROW_ROM && st->rom_ready) ? 74 : (dimmed ? 90 : (is_sel ? 125 : 56));
+            uint8_t vg = (r == ROW_ROM && st->rom_ready) ? 222 : (dimmed ? 105 : (is_sel ? 211 : 189));
+            uint8_t vb = (r == ROW_ROM && st->rom_ready) ? 128 : (dimmed ? 128 : (is_sel ? 252 : 248));
             int vw = psz_ui_text_width(val_buf, ts);
-            int vx = rbox.x + rbox.w - vw - 14;
-            if (vx < rbox.x + 180) vx = rbox.x + 180;
+            int vx = rbox.x + rbox.w - vw - lbl_pad;
+            int min_vx = rbox.x + lbl_pad + psz_ui_text_width(lbl, ts) + 12 * ts;
+            if (vx < min_vx) vx = min_vx;
             psz_ui_draw_text(ren, vx, ty, ts, vr, vg, vb, 255, val_buf);
         }
 
         /* Interactive Controller Button Diamond Tester Modal (when testing_ctrl == 1) */
         if (testing_ctrl) {
             int pplat_t = psz_resolve_prompt_platform(st->controller_style, pad);
-            SDL_Rect mdim = { px + 14, list_y - 4, panel_w - 28, list_h + 8 };
+            SDL_Rect mdim = { px + pad_x, list_y - 4, panel_w - 2 * pad_x, list_h + 8 };
             SDL_SetRenderDrawColor(ren, 12, 20, 38, 248);
             SDL_RenderFillRect(ren, &mdim);
             SDL_SetRenderDrawColor(ren, 56, 189, 248, 255);
@@ -760,7 +868,7 @@ static int psz_run_setup_screen(SDL_Window *win, SDL_Renderer *ren, SDL_GameCont
 
             const char *mtitle = "CONTROLLER ALIGNMENT CHECK (COMBAT PALETTE + MENU)";
             psz_ui_draw_text(ren, mdim.x + (mdim.w - psz_ui_text_width(mtitle, ts)) / 2,
-                             mdim.y + 14, ts, 56, 189, 248, 255, mtitle);
+                             mdim.y + 10 * ts, ts, 56, 189, 248, 255, mtitle);
 
             const uint8_t *ks_t = SDL_GetKeyboardState(NULL);
             int held_w = (pad && SDL_GameControllerGetButton(pad, SDL_CONTROLLER_BUTTON_X)) || (ks_t && ks_t[SDL_SCANCODE_A]);
@@ -769,9 +877,11 @@ static int psz_run_setup_screen(SDL_Window *win, SDL_Renderer *ren, SDL_GameCont
             int held_n = (pad && SDL_GameControllerGetButton(pad, SDL_CONTROLLER_BUTTON_Y)) || (ks_t && ks_t[SDL_SCANCODE_S]);
 
             int cx = mdim.x + mdim.w / 2;
-            int cy = mdim.y + mdim.h / 2 - 12;
-            int rad = (ts == 2) ? 62 : 42;
-            int bsz = (ts == 2) ? 46 : 32;
+            int cy = mdim.y + mdim.h / 2 - 6 * ts;
+            int rad = 32 * ts;
+            if (rad > mdim.h / 4) rad = mdim.h / 4;
+            int bsz = 22 * ts;
+            if (bsz < 30) bsz = 30;
             struct { int dx, dy, icon, held, seen; const char *role; const char *sub; } dbtns[4] = {
                 { -rad * 2,  0,       PSZ_PROMPT_WEST,  held_w, (test_seen_mask & 1), "LEFT = PALETTE 1", "COMBAT SLOT 1" },
                 {  0,        rad,     PSZ_PROMPT_SOUTH, held_s, (test_seen_mask & 2), "BOTTOM = PALETTE 2", st->confirm_south ? "MENU OK + SLOT 2" : "MENU BACK + SLOT 2" },
@@ -781,7 +891,8 @@ static int psz_run_setup_screen(SDL_Window *win, SDL_Renderer *ren, SDL_GameCont
             for (int k = 0; k < 4; k++) {
                 int bx = cx + dbtns[k].dx;
                 int by = cy + dbtns[k].dy;
-                SDL_Rect box = { bx - bsz / 2 - 4, by - bsz / 2 - 4, bsz + 8, bsz + 8 };
+                int bpad = 3 * sub_ts;
+                SDL_Rect box = { bx - bsz / 2 - bpad, by - bsz / 2 - bpad, bsz + 2 * bpad, bsz + 2 * bpad };
                 if (dbtns[k].held) {
                     SDL_SetRenderDrawColor(ren, 234, 179, 8, 255);
                 } else if (dbtns[k].seen) {
@@ -796,35 +907,34 @@ static int psz_run_setup_screen(SDL_Window *win, SDL_Renderer *ren, SDL_GameCont
                 SDL_RenderDrawRect(ren, &box);
                 psz_draw_prompt_icon(ren, prompt_tex, pplat_t, dbtns[k].icon, bx - bsz / 2, by - bsz / 2, bsz);
 
-                int rw = psz_ui_text_width(dbtns[k].role, 1);
-                int sw2 = psz_ui_text_width(dbtns[k].sub, 1);
-                int ly_lbl = (k == 3) ? (box.y - 22) : (box.y + box.h + 6);
-                psz_ui_draw_text(ren, bx - rw / 2, ly_lbl, 1,
+                int rw = psz_ui_text_width(dbtns[k].role, sub_ts);
+                int sw2 = psz_ui_text_width(dbtns[k].sub, sub_ts);
+                int ly_lbl = (k == 3) ? (box.y - 20 * sub_ts) : (box.y + box.h + 5 * sub_ts);
+                psz_ui_draw_text(ren, bx - rw / 2, ly_lbl, sub_ts,
                                  dbtns[k].held ? 254 : (dbtns[k].seen ? 74 : 226),
                                  dbtns[k].held ? 240 : (dbtns[k].seen ? 222 : 232),
                                  dbtns[k].held ? 138 : (dbtns[k].seen ? 128 : 240), 255, dbtns[k].role);
-                psz_ui_draw_text(ren, bx - sw2 / 2, ly_lbl + 10, 1, 148, 163, 184, 255, dbtns[k].sub);
+                psz_ui_draw_text(ren, bx - sw2 / 2, ly_lbl + 9 * sub_ts, sub_ts, 148, 163, 184, 255, dbtns[k].sub);
             }
 
             /* Live readout + exit instruction */
-            int lw = psz_ui_text_width(test_last_msg, 1);
-            psz_ui_draw_text(ren, mdim.x + (mdim.w - lw) / 2, mdim.y + mdim.h - 44, 1,
+            int lw = psz_ui_text_width(test_last_msg, sub_ts);
+            psz_ui_draw_text(ren, mdim.x + (mdim.w - lw) / 2, mdim.y + mdim.h - 28 * sub_ts, sub_ts,
                              250, 204, 21, 255, test_last_msg);
             const char *exit_hint = ((test_seen_mask & 7) == 7)
                 ? "ALL 3 ACTION PALETTE BUTTONS VERIFIED! PRESS START / ESC / CLICK TO RETURN"
-                : "TIP: SWITCH TO 'POSITIONAL (N/S/E/W)' IF YOUR PAD LABELS DON'T MATCH  |  START / ESC / CLICK: DONE";
-            int ew = psz_ui_text_width(exit_hint, 1);
-            psz_ui_draw_text(ren, mdim.x + (mdim.w - ew) / 2, mdim.y + mdim.h - 24, 1,
+                : "TIP: SWITCH TO 'POSITIONAL (N/S/E/W)' IF LABELS DIFFER  |  START / ESC: DONE";
+            int ew = psz_ui_text_width(exit_hint, sub_ts);
+            psz_ui_draw_text(ren, mdim.x + (mdim.w - ew) / 2, mdim.y + mdim.h - 15 * sub_ts, sub_ts,
                              ((test_seen_mask & 7) == 7) ? 74 : 148,
                              ((test_seen_mask & 7) == 7) ? 222 : 163,
                              ((test_seen_mask & 7) == 7) ? 128 : 184, 255, exit_hint);
         }
 
         /* Live CC0 Button Prompt Preview Strip + Status Footer */
-        int fy = py + panel_h - footer_h + 6;
+        int fy = py + panel_h - footer_h + 6 * sub_ts;
         int pplat = psz_resolve_prompt_platform(st->controller_style, pad);
-        int ic_sz = (ts == 2) ? 24 : 18;
-        int ix = px + 24;
+        int ix = px + pad_x;
         int live_s = (pad && SDL_GameControllerGetButton(pad, SDL_CONTROLLER_BUTTON_A));
         int live_e = (pad && SDL_GameControllerGetButton(pad, SDL_CONTROLLER_BUTTON_B));
         int live_w = (pad && SDL_GameControllerGetButton(pad, SDL_CONTROLLER_BUTTON_X));
@@ -841,29 +951,35 @@ static int psz_run_setup_screen(SDL_Window *win, SDL_Renderer *ren, SDL_GameCont
         };
         const char *prev_lbls[6] = { "OK", "BACK", "PAL1", "PAL2", "PAL3", "FLIP" };
         for (int k = 0; k < 6; k++) {
+            int lbl_w = psz_ui_text_width(prev_lbls[k], sub_ts);
             if (prev_held[k]) {
-                SDL_Rect hl = { ix - 3, fy - 3, ic_sz + psz_ui_text_width(prev_lbls[k], 1) + 10, ic_sz + 6 };
+                SDL_Rect hl = { ix - 3, fy - 3, ic_sz + lbl_w + 10 * sub_ts, ic_sz + 6 };
                 SDL_SetRenderDrawColor(ren, 234, 179, 8, 90);
                 SDL_RenderFillRect(ren, &hl);
                 SDL_SetRenderDrawColor(ren, 250, 204, 21, 255);
                 SDL_RenderDrawRect(ren, &hl);
             }
             psz_draw_prompt_icon(ren, prompt_tex, pplat, prev_icons[k], ix, fy, ic_sz);
-            psz_ui_draw_text(ren, ix + ic_sz + 4, fy + (ic_sz - 7) / 2, 1,
+            psz_ui_draw_text(ren, ix + ic_sz + 4 * sub_ts, fy + (ic_sz - 7 * sub_ts) / 2, sub_ts,
                              prev_held[k] ? 254 : 203, prev_held[k] ? 240 : 213, prev_held[k] ? 138 : 225,
                              255, prev_lbls[k]);
-            ix += ic_sz + psz_ui_text_width(prev_lbls[k], 1) + 16;
+            ix += ic_sz + lbl_w + 14 * sub_ts;
         }
 
-        int sy_msg = fy + ic_sz + 8;
+        int sy_msg = fy + ic_sz + 6 * sub_ts;
         if (st->status_msg[0]) {
-            psz_ui_draw_text(ren, px + 24, sy_msg, 1,
+            psz_ui_draw_text(ren, px + pad_x, sy_msg, sub_ts,
                              st->status_is_err ? 248 : 74,
                              st->status_is_err ? 113 : 222,
                              st->status_is_err ? 113 : 128, 255, st->status_msg);
         }
-        psz_ui_draw_text(ren, px + 24, sy_msg + 14, 1, 148, 163, 184, 255,
-                         "F1: SETUP   F2: LAYOUT   F8: ASPECT   TAB: MENU/MAP VIEW   F6: SCALE   F7: FPS");
+        const char *hint_line = pad
+            ? (st->in_game_overlay
+                ? "D-PAD/STICK: NAV   L/R: PAGE   LEFT/RIGHT: CHANGE   START/BACK: APPLY & RESUME"
+                : "D-PAD/STICK: NAV   L/R: PAGE   LEFT/RIGHT: CHANGE   START: LAUNCH")
+            : "ARROWS: NAV   LEFT/RIGHT: CHANGE   F1: SETUP   F2: LAYOUT   F6: SCALE   F7: FPS";
+        psz_ui_draw_text(ren, px + pad_x, sy_msg + 7 * sub_ts + 5 * sub_ts, sub_ts,
+                         148, 163, 184, 255, hint_line);
 
         SDL_RenderPresent(ren);
         SDL_Delay(16);

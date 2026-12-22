@@ -42,6 +42,7 @@ static int g_room_count = 0;
 
 static WsEv g_q[WS_Q_CAP];
 static int g_q_head = 0, g_q_tail = 0, g_q_count = 0;
+static ULONGLONG g_last_ping_ms = 0;
 
 static void ensure_init(void) {
     if (!g_lock_init) {
@@ -185,15 +186,60 @@ static void handle_text_msg(HINTERNET ws, LONG gen, const char *txt) {
 }
 
 typedef struct {
-    HINTERNET ws;
+    int tls;
+    INTERNET_PORT port;
+    wchar_t whost[256];
+    wchar_t wpath[512];
     LONG gen;
 } RecvArgs;
 
 static DWORD WINAPI recv_thread_proc(LPVOID param) {
     RecvArgs *ra = (RecvArgs *)param;
-    HINTERNET ws = ra->ws;
     LONG gen = ra->gen;
+
+    HINTERNET hSess = WinHttpOpen(L"psz-decomp/0.2", WINHTTP_ACCESS_TYPE_AUTOMATIC_PROXY,
+                                  WINHTTP_NO_PROXY_NAME, WINHTTP_NO_PROXY_BYPASS, 0);
+    HINTERNET hConn = hSess ? WinHttpConnect(hSess, ra->whost, ra->port, 0) : NULL;
+    HINTERNET hReq = hConn ? WinHttpOpenRequest(hConn, L"GET", ra->wpath, NULL, WINHTTP_NO_REFERER,
+                                                WINHTTP_DEFAULT_ACCEPT_TYPES,
+                                                ra->tls ? WINHTTP_FLAG_SECURE : 0) : NULL;
     free(ra);
+
+    HINTERNET ws = NULL;
+    if (hReq &&
+        WinHttpSetOption(hReq, WINHTTP_OPTION_UPGRADE_TO_WEB_SOCKET, NULL, 0) &&
+        WinHttpSendRequest(hReq, WINHTTP_NO_ADDITIONAL_HEADERS, 0, NULL, 0, 0, 0) &&
+        WinHttpReceiveResponse(hReq, NULL)) {
+        ws = WinHttpWebSocketCompleteUpgrade(hReq, 0);
+    }
+    if (hReq) WinHttpCloseHandle(hReq);
+
+    if (!ws) {
+        if (hConn) WinHttpCloseHandle(hConn);
+        if (hSess) WinHttpCloseHandle(hSess);
+        EnterCriticalSection(&g_lock);
+        if (gen == g_gen && g_role != 0) {
+            uint8_t ev[2] = { PSZ_WS_EV_DISCONNECTED, 2 };
+            q_push_locked(ev, 2);
+            g_role = 0;
+        }
+        LeaveCriticalSection(&g_lock);
+        return 0;
+    }
+
+    EnterCriticalSection(&g_lock);
+    if (gen != g_gen || g_role == 0) {
+        LeaveCriticalSection(&g_lock);
+        WinHttpWebSocketClose(ws, WINHTTP_WEB_SOCKET_SUCCESS_CLOSE_STATUS, NULL, 0);
+        WinHttpCloseHandle(ws);
+        WinHttpCloseHandle(hConn);
+        WinHttpCloseHandle(hSess);
+        return 0;
+    }
+    g_hSession = hSess;
+    g_hConnect = hConn;
+    g_hWs = ws;
+    LeaveCriticalSection(&g_lock);
 
     uint8_t msg_buf[16384];
     DWORD total = 0;
@@ -296,52 +342,25 @@ static int parse_ws_url(const char *base, const char *path_suffix,
 
 static int connect_path(const char *path, int role) {
     ensure_init();
-    int tls = 0;
-    wchar_t whost[256], wpath[512];
-    INTERNET_PORT port = 80;
-    if (parse_ws_url(g_server_url, path, &tls, whost, 256, &port, wpath, 512) != 0) return -1;
+    RecvArgs *ra = (RecvArgs *)calloc(1, sizeof(RecvArgs));
+    if (!ra) return -1;
+    if (parse_ws_url(g_server_url, path, &ra->tls, ra->whost, 256, &ra->port, ra->wpath, 512) != 0) {
+        free(ra);
+        return -1;
+    }
 
     EnterCriticalSection(&g_lock);
     disconnect_locked();
-    LONG gen = g_gen;
+    ra->gen = g_gen;
     g_role = role;
-
-    HINTERNET hSess = WinHttpOpen(L"psz-decomp/0.2", WINHTTP_ACCESS_TYPE_AUTOMATIC_PROXY,
-                                  WINHTTP_NO_PROXY_NAME, WINHTTP_NO_PROXY_BYPASS, 0);
-    if (!hSess) { LeaveCriticalSection(&g_lock); return -1; }
-    HINTERNET hConn = WinHttpConnect(hSess, whost, port, 0);
-    if (!hConn) { WinHttpCloseHandle(hSess); LeaveCriticalSection(&g_lock); return -1; }
-    HINTERNET hReq = WinHttpOpenRequest(hConn, L"GET", wpath, NULL, WINHTTP_NO_REFERER,
-                                        WINHTTP_DEFAULT_ACCEPT_TYPES,
-                                        tls ? WINHTTP_FLAG_SECURE : 0);
-    if (!hReq) { WinHttpCloseHandle(hConn); WinHttpCloseHandle(hSess); LeaveCriticalSection(&g_lock); return -1; }
-
-    BOOL ok = WinHttpSetOption(hReq, WINHTTP_OPTION_UPGRADE_TO_WEB_SOCKET, NULL, 0)
-           && WinHttpSendRequest(hReq, WINHTTP_NO_ADDITIONAL_HEADERS, 0, NULL, 0, 0, 0)
-           && WinHttpReceiveResponse(hReq, NULL);
-    if (!ok) {
-        WinHttpCloseHandle(hReq); WinHttpCloseHandle(hConn); WinHttpCloseHandle(hSess);
-        LeaveCriticalSection(&g_lock);
-        return -1;
-    }
-
-    HINTERNET hWs = WinHttpWebSocketCompleteUpgrade(hReq, 0);
-    WinHttpCloseHandle(hReq);
-    if (!hWs) {
-        WinHttpCloseHandle(hConn); WinHttpCloseHandle(hSess);
-        LeaveCriticalSection(&g_lock);
-        return -1;
-    }
-
-    g_hSession = hSess;
-    g_hConnect = hConn;
-    g_hWs = hWs;
-    RecvArgs *ra = (RecvArgs *)malloc(sizeof(RecvArgs));
-    ra->ws = hWs;
-    ra->gen = gen;
     g_thread = CreateThread(NULL, 0, recv_thread_proc, ra, 0, NULL);
+    int ok = (g_thread != NULL);
+    if (!ok) {
+        g_role = 0;
+        free(ra);
+    }
     LeaveCriticalSection(&g_lock);
-    return 0;
+    return ok ? 0 : -1;
 }
 
 void psz_ws_set_server(const char *base_url) {
@@ -414,9 +433,17 @@ int psz_ws_send_binary(const uint8_t *data, uint32_t len) {
 int psz_ws_poll_event(uint8_t *out, uint32_t max_len) {
     ensure_init();
     if (!out || max_len == 0) return 0;
+
+    ULONGLONG now_ms = GetTickCount64();
+    HINTERNET ping_ws = NULL;
     EnterCriticalSection(&g_lock);
+    if (g_hWs && g_role == 2 && (now_ms - g_last_ping_ms) >= 12000ULL) {
+        g_last_ping_ms = now_ms;
+        ping_ws = g_hWs;
+    }
     if (g_q_count == 0) {
         LeaveCriticalSection(&g_lock);
+        if (ping_ws) ws_send_text_handle(ping_ws, "{\"t\":\"ping\"}");
         return 0;
     }
     uint32_t n = g_q[g_q_head].len;
@@ -425,5 +452,6 @@ int psz_ws_poll_event(uint8_t *out, uint32_t max_len) {
     g_q_head = (g_q_head + 1) % WS_Q_CAP;
     g_q_count--;
     LeaveCriticalSection(&g_lock);
+    if (ping_ws) ws_send_text_handle(ping_ws, "{\"t\":\"ping\"}");
     return (int)n;
 }

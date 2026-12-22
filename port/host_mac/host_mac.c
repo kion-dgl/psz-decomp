@@ -222,6 +222,7 @@ struct w2c_env {
     uint64_t t0_ns;
     uint64_t last_vblank_ns;
     int vblank_pumped_this_frame;
+    int resume_suppress_frames; /* Brief input suppression after closing modal Port Menu */
 #ifdef _WIN32
     LARGE_INTEGER qpc_freq;
 #elif defined(__APPLE__)
@@ -1531,6 +1532,20 @@ static void open_ingame_setup_overlay(struct w2c_env *env) {
     }
     update_window_title(env);
     save_settings_ini(env);
+
+    /* Flush stale SDL events and briefly suppress held exit buttons/sticks so closing
+     * the Port Menu never bleeds inputs into gameplay or Start Menu, and reset VBlank
+     * pacing so we don't try to catch up elapsed menu time. */
+    SDL_PumpEvents();
+    SDL_FlushEvents(SDL_FIRSTEVENT, SDL_LASTEVENT);
+    env->touch_down = 0;
+    env->touch_latched = 0;
+    env->last_vblank_ns = 0;
+    env->resume_suppress_frames = 12;
+    if (env->game) {
+        w2c_psz__game_psz_port_set_analog(env->game, 0u, 0u, 0u);
+        w2c_psz__game_psz_port_set_extra_btns(env->game, 0u);
+    }
 }
 
 static void trigger_desktop_option_row(struct w2c_env *env, int row, int dir, int is_accept) {
@@ -1681,6 +1696,7 @@ static void pump_input_and_render(struct w2c_env *env) {
                     }
                 }
             } else if (ev.type == SDL_KEYDOWN) {
+                if (env->resume_suppress_frames > 0) continue;
                 SDL_Keycode sym = ev.key.keysym.sym;
                 SDL_Keymod mod = ev.key.keysym.mod;
                 if (env->screen_mode == PSZ_LAYOUT_SINGLE && !env->single_swap && env->last_fe_gs == 10 && !ev.key.repeat) {
@@ -1764,6 +1780,7 @@ static void pump_input_and_render(struct w2c_env *env) {
                     fprintf(stderr, "[DEBUG] 9: Replay Ending & Credits requested\n");
                 }
             } else if (ev.type == SDL_CONTROLLERBUTTONDOWN) {
+                if (env->resume_suppress_frames > 0) continue;
                 int cb = ev.cbutton.button;
                 if (env->screen_mode == PSZ_LAYOUT_SINGLE && !env->single_swap && env->last_fe_gs == 10) {
                     int ok_btn   = env->confirm_south ? SDL_CONTROLLER_BUTTON_A : SDL_CONTROLLER_BUTTON_B;
@@ -1912,6 +1929,15 @@ static void pump_input_and_render(struct w2c_env *env) {
                 keyinput &= ~(1u << 1); /* DS B exits GS 10 back to Select File */
             }
         }
+        /* Brief input suppression after returning from modal Port Menu so held A/B/Start never bleeds */
+        if (env->resume_suppress_frames > 0) {
+            env->resume_suppress_frames--;
+            keyinput = 0x03ffu;
+            keyxy = 0x2c00u;
+            alx = aly = arx = 0;
+            env->touch_down = 0;
+            env->touch_latched = 0;
+        }
         w2c_psz__game_psz_port_set_analog(env->game, (u32)alx, (u32)aly, (u32)arx);
         {
             static int s_last_ctrl_opts = -1;
@@ -1925,7 +1951,7 @@ static void pump_input_and_render(struct w2c_env *env) {
         }
         {
             u32 extra_btns = 0u;
-            int free_roam_dodge = (env->last_fe_gs == 1 && env->last_fe_hud_id <= 0 && !env->single_swap && !g_mac_shop_ui.active);
+            int free_roam_dodge = (env->resume_suppress_frames == 0 && env->last_fe_gs == 1 && env->last_fe_hud_id <= 0 && !env->single_swap && !g_mac_shop_ui.active);
             if (free_roam_dodge) {
                 if (ks[SDL_SCANCODE_LSHIFT]) extra_btns |= 1u;
                 if (ks[SDL_SCANCODE_E])      extra_btns |= 2u; /* Dedicated PC 'E' Interact / Pickup */
