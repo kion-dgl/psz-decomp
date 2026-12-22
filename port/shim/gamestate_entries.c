@@ -1373,6 +1373,7 @@ extern void  FUN_02077b30(void *, void *);
 extern void *FUN_02077c44(void *, s32, s32);
 extern void *FUN_020b07b0(void *);
 extern void *FUN_020b0828(void *);
+extern void *FUN_020b08a0(void *);
 extern void  FUN_02039534(void *, void *);
 extern int   FUN_020b5b64(void *, void *, int);
 extern int   FUN_020b5c64(void *, void *, int);
@@ -1402,6 +1403,7 @@ extern void  FUN_020c193c(s32, s32, s32, s32, s32);
 
 extern void psz_ov12_query_shop_ui(PszShopUiState *out);
 extern int  psz_inline_shop_cam_active(void);
+extern int  psz_inline_npc_active(void);
 extern void psz_inline_shop_query_ui(PszShopUiState *out);
 
 static PszFrontendUiState g_psz_frontend_ui;
@@ -1413,7 +1415,7 @@ __attribute__((export_name("psz_port_query_shop_ui")))
 u32 psz_port_query_shop_ui(void) {
     u8 *gsm = (u8 *)FUN_0200d16c();
     s32 gs = gsm ? *(s32 *)(gsm + 12) : -1;
-    if (gs == 1 && psz_inline_shop_cam_active()) {
+    if (gs == 1 && (psz_inline_shop_cam_active() || psz_inline_npc_active())) {
         psz_inline_shop_query_ui(&g_psz_shop_ui);
     } else if (gs == 8) {
         psz_ov12_query_shop_ui(&g_psz_shop_ui);
@@ -1442,7 +1444,7 @@ u32 psz_port_query_field_map(void) {
         g_psz_field_map_overlay = 0;
     }
 
-    fm->visible = (gs == 1 && hud_id <= 0 && g_psz_field_map_overlay != 0 && !psz_inline_shop_cam_active()) ? 1 : 0;
+    fm->visible = (gs == 1 && hud_id <= 0 && g_psz_field_map_overlay != 0 && !psz_inline_shop_cam_active() && !psz_inline_npc_active()) ? 1 : 0;
     fm->is_grid = 0;
     fm->room_count = 0;
     fm->cur_col = -1;
@@ -1736,11 +1738,35 @@ u32 psz_port_query_frontend_ui(void) {
         if (aslot >= 0 && aslot < 3) st->active_slot = aslot;
     }
 
-    if (gs == 1) {
+    st->msg_text[0] = '\0';
+    st->story_name[0] = '\0';
+    st->story_visible = 0;
+    if ((gs == 12 || gs == 1) && st->active_slot >= 0) {
+        const u8 *src = (const u8 *)FUN_020870c4(sm);
+        if (src) {
+            st->slots[st->active_slot].class_id = (s32)src[36];
+            st->cc_head = src[37];
+            st->cc_hair_col = src[38];
+            st->cc_skin = src[39];
+            st->cc_costume = src[40];
+            /* After creation, the color lives on the equipped Mag. */
+            const u8 *mag = (const u8 *)FUN_020b08a0(sm);
+            st->cc_mag_col = mag && mag[0]==0 && mag[1]==17 ? mag[2] : -1;
+        }
+    }
+    if (gs == 12) {
+        extern void psz_ov017_query_dialog(PszFrontendUiState *);
+        psz_ov017_query_dialog(st);
+    } else if (gs == 1) {
         s32 *hm = (s32 *)FUN_02072af0();
         void *hud_src = FUN_02077930();
+        extern int  psz_inline_npc_active(void);
+        extern void psz_inline_npc_query(PszFrontendUiState *);
         if (psz_inline_shop_cam_active()) {
             st->hud_id = 19; /* hide gameplay HUD cleanly during live-3D inline shop & camera glide */
+        } else if (psz_inline_npc_active()) {
+            st->hud_id = 20; /* live in-engine 3D town NPC speech balloon */
+            psz_inline_npc_query(st);
         } else if (hm) {
             st->hud_id = hm[2];
         }
@@ -2414,7 +2440,7 @@ void FUN_0207137c(u8 *self) {
 
     FUN_020712e8(self);
 
-    if (psz_inline_shop_cam_active()) {
+    if (psz_inline_shop_cam_active() || psz_inline_npc_active()) {
         vt[30](self);
         return;
     }
@@ -2993,7 +3019,7 @@ static int psz_hud_allows_live_walk(void) {
     s32 *hm;
     s32 hud_id;
     if (!g_live_menu_walk) return 0;
-    if (psz_inline_shop_cam_active()) return 0;
+    if (psz_inline_shop_cam_active() || psz_inline_npc_active()) return 0;
     gsm = (u8 *)FUN_0200d16c();
     if (!gsm || *(s32 *)(gsm + 12) != 1) return 0;
     hm = (s32 *)FUN_02072af0();
@@ -3169,7 +3195,7 @@ void FUN_020adb08(char *self) {
             if (g_dev_inf_pp)   *(u16 *)(self + 336) = *(u16 *)(prof + 58);
         }
     }
-    if (psz_inline_shop_cam_active()) {
+    if (psz_inline_shop_cam_active() || psz_inline_npc_active()) {
         g_dodge_pending = 0;
         return;
     }

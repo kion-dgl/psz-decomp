@@ -1,0 +1,57 @@
+<svg xmlns="http://www.w3.org/2000/svg" xmlns:xlink="http://www.w3.org/1999/xlink" viewBox="-256 -256 512 512" width="512" height="512">
+  <defs>
+    <radialGradient id="outer" cy=".58" r=".53">
+      <stop stop-color="#cafff2"/><stop offset=".72" stop-color="#45f4ef"/>
+      <stop offset=".91" stop-color="#10badd"/><stop offset="1" stop-color="#2082b8"/>
+    </radialGradient>
+    <linearGradient id="brass" x2=".38" y2="1">
+      <stop stop-color="#fffbc4"/><stop offset=".55" stop-color="#e2bf62"/>
+      <stop offset=".84" stop-color="#ad7438"/><stop offset="1" stop-color="#f6dc80"/>
+    </linearGradient>
+    <radialGradient id="pane">
+      <stop stop-color="#fffdeb"/><stop offset=".6" stop-color="#cdffec"/>
+      <stop offset=".88" stop-color="#9bf7ef"/><stop offset=".98" stop-color="#40d5d7"/>
+      <stop offset="1" stop-color="#1c9faf"/>
+    </radialGradient>
+    <radialGradient id="light">
+      <stop stop-color="#ffffcf"/><stop offset=".8" stop-color="#fffcd4"/>
+      <stop offset=".99" stop-color="#cce6b1"/><stop offset="1" stop-color="#96cdab"/>
+    </radialGradient>
+    <radialGradient id="sun" cy=".38">
+      <stop stop-color="#ffef5c"/><stop offset=".86" stop-color="#ffc218"/><stop offset="1" stop-color="#f59c18"/>
+    </radialGradient>
+    <radialGradient id="mist">
+      <stop stop-color="#fffadd" stop-opacity=".4"/><stop offset="1" stop-color="#fffccd" stop-opacity="0"/>
+    </radialGradient>
+    <g id="mark">
+      <path d="M0 -158 L5 -148 L0 -140 L-5 -148Z" fill="#f9df75" stroke="#c4bc69" stroke-width="1.5"/>
+      <path d="M0 -210V-172 M0 -115V-51" stroke="#e0bb5e" stroke-width="2.3"/>
+    </g>
+    <g id="quarter">
+      <path d="M0 -253V-207 M0 -194V-161" fill="none" stroke="#fcf0ad" stroke-width="13"/>
+      <path d="M-110 -66 Q0 -111 110 -66 Q0 -152 -110 -66" fill="#29c9b8" opacity=".68"/>
+      <path d="M-71 -91 Q0 -117 71 -91" stroke="#87f9e7" stroke-width="6" fill="none"/>
+      <use xlink:href="#mark"/><use xlink:href="#mark" transform="rotate(22.5)"/>
+      <use xlink:href="#mark" transform="rotate(45)"/><use xlink:href="#mark" transform="rotate(67.5)"/>
+      <path d="M0 -165L10 -148L0 -134L-10 -148Z" stroke="#ceb75b" stroke-width="2" fill="#fff096"/>
+    </g>
+    <g id="orbit" fill="none">
+      <ellipse rx="122" ry="27" stroke="#b9ac59" stroke-width="13"/>
+      <ellipse rx="122" ry="27" stroke="#ffe47b" stroke-width="8"/>
+      <ellipse rx="122" ry="27" stroke="#fff9b1" stroke-width="2"/>
+    </g>
+  </defs>
+  <circle r="255" fill="url(#outer)" stroke="#ffe599" stroke-width="3"/>
+  <circle r="213" stroke="#087697" stroke-width="4" fill="url(#brass)"/>
+  <circle r="202" fill="url(#pane)" stroke="#ffeba5" stroke-width="5"/>
+  <circle r="178" fill="none" stroke="#38cdc5" stroke-width="6"/>
+  <circle r="171" fill="none" stroke="#d6ffff" stroke-width="4"/>
+  <circle r="128" fill="#43d6c4" stroke="#edfddc" stroke-width="5"/>
+  <circle r="108" fill="url(#light)"/>
+  <use xlink:href="#quarter"/><use xlink:href="#quarter" transform="rotate(90)"/>
+  <use xlink:href="#quarter" transform="rotate(180)"/><use xlink:href="#quarter" transform="rotate(270)"/>
+  <use xlink:href="#orbit" transform="rotate(45)"/><use xlink:href="#orbit" transform="rotate(-45)"/>
+  <circle r="52" fill="url(#sun)" stroke="#eabd38" stroke-width="6"/>
+  <circle r="55" fill="none" stroke="#fff899" stroke-width="3"/>
+  <circle cy="-40" r="206" fill="url(#mist)"/>
+</svg>

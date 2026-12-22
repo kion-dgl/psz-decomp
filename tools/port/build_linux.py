@@ -103,6 +103,8 @@ def main():
         "-DRC_DISABLE_LUA",
     ]
 
+    from story_base import embed_story_base
+    embed_story_base(REPO, W2C_DIR)
     c_units = sorted(W2C_DIR.glob("psz_game*.c")) + [
         wabt_rt / "wasm-rt-impl.c",
         wabt_rt / "wasm-rt-mem-impl.c",

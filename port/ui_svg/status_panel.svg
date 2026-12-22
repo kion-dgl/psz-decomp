@@ -1,0 +1,33 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 740 460" width="740" height="460">
+  <defs>
+    <linearGradient id="frameGrad" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0%" stop-color="#96bce2"/>
+      <stop offset="15%" stop-color="#bfd8f2"/>
+      <stop offset="80%" stop-color="#88b0da"/>
+      <stop offset="100%" stop-color="#769ec8"/>
+    </linearGradient>
+    <pattern id="tblScan" width="4" height="6" patternUnits="userSpaceOnUse">
+      <rect width="4" height="3" fill="#e6f1fb"/>
+      <rect y="3" width="4" height="3" fill="#d4e5f5"/>
+    </pattern>
+  </defs>
+  <!-- Drop shadow matching asymmetric bottom-right step -->
+  <path d="M 30,8 L 714,8 L 736,30 L 736,434 L 714,456 L 444,456 L 418,430 L 30,430 L 8,408 L 8,30 Z"
+        fill="#0c1626" opacity="0.34"/>
+  <!-- Outer asymmetric PSZ status panel with bottom-right diagonal step-down -->
+  <path d="M 26,4 L 710,4 L 732,26 L 732,430 L 710,452 L 440,452 L 414,426 L 26,426 L 4,404 L 4,26 Z"
+        fill="url(#frameGrad)" stroke="#1a2638" stroke-width="4" stroke-linejoin="miter"/>
+  <!-- Crisp bright white inner bevel -->
+  <path d="M 28,8 L 708,8 L 728,28 L 728,428 L 708,448 L 442,448 L 416,422 L 28,422 L 8,402 L 8,28 Z"
+        fill="none" stroke="#ffffff" stroke-width="3" opacity="0.92"/>
+  <!-- Inset scanline-textured table body -->
+  <path d="M 16,62 L 720,62 L 720,404 L 704,416 L 28,416 L 16,404 Z"
+        fill="url(#tblScan)" stroke="#5b7ea4" stroke-width="2.5"/>
+  <!-- Subtle horizontal row dividers (5 rows) -->
+  <g stroke="#9ebad6" stroke-width="2" opacity="0.75">
+    <line x1="20" y1="133" x2="716" y2="133"/>
+    <line x1="20" y1="204" x2="716" y2="204"/>
+    <line x1="20" y1="275" x2="716" y2="275"/>
+    <line x1="20" y1="346" x2="716" y2="346"/>
+  </g>
+</svg>

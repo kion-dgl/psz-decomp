@@ -59,6 +59,7 @@
 #include "psz_audio.h"
 #include "psz_setup_ui.h"
 #include "psz_frontend_ui.h"
+#include "psz_story.h"
 #include "psz_field_map.h"
 #include "host_mac_dialog.h"
 #include "psz_net_ws.h"
@@ -934,6 +935,7 @@ static void draw_single_screen_vn_prompts(struct w2c_env *env, SDL_Rect r_main) 
 /* Composite Main Engine (eng 0) at native HD 3D scale (base_w*S x 192*S, where base_w is
  * 256 for 4:3, 308 for 16:10, 342 for 16:9, 448 for 21:9, or dynamic Fit-to-Device width). */
 static PszShopUiState g_mac_shop_ui;
+static PszOffice g_office;
 static uint32_t       g_mac_shop_bg_3d[GX_MAX_W * GX_MAX_H];
 static int            g_mac_shop_bg_w = 0, g_mac_shop_bg_h = 0;
 static int            g_mac_cur_gs = -1;
@@ -2006,6 +2008,14 @@ static void pump_input_and_render(struct w2c_env *env) {
         keyxy    &= (uint16_t)~(env->verify_keys & 0x2c00u);
     }
 
+    if (office_input(&g_office, &g_mac_shop_ui,
+                     env->screen_mode == PSZ_LAYOUT_SINGLE && !env->single_swap && env->last_fe_gs == 1,
+                     ((~keyinput) & 0x03ff) | ((~keyxy) & 0x0c00))) {
+        keyinput = 0x03ffu;
+        keyxy = 0x2c00u;
+        env->touch_down = 0;
+    }
+
     m->data[DS_KEYINPUT_ADDR + 0] = (uint8_t)(keyinput & 0xffu);
     m->data[DS_KEYINPUT_ADDR + 1] = (uint8_t)(keyinput >> 8);
     m->data[DS_KEYXY_ADDR + 0]    = (uint8_t)(keyxy & 0xffu);
@@ -2120,7 +2130,17 @@ static void pump_input_and_render(struct w2c_env *env) {
                 } else if (cur_gs == 1 && g_mac_shop_ui.active && g_mac_shop_ui.view_mode > 0) {
                     /* Seamless Live-3D In-Game Shop (Weapon/Armor/Item/Photon Collector) */
                     env->rect_bot = r_main;
-                    psz_draw_desktop_shop_chrome(env->ren, r_main, env->tex_prompts, plat, env->confirm_south, &fe, &g_mac_shop_ui);
+                    office_guild(&g_office, env->ren, r_main, env->tex_prompts, plat, env->confirm_south, &fe, &g_mac_shop_ui);
+                } else if (cur_gs == 1 && fe.hud_id == 20) {
+                    /* Live In-Engine 3D Town NPC Dialog: ov004 3D world keeps running at 60 FPS! */
+                    env->rect_bot = r_main;
+                    story_render_inline_npc(&g_office, env->ren, r_main, &fe);
+                    {
+                        int eff_south = (plat == PSZ_PROMPT_PLAT_KB) ? 1 : env->confirm_south;
+                        int ok_btn = eff_south ? PSZ_PROMPT_SOUTH : PSZ_PROMPT_EAST;
+                        PszHintItem hi = { ok_btn, fe.item_count > 0 ? "CONFIRM" : "NEXT" };
+                        fe_draw_hint_bar(env->ren, r_main, env->tex_prompts, plat, &hi, 1);
+                    }
                 } else if (cur_gs == 1 && fe.hud_id >= 2 && fe.hud_id != 19 && env->tex_eng1_alpha) {
                     /* PSO L-Shaped Start Menu submenus (Items/Equip/Palette/Mags/Techs/Quest/Save):
                      * Draw seamless translucent PSO L-frame + Status Card + Submenu Header +
@@ -2199,7 +2219,9 @@ static void pump_input_and_render(struct w2c_env *env) {
                 } else if (cur_gs == 12) {
                     /* Story Visual Novel Cutscenes: Top screen ONLY + sleek CC0 Skip/Log corner prompts */
                     env->rect_bot = r_main;
+                    story_render(&g_office, env->ren, r_main, &fe);
                     draw_single_screen_vn_prompts(env, r_main);
+                    story_boss_close(&g_office, env->ren, r_main, &fe, rd16(m->data, DS_IO_BASE + 0x6c));
                 } else {
                     int fe_mode = psz_draw_single_screen_frontend(env->ren, r_main, env->tex_eng1_alpha,
                                                                   env->tex_prompts, plat, env->confirm_south, &fe);
@@ -2229,21 +2251,22 @@ static void pump_input_and_render(struct w2c_env *env) {
                             static uint32_t hud_masked[DS_W * DS_H];
                             psz_extract_eng1_hud_widgets(env->fb_bot, hud_masked);
                             SDL_UpdateTexture(env->tex_eng1_alpha, NULL, hud_masked, DS_W * (int)sizeof(uint32_t));
-                            int pad = (r_main.w * 14) / 960;
-                            if (pad < 8) pad = 8;
-                            int bw_w = (r_main.w * 256) / 960;
+                            int pad = (r_main.w * 10) / 960;
+                            if (pad < 6) pad = 6;
+                            int bw_w = (r_main.w * 224) / 960;
                             int bw_h = (bw_w * 58) / 128;
-                            int pal_lift = env->hud_prompts ? ((r_main.h * 20) / 544) : 0;
+                            int pal_w = (r_main.w * 184) / 960;
+                            int pal_h = (pal_w * 58) / 128;
                             SDL_Rect src_hp  = { 0, 2, 128, 58 };
                             SDL_Rect dst_hp  = { r_main.x + pad, r_main.y + pad, bw_w, bw_h };
                             SDL_Rect src_pal = { 128, 2, 128, 58 };
-                            SDL_Rect dst_pal = { r_main.x + r_main.w - bw_w - pad, r_main.y + r_main.h - bw_h - pad - pal_lift, bw_w, bw_h };
-                            int rw = (r_main.w * 144) / 960;
+                            SDL_Rect dst_pal = { r_main.x + r_main.w - pal_w - pad, r_main.y + r_main.h - pal_h - pad, pal_w, pal_h };
+                            int rw = (r_main.w * 136) / 960;
                             int rh = (rw * 96) / 98;
                             SDL_Rect src_rad = { 128, 96, 98, 96 };
                             SDL_Rect dst_rad = { r_main.x + r_main.w - rw - pad, r_main.y + pad, rw, rh };
 
-                            /* Top-left Player Status Card: native HD chamfered glass when live stats ready */
+                            /* Top-left Player Status Card: native HD SVG skin when live stats ready */
                             if (fe.play_max_hp > 0) {
                                 psz_draw_desktop_status_card(env->ren, r_main, &fe);
                             } else {
@@ -2251,10 +2274,7 @@ static void pump_input_and_render(struct w2c_env *env) {
                             }
                             SDL_RenderCopy(env->ren, env->tex_eng1_alpha, &src_pal, &dst_pal);
                             if (!fm_live.visible) {
-                                int rpad = (r_main.h >= 620) ? 8 : 5;
-                                int rcut = (r_main.h >= 620) ? 10 : 7;
-                                psz_draw_glass_panel(env->ren, dst_rad.x - rpad, dst_rad.y - rpad,
-                                                     dst_rad.w + rpad * 2, dst_rad.h + rpad * 2, rcut);
+                                /* Top-right Room Radar already carries its authentic mirrored DS metallic frame (#90) */
                                 SDL_RenderCopy(env->ren, env->tex_eng1_alpha, &src_rad, &dst_rad);
                             }
                             /* Native Party Member HP Bars (Kai, Sarisa, Ogi, Reve, Co-op allies) */
@@ -2263,10 +2283,16 @@ static void pump_input_and_render(struct w2c_env *env) {
                             psz_draw_desktop_target_hud(env->ren, r_main, &fe);
                             if (env->hud_prompts) {
                                 int ctx_act = (fe.pal_page == 0 && (fe.pal_slots[0] == 0 || fe.pal_slots[1] == 0)) ? 1 : 0;
-                                psz_draw_desktop_palette_badges(env->ren, r_main, env->tex_prompts, plat, fe.pal_page == 1 ? 1 : 0, ctx_act);
+                                psz_draw_desktop_palette_badges(env->ren, r_main, dst_pal, env->tex_prompts, plat, fe.pal_page == 1 ? 1 : 0, ctx_act);
                             }
                         }
                     }
+                }
+                if (g_office.handoff && !env->single_swap) {
+                    uint16_t bright = rd16(m->data, DS_IO_BASE + 0x6c);
+                    int ready = g_gx.has_front && g_gx.tri_drawn_last && fe.hud_id == 0 &&
+                                ((bright >> 14) != 1 || !(bright & 31));
+                    story_handoff(&g_office, env->ren, r_main, &fe, ready);
                 }
             } else if (env->screen_mode == PSZ_LAYOUT_DUAL_HORIZ) {
                 SDL_Rect total = fit_aspect_rect(ww, wh, DS_W * 2, DS_H);
@@ -2292,7 +2318,7 @@ static void pump_input_and_render(struct w2c_env *env) {
                 }
             }
             /* Live non-blocking PSO Field Map overlay (toggled via SELECT during gameplay) */
-            if (fm_valid && fm_live.visible) {
+            if (fm_valid && fm_live.visible && !g_office.active) {
                 SDL_Rect area = env->rect_top;
                 int is_single = (env->screen_mode == PSZ_LAYOUT_SINGLE && !env->single_swap);
                 psz_draw_desktop_field_map(env->ren, area, &fm_live,
@@ -2567,6 +2593,8 @@ static int rom_fid_bounds(struct w2c_env *env, uint32_t fid, uint32_t *out_start
     return 1;
 }
 
+#include "../office/rom/cache.h"
+
 static u32 open_rom_file_id(struct w2c_env *env, uint32_t fid, const char *label) {
     uint32_t fstart = 0, fsize = 0;
     if (!rom_fid_bounds(env, fid, &fstart, &fsize)) return (u32)-1;
@@ -2580,6 +2608,7 @@ u32 w2c_env_psz_host_fs_open(struct w2c_env *env, u32 path_ptr) {
     const char *rel = (const char *)mem_ptr(env, path_ptr);
     if (!rel) return (u32)-1;
     while (*rel == '/') rel++;
+    story_location(&g_office,rel);
     /* Drop-in custom NFTR font override: if {data}/font.nftr exists, serve it in place of ROM .NFTR (#87) */
     {
         size_t rlen = strlen(rel);
@@ -4125,6 +4154,12 @@ int psz_app_main(int argc, char **argv) {
         {
             const char *pref_drv = psz_gpu_preferred_sdl_driver(env.gpu_backend);
             if (pref_drv) SDL_SetHint(SDL_HINT_RENDER_DRIVER, pref_drv);
+#ifdef SDL_HINT_RENDER_BATCHING
+            /* Selecting a driver explicitly disables SDL's default render batching.
+             * The UI draws bitmap glyphs and chamfered panels as many small primitives.
+             * Only SDL touches the 2D presenter, so keep batching enabled on all platforms. */
+            SDL_SetHint(SDL_HINT_RENDER_BATCHING, "1");
+#endif
         }
         env.ren = SDL_CreateRenderer(env.win, -1, SDL_RENDERER_ACCELERATED | SDL_RENDERER_PRESENTVSYNC);
         if (!env.ren) {
@@ -4316,11 +4351,15 @@ int psz_app_main(int argc, char **argv) {
         return load_rc;
     }
 
+    if (!headless) {
+        office_init(&g_office, env.data_dir);
+        if (!g_office.scene.pack && env.rom_buf) story_cache(&g_office.scene, &env);
+    }
     u32 patched = w2c_psz__game_psz_port_apply_relocs(game);
     HOST_LOG("[host] Runtime relocator patched %u internal data/vtable/dispatch pointers.\n", patched);
     env.arm9_arena_ptr = w2c_psz__game_psz_port_arena_ptr(game, 0);
 
-    rl_ach_set_info("psz-decomp", "0.9.3");
+    rl_ach_set_info("psz-decomp", "0.10.0");
     if (rl_ach_init("nds", psz_ach_read_ds_ram, &env)) {
         HOST_LOG("[ach] Connected to RecompLauncher Achievements.\n");
     }
@@ -4339,6 +4378,10 @@ int psz_app_main(int argc, char **argv) {
         int eff_south = (env.verify_mode == 0 && env.confirm_south && env.pad != NULL) ? 1 : 0;
         w2c_psz__game_psz_port_set_control_opts(game, (u32)eff_south, (u32)(env.verify_mode == 0 ? env.live_menu_walk : 0));
     }
+#ifdef PSZ_SAMPLE_MARKET
+    if (env.verify_mode != 6 || !getenv("PSZ_SAMPLE_MAG")) return 1;
+    sample_mag = atoi(getenv("PSZ_SAMPLE_MAG"));
+#endif
     u32 ok = w2c_psz__game_psz_boot_init(game);
     if (env.verify_mode == 18 && (env.chaos_seed != 0u || env.chaos_frames != 0u)) {
         w2c_psz__game_psz_verify_set_chaos(game, env.chaos_seed, env.chaos_frames);
@@ -4358,6 +4401,9 @@ int psz_app_main(int argc, char **argv) {
         if (env.verify_mode != 0) {
             u32 vr = w2c_psz__game_psz_verify_tick(game, (u32)env.verify_mode);
             env.verify_keys = (uint16_t)(vr & 0xffffu);
+#ifdef PSZ_SAMPLE_MARKET
+            env.verify_keys = sample_buttons(game, env.verify_keys);
+#endif
             if (vr & (1u << 16)) env.dbg_one_hit = 1;
             if (vr & (1u << 17)) env.dbg_kill_wave = 1;
             if (vr & (1u << 31)) { env.verify_rc = 0; env.running = 0; }
@@ -4390,6 +4436,7 @@ int psz_app_main(int argc, char **argv) {
             if (env.tex_prompts[pl][ic]) SDL_DestroyTexture(env.tex_prompts[pl][ic]);
         }
     }
+    office_free(&g_office.scene);
     if (env.tex_eng0) SDL_DestroyTexture(env.tex_eng0);
     if (env.tex_eng1) SDL_DestroyTexture(env.tex_eng1);
     if (env.tex_eng1_alpha) SDL_DestroyTexture(env.tex_eng1_alpha);

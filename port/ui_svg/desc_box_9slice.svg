@@ -1,0 +1,26 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 160 120" width="160" height="120">
+  <defs>
+    <linearGradient id="frameGrad" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0%" stop-color="#96bce2"/>
+      <stop offset="28%" stop-color="#bfd8f2"/>
+      <stop offset="72%" stop-color="#8cb4dc"/>
+      <stop offset="100%" stop-color="#769ec8"/>
+    </linearGradient>
+    <pattern id="scan" width="4" height="4" patternUnits="userSpaceOnUse">
+      <rect width="4" height="2" fill="#f6fafe"/>
+      <rect y="2" width="4" height="2" fill="#dfecf8"/>
+    </pattern>
+  </defs>
+  <!-- Drop shadow -->
+  <polygon points="26,8 138,8 156,26 156,98 138,116 26,116 8,98 8,26" fill="#0c1626" opacity="0.30"/>
+  <!-- Outer 45-deg chamfered icy-blue frame -->
+  <polygon points="22,4 134,4 152,22 152,94 134,112 22,112 4,94 4,22"
+           fill="url(#frameGrad)" stroke="#1a2638" stroke-width="4" stroke-linejoin="miter"/>
+  <!-- Crisp bright white inner bevel -->
+  <polygon points="24,8 132,8 148,24 148,92 132,108 24,108 8,92 8,24"
+           fill="none" stroke="#ffffff" stroke-width="3" opacity="0.92"/>
+  <!-- Inset white scanline body (thin 22px icy-blue top trim) -->
+  <polygon points="16,24 140,24 140,90 128,102 28,102 16,90"
+           fill="url(#scan)" stroke="#5b7ea4" stroke-width="2.5"/>
+  <line x1="18" y1="26" x2="138" y2="26" stroke="#b6cde4" stroke-width="2"/>
+</svg>

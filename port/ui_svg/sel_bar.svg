@@ -1,0 +1,18 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 320 48" width="320" height="48">
+  <defs>
+    <!-- Authentic PSZ smooth orange-to-warm-gold horizontal selection gradient -->
+    <linearGradient id="selGrad" x1="0" y1="0" x2="1" y2="0">
+      <stop offset="0%" stop-color="#f28c08"/>
+      <stop offset="55%" stop-color="#f8a820"/>
+      <stop offset="88%" stop-color="#fcc64c"/>
+      <stop offset="100%" stop-color="#fde08a" stop-opacity="0.88"/>
+    </linearGradient>
+    <linearGradient id="gloss" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0%" stop-color="#fff4cc" stop-opacity="0.42"/>
+      <stop offset="40%" stop-color="#ffffff" stop-opacity="0.06"/>
+      <stop offset="100%" stop-color="#d46800" stop-opacity="0.14"/>
+    </linearGradient>
+  </defs>
+  <rect x="0" y="2" width="320" height="44" rx="2" fill="url(#selGrad)"/>
+  <rect x="0" y="2" width="320" height="44" rx="2" fill="url(#gloss)"/>
+</svg>

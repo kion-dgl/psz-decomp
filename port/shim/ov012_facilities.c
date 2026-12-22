@@ -4265,6 +4265,29 @@ void psz_inline_shop_tick(void) {
     }
 }
 
+/* Quest table records end at 0x01, followed by the next record's length.
+ * Stop before that length, even when its low byte is printable. */
+static void ishop_quest_text(char *dst, int cap, const char *src) {
+    int i=0;
+    if (src) while (i<cap-1 && src[i] && src[i]!=1) {
+        dst[i]=src[i];
+        i++;
+    }
+    dst[i]=0;
+    shop_copy_clean(dst,cap,dst);
+}
+
+/* Read the full mission text before the counter unloads its catalog. Visiting
+ * the office must never accept, cancel, report, or grant a reward. */
+static void ishop_office_brief(PszShopUiState *out, const u8 *row, int id, int cat) {
+    void *qm = FUN_02031a74();
+    if (!qm || !row || (cat != 1 && cat != 2)) return;
+    const char *title = (const char *)(unsigned long)FUN_02032208(qm, id, cat, 0, (s8)row[50]);
+    ishop_quest_text(out->office_title, sizeof(out->office_title), title);
+    const char *desc = (const char *)(unsigned long)FUN_02032208(qm, id, cat, 1, (s8)row[51]);
+    ishop_quest_text(out->office_brief, sizeof(out->office_brief), desc);
+}
+
 void psz_inline_shop_query_ui(PszShopUiState *out) {
     static const char *const kAttrNames[4] = { "Native", "Beast", "Machine", "Dark" };
     static const char *const kDiffTabs[3]  = { "Normal", "Hard", "S.Hard" };
@@ -4322,6 +4345,17 @@ void psz_inline_shop_query_ui(PszShopUiState *out) {
         out->view_mode = 1;
         out->root_cursor = g_inline_shop.root_cursor;
         if (fm == 0) {
+            if (!g_inline_shop.dlg_mode && !FUN_02084bf8(DAT_0211a51c)) {
+                int pending = ishop_has_pending_quest();
+                const u8 *rec = pending ? (const u8 *)FUN_02078cb8() : DAT_0211a3c4;
+                int id = *(const s32 *)(rec + 8), cat = (s8)rec[12];
+                out->office = 1;
+                if (id >= 0 && (cat == 1 || cat == 2)) {
+                    out->office = pending ? 4 : 3;
+                    void *qm = FUN_02031a74();
+                    if (qm) ishop_office_brief(out, FUN_02031cb8(qm, id, cat), id, cat);
+                }
+            }
             if (ishop_has_pending_quest()) {
                 out->root_count = 1;
                 shop_copy_clean(out->root_labels[0], (int)sizeof(out->root_labels[0]), "Report Quest Complete");
@@ -4745,7 +4779,7 @@ void psz_inline_shop_query_ui(PszShopUiState *out) {
             const InlineQuestEntry *q = &g_inline_shop.quests[i];
             PszShopItemRow *r = &out->items[i];
             const char *tstr = qm ? (const char *)(unsigned long)FUN_02032208(qm, q->id, q->cat, 0, (int)q->title_idx) : (const char *)0;
-            shop_copy_clean(r->name, (int)sizeof(r->name), (tstr && tstr[0]) ? tstr : "Quest");
+            ishop_quest_text(r->name, (int)sizeof(r->name), (tstr && tstr[0]) ? tstr : "Quest");
             r->price = 0;
             r->qty = 0;
             r->category = (u8)q->cat;
@@ -4758,12 +4792,16 @@ void psz_inline_shop_query_ui(PszShopUiState *out) {
             const char *tstr = qm ? (const char *)(unsigned long)FUN_02032208(qm, q->id, q->cat, 0, (int)q->title_idx) : (const char *)0;
             const char *dstr = qm ? (const char *)(unsigned long)FUN_02032208(qm, q->id, q->cat, 1, (int)q->desc_idx) : (const char *)0;
             const char *ctype = (q->cat == 1) ? "Story Mission" : ((q->cat == 2) ? "Side Quest" : "Free Field");
+            if (q->cat && !g_inline_shop.dlg_mode && !FUN_02084bf8(DAT_0211a51c)) {
+                out->office = 2;
+                ishop_office_brief(out, q->row_ptr, q->id, q->cat);
+            }
             int p = 0;
-            shop_copy_clean(out->sel_name, (int)sizeof(out->sel_name), (tstr && tstr[0]) ? tstr : "Quest");
+            ishop_quest_text(out->sel_name, (int)sizeof(out->sel_name), (tstr && tstr[0]) ? tstr : "Quest");
             p = shop_append_str(out->sel_subtitle, (int)sizeof(out->sel_subtitle), p, ctype);
             p = shop_append_str(out->sel_subtitle, (int)sizeof(out->sel_subtitle), p, "  R");
             shop_append_int(out->sel_subtitle, (int)sizeof(out->sel_subtitle), p, (s32)q->stars);
-            shop_copy_clean(out->sel_desc, (int)sizeof(out->sel_desc), (dstr && dstr[0]) ? dstr : "Head to the Teleporter after accepting.");
+            ishop_quest_text(out->sel_desc, (int)sizeof(out->sel_desc), (dstr && dstr[0]) ? dstr : "Head to the Teleporter after accepting.");
             out->sel_rarity = (s32)q->stars;
             out->sel_can_act = has_active ? 0 : 1;
             shop_add_stat(out, "Difficulty", kDiffFull[g_inline_shop.quest_diff % 3], 0);

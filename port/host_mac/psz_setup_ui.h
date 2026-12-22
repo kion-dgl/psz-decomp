@@ -105,8 +105,10 @@ static const uint8_t k_psz_font5x7[64][7] = {
 
 static void psz_ui_draw_text(SDL_Renderer *ren, int x, int y, int scale,
                              uint8_t r, uint8_t g, uint8_t b, uint8_t a, const char *txt) {
-    if (!ren || !txt) return;
+    if (!ren || !txt || !txt[0]) return;
     SDL_SetRenderDrawColor(ren, r, g, b, a);
+    SDL_Rect batch[256];
+    int nb = 0;
     int cx = x;
     for (const char *p = txt; *p; p++) {
         int ch = toupper((unsigned char)*p);
@@ -115,15 +117,24 @@ static void psz_ui_draw_text(SDL_Renderer *ren, int x, int y, int scale,
         for (int ry = 0; ry < 7; ry++) {
             uint8_t bits = rows[ry];
             if (!bits) continue;
-            for (int rx = 0; rx < 5; rx++) {
-                if (bits & (1u << (4 - rx))) {
-                    SDL_Rect rc = { cx + rx * scale, y + ry * scale, scale, scale };
-                    SDL_RenderFillRect(ren, &rc);
+            int rx = 0;
+            while (rx < 5) {
+                if (!(bits & (1u << (4 - rx)))) { rx++; continue; }
+                int start = rx;
+                while (rx < 5 && (bits & (1u << (4 - rx)))) rx++;
+                batch[nb].x = cx + start * scale;
+                batch[nb].y = y + ry * scale;
+                batch[nb].w = (rx - start) * scale;
+                batch[nb].h = scale;
+                if (++nb == 256) {
+                    SDL_RenderFillRects(ren, batch, nb);
+                    nb = 0;
                 }
             }
         }
         cx += 6 * scale;
     }
+    if (nb > 0) SDL_RenderFillRects(ren, batch, nb);
 }
 
 static int psz_ui_text_width(const char *txt, int scale) {

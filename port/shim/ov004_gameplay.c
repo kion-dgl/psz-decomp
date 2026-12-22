@@ -702,11 +702,11 @@ static void psz_npc_mark_mandatory_party(u8 *npc_m) {
     }
 }
 
+extern void  FUN_02032a9c(void *, void *);
 void FUN_020964c8(u8 *self) {
     if (FUN_02084be8(DAT_0211a51c)) {
         FUN_020968e0(self);
         *(u32 *)(self + 0) = 1u;
-        psz_npc_mark_mandatory_party(self);
         FUN_02096b98(self);
         FUN_02096c38(self);
     }
@@ -922,12 +922,20 @@ void FUN_020851d8(void) {
         u8 *ent = pm + i * 148;
         u8 *pl = *(u8 **)(ent + 140);
         if (!pl || ent[149] == 1) continue;
-        /* Guard against double-calling vt[33] (FUN_0203dbcc) if FUN_020851d8 is invoked mid-stage
-         * (e.g. quest/party sync on a live field): calling vt[33] twice without vt[35] (FUN_0203de2c)
-         * orphans pl+0x294 (FUN_02048f5c ground-marker effect) and triggers a UAF trap on ov004 EXIT! */
-        if (*(void **)(pl + 0x294) == (void *)0) {
-            void (**vt)(void *) = *(void (***)(void *))pl;
-            if (vt && vt[33]) vt[33](pl);
+        /* Guard against double-calling vt[33] if FUN_020851d8 is invoked mid-stage
+         * (e.g. quest/party sync on a live field):
+         * - Local player (ent[148] == 1, FUN_0203dbcc/FUN_0203de2c) owns pl+0x294.
+         * - NPC/remote allies (ent[148] != 1, FUN_02094be0/FUN_0203b570) do NOT have f294
+         *   (0x294 is inside NPC AI state sub[0x5c] and OOB on 604B remote teammates!);
+         *   their stage-active state is pl+0xe0 (shadow effect) and bit 3 (0x8) of pl+248. */
+        {
+            int needs_init = (ent[148] == 1)
+                ? (*(void **)(pl + 0x294) == (void *)0)
+                : (*(void **)(pl + 0xe0) == (void *)0 && (*(u32 *)(pl + 248) & 8u) == 0u);
+            if (needs_init) {
+                void (**vt)(void *) = *(void (***)(void *))pl;
+                if (vt && vt[33]) vt[33](pl);
+            }
         }
         if (ent[148] == 1) continue;
         u8 *rec = hud_info + idx * 44;
@@ -937,11 +945,11 @@ void FUN_020851d8(void) {
         *(u32 *)(rec + 4) = *(u16 *)(pl + 0x14e);
         *(u32 *)(rec + 8) = (*(u32 *)(rec + 8) & ~7u) | (*(u32 *)(pl + 252) & 7u);
         *(u32 *)(rec + 12) = *(u32 *)(pl + 252);
-        FUN_020779b0(FUN_02077930(), hud_info);
-        FUN_02077a30(FUN_02077930(), hud_info);
-        FUN_02077a84(FUN_02077930());
         idx++;
     }
+    FUN_020779b0(FUN_02077930(), hud_info);
+    FUN_02077a30(FUN_02077930(), hud_info);
+    FUN_02077a84(FUN_02077930());
 }
 
 void FUN_0209a8cc(void);
@@ -1322,12 +1330,18 @@ void FUN_overlay_4__0211e8d8(void) {
             if (cur_q && FUN_02084be8(DAT_0211a51c)) {
                 u8 *npc_m = (u8 *)FUN_02096488();
                 if (npc_m && *(s32 *)npc_m != 0) {
-                    psz_npc_mark_mandatory_party(npc_m);
+                    int on_field = (DAT_02108c64 && (s8)((u8 *)DAT_02108c64)[20] == 1);
+                    if (!on_field) {
+                        psz_npc_mark_mandatory_party(npc_m);
+                    }
                     FUN_02096b98(npc_m);
                     FUN_02096c38(npc_m);
+                    if (on_field) {
+                        FUN_02032a9c(DAT_02108c64, (s8 *)DAT_02108c64 + 20);
+                    }
                     FUN_02084f1c();
                     FUN_02091040(FUN_02090c20());
-                    if (DAT_02108c64 && (s8)((u8 *)DAT_02108c64)[20] == 1) {
+                    if (on_field) {
                         FUN_02096a24(npc_m);
                         FUN_020851d8();
                     }
@@ -1340,10 +1354,16 @@ void FUN_overlay_4__0211e8d8(void) {
     {
         extern int  psz_inline_shop_cam_active(void);
         extern void psz_inline_shop_tick(void);
+        extern int  psz_inline_npc_active(void);
+        extern void psz_inline_npc_tick(void);
         if (psz_inline_shop_cam_active()) {
             psz_inline_shop_tick();
+        } else if (psz_inline_npc_active()) {
+            psz_inline_shop_tick(); /* drains post-exit cooldown */
+            psz_inline_npc_tick();
         } else {
             psz_inline_shop_tick(); /* drains post-exit cooldown */
+            psz_inline_npc_tick();  /* drains post-exit cooldown */
             {
                 void *h = FUN_02072af0();
                 if (h) FUN_02072b34(h);
@@ -1635,7 +1655,9 @@ void FUN_02077f6c(void) {
 
 void FUN_overlay_4__0211ea30(void) {
     extern void psz_inline_shop_force_reset(void);
+    extern void psz_inline_npc_close(void);
     psz_inline_shop_force_reset();
+    psz_inline_npc_close();
     psz_host_log((u32)(unsigned long)"[GameState 1: ov004 City/Field] EXIT");
     if (DAT_02108c5c) FUN_02031438((u32 *)DAT_02108c5c);
     if (DAT_0210e24c) FUN_02051c58(DAT_0210e24c);

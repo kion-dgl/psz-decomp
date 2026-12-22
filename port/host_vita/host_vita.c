@@ -2,7 +2,7 @@
  *
  * Hardware-accelerated SceGxm 3D + 2D renderer (960x544 native resolution, zero libshacccg.suprx),
  * streams the retail USA .nds ROM (C24E) from ux0:data/psz/ without loading 128 MiB into RAM,
- * synthesizes 48 kHz stereo BGM + SE via SceAudioOut on Core 1, and presents the complete v0.6.0
+ * synthesizes 48 kHz stereo BGM + SE via SceAudioOut on Core 1, and presents the complete
  * Single-Screen UI (Title, Select File, Char Create, Native Field HUD[0], PSO L-Frame Start Menu
  * + Submenus, Unified Seamless Shops, and Widescreen Visual Novel).
  */
@@ -3658,7 +3658,7 @@ int main(int argc, char *argv[]) {
     show_status_screen("PHANTASY STAR ZERO - LOADING",
                        "DECOMPRESSING ARM9 + 32 OVERLAYS...",
                        rom_path,
-                       "SINGLE-SCREEN PS VITA EDITION V0.9.3",
+                       "SINGLE-SCREEN PS VITA EDITION v0.10.0",
                        "PLEASE WAIT...");
 
     g_aud_mtx = sceKernelCreateMutex("psz_aud_mtx", 0, 0, NULL);

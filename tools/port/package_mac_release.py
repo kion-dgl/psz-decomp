@@ -52,6 +52,17 @@ Where Your Data Is Stored
     - settings.ini         (layout & fullscreen preferences)
     - logs/psz.log         (diagnostic log)
 
+3D Story Scenes
+---------------
+  Select single-screen mode. Press S at the Guild counter to visit Dairon.
+  The first launch builds the story scenes from your US ROM offline. Allow
+  about 170 MiB of extra space in the data folder. The game reuses the
+  cache on later launches. No account or separate download is required.
+
+  If space runs out, the original dialogue remains available. To rebuild
+  the cache, close the game and remove only the story-*.bin files from
+  the data folder. An older custom office.bin takes priority if present.
+
 Run from Terminal (Optional)
 ----------------------------
   "./Phantasy Star Zero.app/Contents/MacOS/psz-mac" --rom "Phantasy Star 0 (USA).nds"
@@ -59,7 +70,7 @@ Run from Terminal (Optional)
 Optional flags:
   --rom <path> / --game <path>   Explicit path to Phantasy Star 0 (USA).nds
   --data <dir>                   Override data directory (saves, settings, logs)
-  --layout vertical|horizontal   Dual-screen layout (default: vertical)
+  --layout single|vertical|horizontal   Screen layout (default: single)
   --scale <1..4>                 Internal 3D resolution scale: 1x..4x (default: 2)
   --fullscreen / --windowed      Start in fullscreen or windowed mode
 

@@ -4,6 +4,7 @@
  * NPC conversations play out natively.
  */
 #include "port_host_api.h"
+#include "../host_mac/psz_frontend_state.h"
 
 /* ---- External ARM9 functions ---- */
 extern u32   FUN_02001540(void *, int, u32);
@@ -50,8 +51,22 @@ extern int   FUN_020bbf6c(u32);
 extern int   FUN_020bbf94(u32);
 extern int   FUN_020bbfa8(u32);
 extern int   FUN_020c1814(void);
+extern void  FUN_020c183c(int);
+extern void  FUN_020c189c(int, int);
+extern void  FUN_020c18d8(u32, int);
 extern void  FUN_020c193c(u32, u32, int, u32, int);
+extern void  FUN_020c1988(int);
+extern void  FUN_020c1a78(int, int);
+extern void  FUN_020c1aac(u32, int);
 extern void  FUN_020c1d7c(int, int, int, u32, int);
+extern void  FUN_020c2d94(int, int, int);
+extern void  FUN_02017d14(void *, u32, int, int, int);
+extern void *FUN_020c39b4(void *);
+extern void *FUN_020c3a1c(void);
+extern int   FUN_02077664(void *);
+extern int   FUN_02033430(void *, int, int, int);
+extern void  FUN_020a1218(int);
+extern int   psz_inline_shop_cam_active(void);
 extern void *FUN_020c1fc8(void);
 extern void  FUN_020c20ec(void *);
 extern int   FUN_020c2438(void *, u32, u32, u32);
@@ -72,10 +87,20 @@ extern void *memcpy(void *, const void *, unsigned long);
 
 /* ---- External ARM9 data ---- */
 extern u32   DAT_020fcb24[];
+extern int   UNK_020f2880[];
 extern void *DAT_02108c64;
+extern void *DAT_02108c68;
+extern void *DAT_02108c74[];
 extern u8    DAT_0211a3c4[];
 extern u8    DAT_0211a51c[];
 extern u64   DAT_0211c844[];
+
+/* Live in-engine town NPC dialog state (runs ov017 VM + msg/choice inside live 60 FPS ov004) */
+static int g_ov017_inline_mode = 0;
+static int g_ov017_inline_cooldown = 0;
+static int g_ov017_inline_eat_first = 0;
+static s32 g_ov017_inline_npc_pos[3] = { 0, 0, 0 };
+static u8  g_ov017_inline_scratch[16384];
 
 /* ---- External ov017 banked functions (src/ov017/*.c) ---- */
 extern void  FUN_overlay_17__0211e640(void);
@@ -1090,6 +1115,77 @@ int FUN_overlay_17__02121c90(u8 *self) {
 
 extern int g_psz_verify_dialog_capture;
 
+/* Read the live choice window. ov017 still owns the input lock, selection,
+ * history and branching. 02121b80 fills one line per entry (up to six). */
+static int story_query_choices(PszFrontendUiState *out, const u8 *msg) {
+    int count = *(const s32 *)(msg + 568);
+    int selected = *(const s32 *)(msg + 572);
+    if (count < 1 || count > 6 || selected < 0 || selected > count) return 0;
+    int rows = 0, len = 0;
+    for (int i = 0; i < 255 && msg[588 + i]; i++) {
+        u8 c = msg[588 + i];
+        if (c == '\r') continue;
+        if (c == '\n') rows++;
+        else if (c < 32 || c > 126) return 0;
+        out->story_choices[len++] = (char)c;
+    }
+    if (!len) return 0;
+    if (out->story_choices[len-1] != '\n') rows++;
+    if (rows != count) return 0;
+    out->story_choices[len] = 0;
+    out->item_count = count;
+    out->cursor = selected;
+    out->can_input = *(const s32 *)(msg + 564) == 2 && *(const s32 *)(msg + 576) >= 10;
+    out->story_confirmed = *(const s32 *)(msg + 564) == 3;
+    return 1;
+}
+
+/* The last question is still in the message buffer during the response.
+ * Keep it above the speaker. Backlog and special controls stay native. */
+void psz_ov017_query_dialog(PszFrontendUiState *out) {
+    u8 *em = (u8 *)FUN_overlay_17__02120980();
+    u8 *msg = em ? *(u8 **)(em + 12) : (u8 *)0;
+    out->story_speaker = 0;
+    out->story_position = -1;
+    out->story_choices[0] = 0;
+    out->story_confirmed = 0;
+    out->story_between = msg && *(s32 *)(msg + 260) == 0;
+    u8 *actors = em ? *(u8 **)(em + 16) : (u8 *)0;
+    out->story_cast = 0;
+    if (actors) for (int id = 1; id < 32; id++) {
+        if (*(s32 *)(actors + id * 40 + 4)) out->story_cast |= 1u << id;
+    }
+    if (!msg) return;
+    s32 mode = *(s32 *)(msg + 260);
+    if (mode == 2) {
+        if (!story_query_choices(out, msg)) return;
+    } else if (mode != 1 || *(s32 *)(msg + 272) < 0 || *(s32 *)(msg + 296)) return;
+    if (!msg[304]) return;
+    int n = 0;
+    while (n < 255 && msg[304 + n]) {
+        u8 c = msg[304 + n];
+        if (c == '\n' || c == '\r') c = ' ';
+        if (c < 32 || c > 126) return;
+        out->msg_text[n++] = (char)c;
+    }
+    out->msg_text[n] = 0;
+    int name_id = *(s32 *)(msg + 280);
+    const s8 *name = name_id >= 0 ? FUN_overlay_17__0212239c(msg, name_id) : (const s8 *)0;
+    int i;
+    /* The name table ends each printable run with a 0x01 control. */
+    for (i = 0; name && i < 31 && name[i] && name[i] != 1; i++) {
+        if (name[i] < 32 || name[i] > 126) { out->story_name[0] = 0; return; }
+        out->story_name[i] = (char)name[i];
+    }
+    out->story_name[i] = 0;
+    int id = *(s32 *)(msg + 276);
+    out->story_speaker = id;
+    out->story_position = actors && id > 0 && id < 33 && *(s32 *)(actors + id*40 + 4)
+        ? *(s32 *)(actors + id*40 + 16) : -1;
+    u32 cursor = *(u32 *)(msg + 288);
+    out->story_visible = mode == 1 && cursor < (u32)n ? (int)cursor : n;
+}
+
 /* Read-only helper for headless verify_suite.c: reports exact ov017 choice box state
  * so multi-page NPC / tutorial menus deterministically select the exit/next option
  * without colliding with the 10-frame choice input lock.
@@ -1196,7 +1292,7 @@ void FUN_overlay_17__02121d90(u8 *self) {
         if (typing == 0 && (btn_a || fast)) {
             FUN_020c193c(0, 2, 0, 0, -1);
         }
-        if (btn_log == 1 && *(s32 *)(self + 292) == 0) {
+        if (btn_log == 1 && *(s32 *)(self + 292) == 0 && !g_ov017_inline_mode) {
             *(s32 *)(self + 260) = 3;
             FUN_020c193c(0, 4, 0, 0, -1);
         }
@@ -1210,10 +1306,10 @@ void FUN_overlay_17__02121d90(u8 *self) {
 
 void FUN_overlay_17__02121fc4(u8 *self) {
     u8 *win = (u8 *)FUN_overlay_17__0211e7a8(*(u32 *)(self + 252));
-    if (!win) return;
+    if (!win && !g_ov017_inline_mode) return;
     s32 st = *(s32 *)(self + 564);
     if (st == 1) {
-        if (*(u32 *)(win + 0x2ba4) == 0u) {
+        if (!win || *(u32 *)(win + 0x2ba4) == 0u) {
             *(s32 *)(self + 564) = 2;
             *(s32 *)(self + 576) = 0;
         }
@@ -1237,7 +1333,7 @@ void FUN_overlay_17__02121fc4(u8 *self) {
                 FUN_020c193c(0, 5, 0, 0, -1);
             } else {
                 FUN_020c193c(0, 0, 0, 0, -1);
-                FUN_overlay_17__0211e928(win, 1, 0);
+                if (win) FUN_overlay_17__0211e928(win, 1, 0);
                 FUN_020c38f0(self + 120, 0);
                 *(s32 *)(self + 564) = 3;
                 void *txt_ptr = FUN_overlay_17__021223cc(self, *(s32 *)(self + 848 + cur * 4));
@@ -1268,13 +1364,16 @@ void FUN_overlay_17__02121fc4(u8 *self) {
             FUN_overlay_17__0211fc64(cursor_obj);
         }
     } else if (st == 3) {
-        if (*(u32 *)(win + 0x2ba4) == 0u) {
+        if (!win || *(u32 *)(win + 0x2ba4) == 0u) {
+            if (g_ov017_inline_mode) *(s32 *)(self + 260) = 0;
             FUN_overlay_17__02120db8((u8 *)FUN_overlay_17__02120980());
         }
     }
 update_win:
-    FUN_overlay_17__0211fbb0(win);
-    FUN_overlay_17__0211fc64(win);
+    if (win) {
+        FUN_overlay_17__0211fbb0(win);
+        FUN_overlay_17__0211fc64(win);
+    }
 }
 
 void FUN_overlay_17__021221f4(u8 *self) {
@@ -1730,4 +1829,335 @@ void FUN_overlay_17__02124bf8(void *scr) {
 void FUN_overlay_17__02124c10(void *scr) {
     s8 *slot = (s8 *)FUN_020870c4(FUN_02086e3c());
     FUN_overlay_17__02123df4(scr, (int)slot[33]);
+}
+
+/* ============================================================================
+ * Live In-Engine Town NPC Dialog (runs retail ov017 VM + msg/choice inside ov004)
+ * Keeps the 3D city world, NPCs, lighting, camera & BGM running live at 60 FPS!
+ * ============================================================================ */
+void FUN_overlay_17__02121214(int *p, int channel, int value, int b, int a) {
+    if (g_ov017_inline_mode) return; /* keep live Dairon City BGM playing uninterrupted */
+    if (channel == -1) FUN_020c183c(p[17]);
+    else FUN_020c189c(0, channel);
+    FUN_020c1a78(value, channel);
+    p[18] = 1;
+    p[19] = channel;
+    p[20] = a;
+    p[21] = b;
+    FUN_020c1d7c(p[20], p[21], 0, 0u, p[19]);
+}
+
+void FUN_overlay_17__021211e8(void *self, u32 value) {
+    (void)self;
+    if (g_ov017_inline_mode) return; /* keep live Dairon City BGM playing uninterrupted */
+    FUN_020c189c(0, 5);
+    FUN_020c1aac(value, 5);
+    FUN_020c18d8(value, 5);
+}
+
+void FUN_overlay_17__02121208(void) {
+    if (g_ov017_inline_mode) return; /* never stop live Dairon City BGM */
+    FUN_020c1988(0);
+}
+
+/* Override ov017 screen fade opcodes (0x02124914..0x02124980):
+ * Always pop the script stack argument, but never fade the live 3D ov004 screen
+ * to white/black while running inline town NPC dialog! */
+void FUN_overlay_17__02124914(void *self) {
+    int r = FUN_overlay_17__02123eec(self);
+    if (g_ov017_inline_mode) return;
+    FUN_020c2d94(0, 1, (r == 1) ? 1 : 2);
+    FUN_overlay_17__02123d58(self, 15);
+}
+
+void FUN_overlay_17__02124938(void *self) {
+    int r = FUN_overlay_17__02123eec(self);
+    if (g_ov017_inline_mode) return;
+    FUN_020c2d94(0, 2, (r == 1) ? 1 : 2);
+    FUN_overlay_17__02123d58(self, 15);
+}
+
+void FUN_overlay_17__0212495c(void *self) {
+    int r = FUN_overlay_17__02123eec(self);
+    if (g_ov017_inline_mode) return;
+    FUN_020c2d94(1, 1, (r == 1) ? 1 : 2);
+    FUN_overlay_17__02123d58(self, 15);
+}
+
+void FUN_overlay_17__02124980(void *self) {
+    int r = FUN_overlay_17__02123eec(self);
+    if (g_ov017_inline_mode) return;
+    FUN_020c2d94(1, 2, (r == 1) ? 1 : 2);
+    FUN_overlay_17__02123d58(self, 15);
+}
+
+static void ov017_inline_init_canvas(u8 *c) {
+    FUN_020c3564(c);
+    FUN_020c35ac(c, 0);
+    *(s32 *)(c + 0x2c) = 0;
+    *(s32 *)(c + 0x30) = 0;
+    FUN_02017d14(c + 4, (u32)(unsigned long)g_ov017_inline_scratch, 32, 16, 4);
+    *(void **)(c + 0x1c) = (void *)(c + 4);
+    *(void **)(c + 0x20) = FUN_020c39b4(FUN_020c3a1c());
+    *(u32 *)(c + 0x24) = 0u;
+    *(u32 *)(c + 0x28) = 1u;
+    *(s32 *)(c + 0x38) = 1;
+}
+
+static void ov017_inline_msg_init(u8 *self) {
+    int i;
+    ov017_inline_init_canvas(self + 0);
+    ov017_inline_init_canvas(self + 60);
+    ov017_inline_init_canvas(self + 120);
+    ov017_inline_init_canvas(self + 180);
+
+    *(s32 *)(self + 260) = 0;
+    *(s32 *)(self + 264) = 0;
+    *(s32 *)(self + 268) = -1;
+    *(s32 *)(self + 272) = -1;
+    *(s32 *)(self + 276) = -1;
+    *(s32 *)(self + 280) = -1;
+    *(s32 *)(self + 284) = -1;
+    *(s32 *)(self + 288) = 0;
+    *(s32 *)(self + 292) = 0;
+    *(s32 *)(self + 560) = 0;
+    self[304] = 0;
+    *(s32 *)(self + 296) = 0;
+    *(s32 *)(self + 300) = 0;
+    *(s32 *)(self + 564) = 0;
+    *(s32 *)(self + 568) = 0;
+    *(s32 *)(self + 572) = 0;
+    *(s32 *)(self + 576) = 0;
+    *(s32 *)(self + 580) = 0;
+    self[588] = 0;
+    *(s32 *)(self + 584) = 0;
+    *(s32 *)(self + 844) = 0;
+    *(s32 *)(self + 3472) = 0;
+    *(s32 *)(self + 3476) = 0;
+    *(s32 *)(self + 3480) = 0;
+    *(s32 *)(self + 3484) = 0;
+    *(s32 *)(self + 3488) = 0;
+    *(s32 *)(self + 3492) = 0;
+    for (i = 0; i < 10; i++) {
+        self[872 + i * 256] = 0;
+        *(s32 *)(self + 0xd68 + i * 4) = 0;
+    }
+    for (i = 0; i < 5; i++) *(s32 *)(self + 240 + i * 4) = -1;
+    for (i = 0; i < 6; i++) *(s32 *)(self + 848 + i * 4) = 0;
+}
+
+int psz_inline_npc_active(void) {
+    return g_ov017_inline_mode ? 1 : 0;
+}
+
+void psz_inline_npc_close(void) {
+    u8 *em;
+    void *p;
+    if (!g_ov017_inline_mode) return;
+    em = (u8 *)FUN_overlay_17__02120980();
+    if (em) {
+        FUN_overlay_17__02120c3c(em);
+        p = *(void **)(em + 12);
+        if (p) {
+            FUN_020c3578((u8 *)p + 180);
+            FUN_020c3578((u8 *)p + 120);
+            FUN_020c3578((u8 *)p + 60);
+            FUN_020c3578((u8 *)p + 0);
+            FUN_020ba8ac(p);
+            *(void **)(em + 12) = (void *)0;
+        }
+        p = *(void **)(em + 0);
+        if (p) {
+            void (**vt)(void *) = *(void (***)(void *))p;
+            if (vt && vt[1]) vt[1](p);
+            *(void **)(em + 0) = (void *)0;
+        }
+        *(s32 *)(em + 72) = 0;
+    }
+    g_ov017_inline_mode = 0;
+}
+
+int psz_inline_npc_open(int event_id, const s32 *npc_pos) {
+    u8 *em;
+    u8 *scr;
+    u8 *msg;
+    int step;
+    if (g_ov017_inline_mode || g_ov017_inline_cooldown > 0 || psz_inline_shop_cam_active()) return 0;
+    em = (u8 *)FUN_overlay_17__02120980();
+    if (!em) return 0;
+    FUN_02001540(em, 0, 88u);
+    *(s32 *)(em + 64) = -1;
+    *(s32 *)(em + 68) = -1;
+
+    scr = (u8 *)FUN_020ba894(0xa244u);
+    if (!scr) return 0;
+    scr = (u8 *)FUN_overlay_17__02123b54(scr);
+    *(void **)(em + 0) = scr;
+
+    msg = (u8 *)FUN_020ba894(0xda8u);
+    if (!msg) {
+        void (**vt)(void *) = *(void (***)(void *))scr;
+        if (vt && vt[1]) vt[1](scr);
+        *(void **)(em + 0) = (void *)0;
+        return 0;
+    }
+    ov017_inline_msg_init(msg);
+    *(void **)(em + 12) = msg;
+
+    g_ov017_inline_mode = 1;
+    g_ov017_inline_eat_first = 2;
+    if (npc_pos) {
+        g_ov017_inline_npc_pos[0] = npc_pos[0];
+        g_ov017_inline_npc_pos[1] = npc_pos[1];
+        g_ov017_inline_npc_pos[2] = npc_pos[2];
+    }
+
+    FUN_overlay_17__02120b74(em, event_id);
+    /* Fast-advance initial 2D-VN setup opcodes (bg/portrait/fade waits) so the
+     * in-engine speech balloon opens immediately on frame 1. */
+    for (step = 0; step < 64; step++) {
+        if (FUN_overlay_17__02120c4c(em) == 0) {
+            psz_inline_npc_close();
+            return 0;
+        }
+        if (*(s32 *)(msg + 260) != 0) break;
+        FUN_overlay_17__02123d94(scr, 1);
+        FUN_overlay_17__02123c60(scr);
+    }
+    FUN_020c193c(0, 0, 0, 0, -1); /* crisp talk confirm chime */
+    return 1;
+}
+
+void psz_inline_npc_tick(void) {
+    u8 *em;
+    u8 *scr;
+    u8 *msg;
+    int step;
+    if (!g_ov017_inline_mode) {
+        if (g_ov017_inline_cooldown > 0) g_ov017_inline_cooldown--;
+        return;
+    }
+    em = (u8 *)FUN_overlay_17__02120980();
+    scr = em ? *(u8 **)(em + 0) : (u8 *)0;
+    msg = em ? *(u8 **)(em + 12) : (u8 *)0;
+    if (!em || !scr || !msg || FUN_overlay_17__02120c4c(em) == 0) {
+        psz_inline_npc_close();
+        g_ov017_inline_cooldown = 18;
+        return;
+    }
+    FUN_overlay_17__02120d08(em);
+    *(s32 *)(em + 40) = 0; /* disable 2D backlog mode while live in 3D engine */
+    if (g_ov017_inline_eat_first > 0) {
+        g_ov017_inline_eat_first--;
+        *(s32 *)(em + 28) = 0;
+        *(s32 *)(em + 32) = 0;
+        *(s32 *)(em + 36) = 0;
+    }
+    if (*(s32 *)(msg + 260) == 0) {
+        for (step = 0; step < 32; step++) {
+            FUN_overlay_17__02123d94(scr, 1);
+            FUN_overlay_17__02123c60(scr);
+            if (FUN_overlay_17__02120c4c(em) == 0 || *(s32 *)(msg + 260) != 0) break;
+        }
+    } else {
+        FUN_overlay_17__02123d94(scr, *(s32 *)(em + 36));
+        FUN_overlay_17__02123c60(scr);
+    }
+    FUN_overlay_17__0212193c(msg);
+    if (*(s32 *)(msg + 260) == 0) {
+        for (step = 0; step < 32; step++) {
+            if (FUN_overlay_17__02120c4c(em) == 0 || *(s32 *)(msg + 260) != 0) break;
+            FUN_overlay_17__02123d94(scr, 1);
+            FUN_overlay_17__02123c60(scr);
+        }
+    }
+    if (FUN_overlay_17__02120c4c(em) == 0) {
+        psz_inline_npc_close();
+        g_ov017_inline_cooldown = 18;
+    }
+}
+
+void psz_inline_npc_query(PszFrontendUiState *out) {
+    psz_ov017_query_dialog(out);
+    out->story_head_x = 0;
+    out->story_head_y = 0;
+    /* Project the live 3D NPC's head using the live ov004 camera so the speech
+     * balloon tracks the actual 3D NPC right where they stand in Dairon City! */
+    u8 *s = (u8 *)DAT_02108c74[4];
+    if (s && (*(u32 *)(s + 36) & 1u)) {
+        u32 cam_idx = *(u32 *)(s + 100);
+        if (cam_idx < 9u) {
+            u8 *cam = ((u8 **)(s + 64))[cam_idx];
+            if (cam) {
+                float ex = (float)*(s32 *)(cam + 24);
+                float ey = (float)*(s32 *)(cam + 28);
+                float ez = (float)*(s32 *)(cam + 32);
+                float tx = (float)*(s32 *)(cam + 36);
+                float ty = (float)*(s32 *)(cam + 40);
+                float tz = (float)*(s32 *)(cam + 44);
+                float ux = (float)*(s32 *)(cam + 48);
+                float uy = (float)*(s32 *)(cam + 52);
+                float uz = (float)*(s32 *)(cam + 56);
+                float fx = tx - ex, fy = ty - ey, fz = tz - ez;
+                float fl = __builtin_sqrtf(fx * fx + fy * fy + fz * fz);
+                if (fl > 1.0f) {
+                    fx /= fl; fy /= fl; fz /= fl;
+                    float rx = fy * uz - fz * uy;
+                    float ry = fz * ux - fx * uz;
+                    float rz = fx * uy - fy * ux;
+                    float rl = __builtin_sqrtf(rx * rx + ry * ry + rz * rz);
+                    if (rl > 1e-4f) {
+                        rx /= rl; ry /= rl; rz /= rl;
+                        float cux = ry * fz - rz * fy;
+                        float cuy = rz * fx - rx * fz;
+                        float cuz = rx * fy - ry * fx;
+                        float dx = (float)g_ov017_inline_npc_pos[0] - ex;
+                        float dy = (float)(g_ov017_inline_npc_pos[1] + 7400) - ey;
+                        float dz = (float)g_ov017_inline_npc_pos[2] - ez;
+                        float vx = dx * rx + dy * ry + dz * rz;
+                        float vy = dx * cux + dy * cuy + dz * cuz;
+                        float vz = dx * fx + dy * fy + dz * fz;
+                        if (vz > 512.0f) {
+                            const float tan_half_fov_y = 0.41421356f;
+                            float denom = vz * tan_half_fov_y;
+                            int hx = (int)((vx / denom) * 1000.0f);
+                            int hy = (int)((vy / denom) * 1000.0f);
+                            if (hx < -2500) hx = -2500;
+                            if (hx >  2500) hx =  2500;
+                            if (hy < -900)  hy = -900;
+                            if (hy >  900)  hy =  900;
+                            out->story_head_x = hx + 10000;
+                            out->story_head_y = hy;
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+/* Override 0x020775cc: Dairon City walk-up NPC interactable callback.
+ * Keeps physical 3D town NPC conversations (Ohyo, Plaza/Guild/Sewer residents,
+ * Info Desk, Gray) live inside the 60 FPS 3D engine (ov004) with an in-world
+ * speech balloon instead of unloading the city into the 2D visual novel. */
+void FUN_020775cc(char *s) {
+    typedef struct { s32 x, y, z; } V;
+    if (FUN_02077664(s)) {
+        u64 next = DAT_0211c844[1] * DAT_0211c844[0] + DAT_0211c844[2];
+        DAT_0211c844[0] = next;
+        next = (next >> 32) * 5u;
+        V pos = *(V *)(s + 28);
+        *(s32 *)(s + 76) = 15;
+        *(s32 *)(s + 80) = 6;
+        *(s32 *)(s + 84) = UNK_020f2880[(u32)(next >> 32)];
+        *(V *)(s + 88) = pos;
+        FUN_020a1218(*(s8 *)(*(char **)(s + 4) + 18));
+    } else if (!*(s32 *)(s + 100)) {
+        s32 ev_id = **(s32 **)(s + 68);
+        if (ev_id >= 0 && ev_id != 20) {
+            psz_inline_npc_open(ev_id, (const s32 *)(s + 28));
+            return;
+        }
+        *(s32 *)(s + 100) = FUN_02033430(DAT_02108c68, 5, 1, ev_id);
+    }
 }
