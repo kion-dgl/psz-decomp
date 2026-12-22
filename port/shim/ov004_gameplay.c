@@ -4622,6 +4622,17 @@ void FUN_0209e218(void *arg) {
     self[3] = p2 + (u32)n1 * 2u;
 }
 
+/* Async xfexpl.zarc description-load completion callback (0x0209e164, #101).
+ * Clears the pending flag at DAT_0211a624[+112] so Field shops (Cake/Pizza) and
+ * Field Item/HUD descriptions resolve instead of returning "No description." */
+extern u8 *DAT_0211a624;
+void FUN_0209e164(void *arg) {
+    u8 *p = DAT_0211a624;
+    if (p && *(void **)(p + 8) && *(void **)(p + 8) == arg) {
+        *(s32 *)(p + 112) = 0;
+    }
+}
+
 /* ============================================================================
  * Animation-event table DAT_020f8c64[0..4] callbacks (called by FUN_0204123c)
  * Exact 3-arg signature: void (void *self, void *rec, void *slot)

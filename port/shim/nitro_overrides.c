@@ -139,15 +139,22 @@ void FUN_0200d064(void) {
 extern void FUN_020bafe8(void);
 extern void FUN_0202057c(void);
 
-static void (*g_pending_card_cb)(u32) = (void (*)(u32))0;
-static u32 g_pending_card_arg = 0;
+#define PSZ_CARD_CB_Q_CAP 16
+static void (*g_pending_card_cb_q[PSZ_CARD_CB_Q_CAP])(u32);
+static u32    g_pending_card_arg_q[PSZ_CARD_CB_Q_CAP];
+static int    g_pending_card_head = 0;
+static int    g_pending_card_tail = 0;
+static int    g_pending_card_cnt  = 0;
 
 static void flush_pending_card_cb(void) {
-    if (g_pending_card_cb) {
-        void (*cb)(u32) = g_pending_card_cb;
-        u32 arg = g_pending_card_arg;
-        g_pending_card_cb = (void (*)(u32))0;
-        cb(arg);
+    /* Drain queued async CARD completion callbacks in FIFO order so overlapping
+     * save ops never overwrite/drop a callback and deadlock FUN_0200d1d4 (#100). */
+    while (g_pending_card_cnt > 0) {
+        void (*cb)(u32) = g_pending_card_cb_q[g_pending_card_head];
+        u32 arg = g_pending_card_arg_q[g_pending_card_head];
+        g_pending_card_head = (g_pending_card_head + 1) % PSZ_CARD_CB_Q_CAP;
+        g_pending_card_cnt--;
+        if (cb) cb(arg);
     }
 }
 
@@ -434,8 +441,13 @@ int  FUN_020561b0(u32 a0, u32 a1, u32 a2, void (*cb)(u32), u32 cb_arg, int is_as
         psz_host_save_write(a1, a0, a2);
     }
     if (cb) {
-        g_pending_card_cb = cb;
-        g_pending_card_arg = cb_arg;
+        if (g_pending_card_cnt >= PSZ_CARD_CB_Q_CAP) {
+            flush_pending_card_cb();
+        }
+        g_pending_card_cb_q[g_pending_card_tail] = cb;
+        g_pending_card_arg_q[g_pending_card_tail] = cb_arg;
+        g_pending_card_tail = (g_pending_card_tail + 1) % PSZ_CARD_CB_Q_CAP;
+        g_pending_card_cnt++;
     }
     return 1;
 }

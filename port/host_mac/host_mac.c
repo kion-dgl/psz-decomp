@@ -184,6 +184,8 @@ struct w2c_env {
     int fullscreen;
     int res_scale;        /* 1..6 internal 3D resolution scale (default 2 = HD, #85) */
     int fps_mode;         /* 30 (classic DS) or 60 (interpolated 60 FPS at 1.0x speed) */
+    int fps60_slow_streak;    /* Consecutive VBlanks exceeding 60Hz budget (#100) */
+    int fps60_backoff_frames; /* Temporary midpoint backoff on slow iGPUs so we hold 30 FPS instead of 10 FPS */
     int show_fps;         /* 1 = show live FPS counter pill overlay (#106) */
     uint64_t fps_win_t0;  /* Performance counter timestamp at start of FPS window */
     uint32_t fps_win_frames;
@@ -244,6 +246,10 @@ struct w2c_env {
     int dbg_play_credits;
     /* Automated headless verification mode (--verify=..., --save-path=...) */
     char save_path[1024];
+    int save_pri_loaded;
+    int save_ext_loaded;
+    uint8_t save_pri_buf[0x10000];
+    uint8_t save_ext_buf[0x20000];
     int verify_mode;
     int verify_fps60;
     uint16_t verify_keys;
@@ -2063,7 +2069,23 @@ static void pump_input_and_render(struct w2c_env *env) {
             int ww = 0, wh = 0;
             SDL_GetRendererOutputSize(env->ren, &ww, &wh);
             SDL_UpdateTexture(env->tex_eng0, NULL, env->fb_eng0_hd, eng0_w * (int)sizeof(uint32_t));
-            SDL_UpdateTexture(env->tex_eng1, NULL, env->fb_bot, DS_W * (int)sizeof(uint32_t));
+            int need_eng1_tex = (env->screen_mode != PSZ_LAYOUT_SINGLE) || env->single_swap ||
+                                (fe.gs == 8 && !(g_mac_shop_ui.active && g_mac_shop_ui.view_mode > 0)) ||
+                                fe.gs == 15 || (fe.gs == 1 && (fe.hud_id == 14 || fe.hud_id == 2));
+            if (need_eng1_tex) {
+                SDL_UpdateTexture(env->tex_eng1, NULL, env->fb_bot, DS_W * (int)sizeof(uint32_t));
+            }
+            /* Query SELECT Field Map state once per VBlank (reused for corner radar & map overlay, #100) */
+            PszFieldMapState fm_live;
+            int fm_valid = 0;
+            memset(&fm_live, 0, sizeof(fm_live));
+            if (env->game && !env->single_swap && fe.gs == 1) {
+                u32 fm_p = w2c_psz__game_psz_port_query_field_map(env->game);
+                if (fm_p && (size_t)fm_p + sizeof(PszFieldMapState) <= m->size) {
+                    memcpy(&fm_live, m->data + fm_p, sizeof(fm_live));
+                    fm_valid = 1;
+                }
+            }
             SDL_SetRenderDrawColor(env->ren, 0, 0, 0, 255);
             SDL_RenderClear(env->ren);
 
@@ -2082,8 +2104,8 @@ static void pump_input_and_render(struct w2c_env *env) {
                 env->rect_top = r_main;
                 SDL_RenderCopy(env->ren, env->tex_eng0, NULL, &r_main);
 
-                if (env->single_swap || (cur_gs == 1 && (fe.hud_id == 14 || fe.hud_id == 2))) {
-                    /* Explicit Tab/R3 full sub-screen view, Online Assembly Gate (HUD[14]), or Visual Chat / Pictochat (HUD[2]) */
+                if (env->single_swap || cur_gs == 15 || (cur_gs == 1 && (fe.hud_id == 14 || fe.hud_id == 2))) {
+                    /* Explicit Tab/R3 full sub-screen view, Save Error (GS 15), Online Assembly Gate (HUD[14]), or Visual Chat (HUD[2]) */
                     SDL_Rect r_sub = fit_aspect_rect(ww, wh, DS_W, DS_H);
                     env->rect_bot = r_sub;
                     SDL_SetRenderDrawBlendMode(env->ren, SDL_BLENDMODE_BLEND);
@@ -2217,18 +2239,9 @@ static void pump_input_and_render(struct w2c_env *env) {
                             int rh = (rw * 96) / 98;
                             SDL_Rect src_rad = { 128, 96, 98, 96 };
                             SDL_Rect dst_rad = { r_main.x + r_main.w - rw - pad, r_main.y + pad, rw, rh };
-                            /* Query live SELECT Map overlay state so we can hide the redundant corner radar when expanded */
-                            PszFieldMapState fm_hud;
-                            memset(&fm_hud, 0, sizeof(fm_hud));
-                            if (env->game && !env->single_swap) {
-                                u32 fm_p = w2c_psz__game_psz_port_query_field_map(env->game);
-                                if (fm_p && (size_t)fm_p + sizeof(PszFieldMapState) <= m->size) {
-                                    memcpy(&fm_hud, m->data + fm_p, sizeof(fm_hud));
-                                }
-                            }
                             SDL_RenderCopy(env->ren, env->tex_eng1_alpha, &src_hp,  &dst_hp);
                             SDL_RenderCopy(env->ren, env->tex_eng1_alpha, &src_pal, &dst_pal);
-                            if (!fm_hud.visible) {
+                            if (!fm_live.visible) {
                                 SDL_RenderCopy(env->ren, env->tex_eng1_alpha, &src_rad, &dst_rad);
                             }
                             /* Native Party Member HP Bars (Kai, Sarisa, Ogi, Reve, Co-op allies) */
@@ -2284,18 +2297,11 @@ static void pump_input_and_render(struct w2c_env *env) {
                 }
             }
             /* Live non-blocking PSO Field Map overlay (toggled via SELECT during gameplay) */
-            if (env->game && !env->single_swap) {
-                u32 fm_ptr = w2c_psz__game_psz_port_query_field_map(env->game);
-                if (fm_ptr && (size_t)fm_ptr + sizeof(PszFieldMapState) <= m->size) {
-                    PszFieldMapState fm;
-                    memcpy(&fm, m->data + fm_ptr, sizeof(fm));
-                    if (fm.visible) {
-                        SDL_Rect area = env->rect_top;
-                        int is_single = (env->screen_mode == PSZ_LAYOUT_SINGLE && !env->single_swap);
-                        psz_draw_desktop_field_map(env->ren, area, &fm,
-                                                   is_single ? env->tex_eng1_alpha : NULL, is_single);
-                    }
-                }
+            if (fm_valid && fm_live.visible) {
+                SDL_Rect area = env->rect_top;
+                int is_single = (env->screen_mode == PSZ_LAYOUT_SINGLE && !env->single_swap);
+                psz_draw_desktop_field_map(env->ren, area, &fm_live,
+                                           is_single ? env->tex_eng1_alpha : NULL, is_single);
             }
             /* Optional live FPS counter overlay (#106) */
             {
@@ -2482,8 +2488,28 @@ void w2c_env_psz_host_vblank_wait(struct w2c_env *env) {
     if (em && em->data) {
         em->data[0x027ffd48u] = env->font_mode ? 1u : 0u;
     }
+    uint64_t t_pump_start = env->win ? now_ns(env) : 0ULL;
     pump_input_and_render(env);
     env->vblank_pumped_this_frame = 1;
+    if (env->win && env->fps_mode == 60) {
+        uint64_t render_ns = now_ns(env) - t_pump_start;
+        if (env->fps60_backoff_frames > 0) {
+            env->fps60_backoff_frames--;
+        } else if (render_ns > 15500000ULL) {
+            /* Adaptive 60 FPS backoff (#100): if a slow iGPU misses the 16.67ms budget
+             * 4 VBlanks in a row, temporarily drop 60 FPS midpoint synthesis so it holds
+             * smooth full-speed 30 FPS instead of double-missing VSync down to ~10 FPS. */
+            if (++env->fps60_slow_streak >= 4) {
+                env->fps60_backoff_frames = 180;
+                env->fps60_slow_streak = 0;
+            }
+        } else if (render_ns < 11000000ULL) {
+            env->fps60_slow_streak = 0;
+        }
+    } else {
+        env->fps60_slow_streak = 0;
+        env->fps60_backoff_frames = 0;
+    }
 
     /* In headless/verify mode (no SDL audio thread), pump 1 DS VBlank (~735 samples)
      * through the real SDAT sequencer & 64-voice stereo mixer so automated tests
@@ -2787,13 +2813,43 @@ static void host_build_ext_save_path(const struct w2c_env *env, char *out, size_
     snprintf(out, cap, "%s.ext", base);
 }
 
+static FILE *host_fopen_retry(const char *path, const char *mode) {
+    FILE *f = NULL;
+    for (int attempt = 0; attempt < 4; attempt++) {
+        f = fopen(path, mode);
+        if (f) return f;
+        if (errno != EACCES && errno != EBUSY && errno != EAGAIN) break;
+        SDL_Delay(15);
+    }
+    return NULL;
+}
+
+static void host_ensure_save_cache(struct w2c_env *env, int is_ext, const char *spath) {
+    int *loaded = is_ext ? &env->save_ext_loaded : &env->save_pri_loaded;
+    uint8_t *buf = is_ext ? env->save_ext_buf : env->save_pri_buf;
+    size_t cap = is_ext ? sizeof(env->save_ext_buf) : sizeof(env->save_pri_buf);
+    if (*loaded) return;
+    memset(buf, 0xff, cap);
+    FILE *f = host_fopen_retry(spath, "rb");
+    if (f) {
+        size_t n = fread(buf, 1, cap, f);
+        fclose(f);
+        if (!is_ext && n > 0 && !env->save_loaded_reported) {
+            env->save_loaded_reported = 1;
+            rl_ach_save_loaded();
+        }
+    }
+    *loaded = 1;
+}
+
 u32 w2c_env_psz_host_save_read(struct w2c_env *env, u32 off, u32 dst_ptr, u32 len) {
     uint8_t *dst = mem_ptr(env, dst_ptr);
     if (!dst) return 0;
     char ext_path[1024];
     const char *spath;
     u32 foff;
-    if (off >= 0x10000u) {
+    int is_ext = (off >= 0x10000u) ? 1 : 0;
+    if (is_ext) {
         host_build_ext_save_path(env, ext_path, sizeof(ext_path));
         spath = ext_path;
         foff = off - 0x10000u;
@@ -2801,18 +2857,18 @@ u32 w2c_env_psz_host_save_read(struct w2c_env *env, u32 off, u32 dst_ptr, u32 le
         spath = env->save_path[0] ? env->save_path : "psz_save.sav";
         foff = off;
     }
-    FILE *f = fopen(spath, "rb");
-    if (!f) {
+    /* Serve from RAM-cached save image (#100) so rapid 8-byte header/block reads never
+     * suffer transient Windows Defender / OneDrive fopen() sharing lock failures. */
+    host_ensure_save_cache(env, is_ext, spath);
+    const uint8_t *buf = is_ext ? env->save_ext_buf : env->save_pri_buf;
+    size_t cap = is_ext ? sizeof(env->save_ext_buf) : sizeof(env->save_pri_buf);
+    if ((size_t)foff < cap) {
+        size_t avail = cap - (size_t)foff;
+        size_t cp = ((size_t)len <= avail) ? (size_t)len : avail;
+        memcpy(dst, buf + foff, cp);
+        if (cp < (size_t)len) memset(dst + cp, 0xff, (size_t)len - cp);
+    } else {
         memset(dst, 0xff, len);
-        return len;
-    }
-    fseek(f, (long)foff, SEEK_SET);
-    size_t n = fread(dst, 1, len, f);
-    if (n < len) memset(dst + n, 0xff, len - n);
-    fclose(f);
-    if (off < 0x10000u && n > 0 && !env->save_loaded_reported) {
-        env->save_loaded_reported = 1;
-        rl_ach_save_loaded();
     }
     return len;
 }
@@ -2820,13 +2876,14 @@ u32 w2c_env_psz_host_save_read(struct w2c_env *env, u32 off, u32 dst_ptr, u32 le
 static void host_report_save_error_once(struct w2c_env *env, const char *spath, const char *reason) {
     static int s_warned = 0;
     HOST_LOG("[host] ERROR: Save write failed for '%s': %s\n", spath ? spath : "(null)", reason ? reason : "I/O error");
-    if (!s_warned && env && env->win && !env->verify_mode) {
+    /* Never block fullscreen windows on a modal message box (can hide behind fullscreen and freeze, #100). */
+    if (!s_warned && env && env->win && !env->fullscreen && !env->verify_mode) {
         s_warned = 1;
         char msg[512];
         snprintf(msg, sizeof(msg),
                  "Unable to save your progress to:\n%s\n\nReason: %s\n\nCheck folder permissions or launch with --data <writable-dir>.",
                  spath ? spath : "psz_save.sav", reason ? reason : "read-only or inaccessible directory");
-        SDL_ShowSimpleMessageBox(SDL_MESSAGEBOX_WARNING, "Phantasy Star Zero - Save Error", msg, env->win);
+        SDL_ShowSimpleMessageBox(SDL_MESSAGEBOX_WARNING, "Phantasy Star Zero - Save Error", msg, NULL);
     }
 }
 
@@ -2837,7 +2894,8 @@ u32 w2c_env_psz_host_save_write(struct w2c_env *env, u32 off, u32 src_ptr, u32 l
     const char *spath;
     u32 foff;
     int init_pages;
-    if (off >= 0x10000u) {
+    int is_ext = (off >= 0x10000u) ? 1 : 0;
+    if (is_ext) {
         host_build_ext_save_path(env, ext_path, sizeof(ext_path));
         spath = ext_path;
         foff = off - 0x10000u;
@@ -2847,9 +2905,19 @@ u32 w2c_env_psz_host_save_write(struct w2c_env *env, u32 off, u32 src_ptr, u32 l
         foff = off;
         init_pages = 16; /* 64 KiB retail-compatible primary save */
     }
-    FILE *f = fopen(spath, "r+b");
+    host_ensure_save_cache(env, is_ext, spath);
+    {
+        uint8_t *buf = is_ext ? env->save_ext_buf : env->save_pri_buf;
+        size_t cap = is_ext ? sizeof(env->save_ext_buf) : sizeof(env->save_pri_buf);
+        if ((size_t)foff < cap) {
+            size_t avail = cap - (size_t)foff;
+            size_t cp = ((size_t)len <= avail) ? (size_t)len : avail;
+            memcpy(buf + foff, src, cp);
+        }
+    }
+    FILE *f = host_fopen_retry(spath, "r+b");
     if (!f) {
-        f = fopen(spath, "w+b");
+        f = host_fopen_retry(spath, "w+b");
         if (!f) {
             host_report_save_error_once(env, spath, strerror(errno));
             return 0;
@@ -3117,6 +3185,7 @@ u32 w2c_env_psz_host_snd_var(struct w2c_env *env, u32 handle, u32 var_no, u32 wr
 
 u32 w2c_env_psz_host_fps_mode(struct w2c_env *env) {
     if (env->verify_mode && !env->verify_fps60) return 30u;
+    if (env->fps_mode == 60 && env->fps60_backoff_frames > 0) return 30u;
     return (env->fps_mode == 60) ? 60u : 30u;
 }
 

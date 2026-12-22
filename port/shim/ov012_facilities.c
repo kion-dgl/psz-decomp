@@ -1533,11 +1533,26 @@ static int shop_item_rarity(u8 *item) {
 }
 
 static const char *shop_weapon_subtype(u8 sub) {
+    /* 1-indexed weapon subtypes verified from retail ARM9 FUN_0209c9fc / name.bin (#101) */
     static const char *const kWeap[] = {
-        "Saber", "Sword", "Dagger", "Claw", "Shield",
-        "Double Saber", "Spear", "Handgun", "Mech Gun", "Rifle",
-        "Gunblade", "Bazooka", "Laser Cannon", "Rod", "Wand",
-        "Slicer", "Special", "Mag"
+        "Weapon",       /* 0: unused */
+        "Saber",        /* 1 */
+        "Sword",        /* 2 */
+        "Dagger",       /* 3 */
+        "Spear",        /* 4 */
+        "Claw",         /* 5 */
+        "Shield",       /* 6 */
+        "Double Saber", /* 7 */
+        "Handgun",      /* 8 */
+        "Rifle",        /* 9 */
+        "Gunblade",     /* 10 */
+        "Mech Gun",     /* 11 */
+        "Bazooka",      /* 12 */
+        "Laser Cannon", /* 13 */
+        "Rod",          /* 14 */
+        "Wand",         /* 15 */
+        "Slicer",       /* 16 */
+        "Mag"           /* 17 */
     };
     return (sub < 18u) ? kWeap[sub] : "Weapon";
 }
@@ -1545,13 +1560,25 @@ static const char *shop_weapon_subtype(u8 sub) {
 static const char *shop_item_cat_name(u8 *item) {
     if (!item) return "Item";
     if (item[0] == 0u) return shop_weapon_subtype(item[1]);
-    if (item[0] == 1u) return "Armor";
+    if (item[0] == 1u) {
+        if (item[1] == 1u) return "Frame";
+        if (item[1] == 2u) return "Robe";
+        return "Armor";
+    }
     if (item[0] == 2u) return "Unit";
     if (item[0] == 3u) {
         if (item[1] == 0u) return "Consumable";
         if (item[1] == 1u) return "Tech Disk";
-        if (item[1] == 2u) return "Material";
-        if (item[1] == 4u) return "Enemy Part";
+        if (item[1] == 2u) return "Trap";
+        if (item[1] == 3u) {
+            if (item[2] <= 18u) return "Element";
+            if (item[2] <= 34u) return "Enemy Part";
+            if (item[2] <= 38u) return "Scrap";
+            if (item[2] == 39u) return "Photon Drop";
+            return "Mag Soul";
+        }
+        if (item[1] == 4u) return "Grinder";
+        if (item[1] == 5u) return "Material";
         return "Item";
     }
     return "Item";
@@ -1801,7 +1828,7 @@ void psz_ov12_query_shop_ui(PszShopUiState *out) {
                         shop_add_stat_cmp(out, "EVP", n_evp, n_evp - b_evp);
                     }
                     {
-                        s32 slots = (s32)((*(u32 *)(ent + 4) >> 4) & 7u);
+                        s32 slots = (s32)((*(u32 *)(ent + 4) >> 22) & 7u);
                         if (slots <= 4) {
                             char sbuf[16];
                             shop_append_int(sbuf, (int)sizeof(sbuf), 0, slots);
@@ -3059,6 +3086,9 @@ static void psz_inline_shop_open(int mode, u32 *trigger_self, int is_pre_gs8) {
     ishop_lock_camera();
     if (!is_pre_gs8) {
         if (needs_catalog) {
+            if (DAT_0211a624 && !*(void **)(DAT_0211a624 + 4)) {
+                FUN_0209dfb8(DAT_0211a624);
+            }
             FUN_overlay_12__02134784(catalog_kind);
         } else if (mode == 0) {
             u8 *qm = (u8 *)FUN_02031a74();
@@ -3173,7 +3203,7 @@ static void ishop_fill_detail(PszShopUiState *out, u8 *ent, s32 price, int is_bu
                 shop_add_stat_cmp(out, "EVP", n_evp, n_evp - b_evp);
             }
             {
-                s32 slots = (s32)((*(u32 *)(ent + 4) >> 4) & 7u);
+                s32 slots = (s32)((*(u32 *)(ent + 4) >> 22) & 7u);
                 if (slots <= 4) {
                     char sbuf[16];
                     shop_append_int(sbuf, (int)sizeof(sbuf), 0, slots);
@@ -4259,8 +4289,8 @@ void psz_inline_shop_query_ui(PszShopUiState *out) {
     else if (fm == 4) shop_copy_clean(out->title, (int)sizeof(out->title), "CUSTOM SHOP");
     else if (fm == 5) shop_copy_clean(out->title, (int)sizeof(out->title), "PHOTON COLLECTOR");
     else if (fm == 6) shop_copy_clean(out->title, (int)sizeof(out->title), "ENEMY COLLECTOR");
-    else if (fm == 7) shop_copy_clean(out->title, (int)sizeof(out->title), "RARE WEAPON SHOP");
-    else if (fm == 8) shop_copy_clean(out->title, (int)sizeof(out->title), "RARE ARMOR SHOP");
+    else if (fm == 7) shop_copy_clean(out->title, (int)sizeof(out->title), "CAKE SHOP");
+    else if (fm == 8) shop_copy_clean(out->title, (int)sizeof(out->title), "PIZZA SHOP");
     else shop_copy_clean(out->title, (int)sizeof(out->title), "SHOP");
 
     if (sm && FUN_02087138(sm) != 0) {
@@ -4358,7 +4388,7 @@ void psz_inline_shop_query_ui(PszShopUiState *out) {
             out->tab_count = 1;
             out->active_tab = 0;
             shop_copy_clean(out->tab_labels[0], (int)sizeof(out->tab_labels[0]),
-                            fm == 3 ? "Items" : (fm == 7 ? "Weapons" : (fm == 8 ? "Armor" : (fm == 5 ? "Exchange" : "Items"))));
+                            fm == 3 ? "Items" : ((fm == 7 || fm == 8) ? "Stock" : (fm == 5 ? "Exchange" : "Items")));
         }
         shop_copy_clean(out->action_label, (int)sizeof(out->action_label),
                         fm == 5 ? "Exchange" : "Buy");

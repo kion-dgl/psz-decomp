@@ -2160,6 +2160,8 @@ void FUN_02086db4(void) {
     FUN_020c47ec(0x1e, 0x1001, k_psz_ext_save_sizes, 35, 0x30000, FUN_02087604);
 }
 
+extern u32 *DAT_0211ceec;
+
 int FUN_02086e48(char *s, int slot) {
     if (slot >= 0 && slot < 3 && *(int *)(s + 52) == 0 && FUN_020c4848()) {
         int pri = psz_char_save_block(4, slot);
@@ -2167,6 +2169,10 @@ int FUN_02086e48(char *s, int slot) {
         /* Ensure Joint Trunk (blocks 2/3, s+0xdb0) is loaded from psz_save.sav once on boot! */
         if (!g_joint_trunk_loaded && FUN_02087150(s)) {
             g_joint_trunk_loaded = 1;
+        }
+        /* Clear any stale save-manager error status from Joint Trunk check before primary read (#100). */
+        if (DAT_0211ceec) {
+            DAT_0211ceec[6] = 0u;
         }
         if (FUN_020c49e8(pri, s + 60)) {
             *(int *)(s + 56) = slot;
