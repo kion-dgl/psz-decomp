@@ -1,5 +1,5 @@
 /* Shared live City Shop / Facility UI state (GS == 8, ov012).
- * Fixed 4-byte-aligned layout (2984 bytes) shared across WASM32, macOS/Windows/Linux,
+ * Fixed 4-byte-aligned layout shared across WASM32, macOS/Windows/Linux,
  * PS Vita, Android, and Web JavaScript (DataView).
  */
 #ifndef PSZ_SHOP_STATE_H
@@ -73,6 +73,10 @@ typedef struct {
 
     PszShopStatRow stats[PSZ_SHOP_MAX_STATS]; /* +656 (216 bytes) */
     PszShopItemRow items[PSZ_SHOP_MAX_ITEMS]; /* +872 (2112 bytes) */
-} PszShopUiState;                             /* 2984 bytes total */
+    /* Optional desktop briefing, after the original 2984-byte prefix. */
+    int32_t office;          /* 0 unavailable, 1 visit, 2 preview, 3 active, 4 report */
+    char office_title[64];
+    char office_brief[512];
+} PszShopUiState;
 
 #endif /* PSZ_SHOP_STATE_H */

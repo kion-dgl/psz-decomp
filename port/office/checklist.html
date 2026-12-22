@@ -1,0 +1,115 @@
+<!doctype html>
+<html lang="en"><meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Story animation checklist</title>
+<style>
+*{box-sizing:border-box}body{margin:0;background:#f3f6f8;color:#142a41;font:15px/1.45 system-ui,sans-serif}
+header,nav,.row{display:flex;gap:10px;align-items:center}header{background:#142a41;color:white;padding:15px 24px;border-bottom:3px solid #48d6c1}
+h1,h2,p,figure{margin:0}h1{font-size:19px;letter-spacing:-.4px}h2{font-size:clamp(21px,2vw,30px);letter-spacing:-.7px}
+header strong,small{font:600 12px ui-monospace,monospace;letter-spacing:.08em}header strong{color:#73e0cc;border:1px solid #73e0cc70;padding:3px 7px}
+#export{color:#142a41}#total{margin-left:auto}small{color:#436984}button,input,select,textarea{font:inherit;color:inherit;background:white;border:1px solid #ced9e1;padding:8px 12px;border-radius:7px}
+button,select{cursor:pointer}button{font-weight:600;font-size:14px}button:hover:not(:disabled){border-color:#19746d;background:#f0fffb;color:#14443c}
+button:disabled{opacity:.4;cursor:default}button:focus-visible,input:focus,textarea:focus,select:focus{outline:2px solid #278fbd;outline-offset:1px}
+main{display:grid;grid-template-columns:340px 1fr;height:calc(100dvh - 71px)}aside{display:flex;flex-direction:column;background:white;border-right:1px solid #d8e1e7;overflow:hidden}
+nav{padding:16px 13px;border-bottom:1px solid #d8e1e7}input,select{width:100%;min-width:0;font-size:14px}select{width:115px;flex-shrink:0}
+#list,article{overflow:auto}#list{padding:7px}#list button{text-align:left;display:grid;grid-template-columns:29px 1fr auto;width:100%;align-items:center;gap:6px;border:1px solid transparent;padding:10px 7px;font-weight:500}
+#list [aria-current=true]{background:#e1f7f2;border-color:#a8ded4;color:#0e5b55;font-weight:650}#list span{font:600 12px ui-monospace,monospace;color:#628197}
+#list b{color:#a95016;font-size:15px}#list em{color:#14796d;font-style:normal}
+article{padding:18px 30px 40px}section{max-width:880px;margin:auto;display:grid;gap:12px}
+video{width:100%;display:block;aspect-ratio:16/9;max-height:49vh;object-fit:contain;border-radius:8px;background:#101f2c}
+figcaption,#status{color:#556c80;font-size:13px;margin-top:6px}.row{flex-wrap:wrap}
+code{color:#375974;font:13px ui-monospace,monospace;padding:4px 7px;background:#e5ecf2;border-radius:4px}
+#next{background:#106d64;color:white;border-color:#106d64}#prev{margin-left:auto}
+#done[aria-pressed=true]{background:#d2f5ec;color:#115a52}#flag[aria-pressed=true]{color:#9b4513;background:#fff0dd}
+textarea{width:100%;font-size:14px;resize:vertical}dialog{width:min(550px,95vw);border:0;border-radius:12px;color:inherit;padding:22px}dialog::backdrop{background:#10273894}
+dialog textarea{margin:15px 0}label{font-weight:600;font-size:14px}#empty{text-align:center;padding:20px}
+@media(max-width:850px){main{grid-template-columns:265px 1fr}article{padding:16px}.row{gap:5px}button{padding:8px}header{padding:12px;flex-wrap:wrap}h1{font-size:17px}}
+@media(max-width:690px){main{display:block;height:auto}aside{height:190px}article{overflow:visible;padding:14px}header{gap:7px}header strong{display:none}#total{margin-left:0}#export{margin-left:auto}nav{padding:8px}#list button{padding:6px}#prev{margin-left:0}section{gap:10px}}
+header a{color:#73e0cc;font-weight:600;text-underline-offset:3px}
+video[src^="storylines/"]{aspect-ratio:8/5}
+</style>
+<header><strong>PSZ</strong><h1>Story animation checklist</h1><!--BATCH--><span id="total"></span><button id="export">Copy flags</button></header>
+<main><aside><nav><input type="search" id="find" placeholder="Scene or script ID" aria-label="Search scenes">
+<select id="filter" aria-label="Show scenes"><option>All</option><option>Open</option><option>Flagged</option><option>Reviewed</option><option>Story</option><option>Side quests</option></select></nav>
+<div id="list"></div></aside>
+<article><p id="empty" hidden>No matching scenes. Try another filter.</p>
+<section id="card"><small id="meta"></small><h2 id="title"></h2>
+<figure><video controls muted playsinline preload="auto" id="video" aria-label="Muted gameplay excerpt"></video>
+<figcaption>Muted excerpts from recorded dialogue paths. Some clips cut between replies or rooms.</figcaption></figure>
+<p id="note"></p><div id="ids" class="row"></div>
+<div class="row"><button id="done">Mark reviewed</button><button id="flag">⚑ Flag</button><button id="prev">← Previous</button><button id="next">Next →</button></div>
+<div><label for="comments">Review notes</label><textarea rows="2" id="comments" placeholder="What should change?"></textarea><p id="status" role="status">Saved in this browser. Use F to flag and ← → to browse. Copy flags includes your notes on flagged scenes.</p></div>
+</section></article></main>
+<dialog id="box"><h2>Flagged scenes</h2><textarea readonly id="report" rows="10" aria-label="Flagged scenes and notes"></textarea><div class="row"><button id="copy">Copy to clipboard</button><button id="close">Close</button><span id="result" role="status"></span></div></dialog>
+<script>
+const rows=/*ROWS*/[], key='psz.animation.checklist.v1';
+const $=id=>document.getElementById(id);
+let state={},shown=[],current=rows[Number(location.hash.slice(1))-1]||rows[0];
+function warn(){$('status').textContent='Browser storage unavailable. Copy flags before closing this tab.'}
+try{state=JSON.parse(localStorage.getItem(key)||'{}')}catch{warn()}
+for(const s of rows)state[s.number]??={done:s.done,flag:false,notes:''};
+const info=s=>state[s.number];
+function save(){try{localStorage.setItem(key,JSON.stringify(state))}catch{warn()}}
+function matches(s){
+ const q=$('find').value.toLowerCase().replaceAll('.zbb','').trim().split(/\s+/);
+ const {done,flag}=info(s),side=s.ids[0].startsWith('sq');
+ return [true,!done,flag,done,!side,side][$('filter').selectedIndex]&&
+   q.every(w=>[s.number,s.title,s.note,...s.ids].join(' ').toLowerCase().includes(w));
+}
+function draw(s=current,scroll=true){
+ shown=rows.filter(matches);
+ current=shown.includes(s)?s:shown.find(x=>x.number>s?.number)||shown[0];
+ $('total').textContent=rows.filter(x=>info(x).done).length+' / '+rows.length+' reviewed';
+ $('export').textContent='Copy flags ('+rows.filter(x=>info(x).flag).length+')';
+ $('list').replaceChildren(...shown.map(x=>{
+   const b=document.createElement('button'),n=document.createElement('span');
+   n.textContent=x.number;b.append(n,x.title);
+   if(info(x).flag||info(x).done){
+     const mark=document.createElement(info(x).flag?'b':'em');
+     mark.textContent=info(x).flag?'⚑':'✓';b.append(mark);
+   }
+   b.setAttribute('aria-current',x===current);b.onclick=()=>draw(x);return b;
+ }));
+ $('empty').hidden=!!current;$('card').style.display=current?'grid':'none';
+ const video=$('video');
+ if(!current){video.pause();return}
+ const i=shown.indexOf(current),item=info(current);
+ $('meta').textContent=(current.ids[0].startsWith('sq')?'SIDE QUEST':'STORY')+'  /  SCENE '+current.number;
+ $('title').textContent=current.title;$('note').textContent=current.note;
+ $('ids').replaceChildren(...current.ids.map(id=>{const c=document.createElement('code');c.textContent=id;return c}));
+ $('comments').value=item.notes;
+ $('done').setAttribute('aria-pressed',item.done);$('flag').setAttribute('aria-pressed',item.flag);
+ $('done').textContent=item.done?'✓ Reviewed':'Mark reviewed';
+ $('flag').textContent=item.flag?'⚑ Flagged':'⚑ Flag';
+ $('prev').disabled=!i;$('next').disabled=i===shown.length-1;
+ if(video.getAttribute('src')!==current.video){
+   video.src=current.video;video.muted=true;video.play().catch(()=>{});
+ }
+ if(scroll){
+   const b=$('list').children[i];
+   $('list').scrollTop+=b.getBoundingClientRect().top-$('list').getBoundingClientRect().top-85;
+   document.querySelector('article').scrollTop=0;
+ }
+ try{history.replaceState(null,'','#'+Number(current.number))}catch{}
+}
+function move(d){const next=shown[shown.indexOf(current)+d];if(next)draw(next)}
+$('find').oninput=$('filter').onchange=()=>draw();
+$('comments').oninput=()=>{info(current).notes=$('comments').value;save()};
+for(const id of ['done','flag'])$(id).onclick=()=>{const item=info(current);item[id]=!item[id];save();draw(current,false)};
+$('prev').onclick=()=>move(-1);$('next').onclick=()=>move(1);
+$('export').onclick=()=>{
+ const text=rows.filter(x=>info(x).flag).map(x=>x.number+' · '+x.title+' ('+x.ids.join(', ')+')'+(info(x).notes?'\n'+info(x).notes:'')).join('\n\n');
+ $('report').value=text||'Flag a scene to include it here.';$('copy').disabled=!text;
+ $('result').textContent='';$('box').showModal();$('report').select();
+};
+$('close').onclick=()=>$('box').close();
+$('copy').onclick=async()=>{try{await navigator.clipboard.writeText($('report').value);$('result').textContent='Copied'}catch{$('report').select();$('result').textContent='Press ⌘C or Ctrl+C'}};
+document.onkeydown=e=>{
+ if($('box').open||/INPUT|TEXTAREA|VIDEO|SELECT/.test(e.target.tagName)||!current)return;
+ if(e.key==='ArrowLeft')move(-1);
+ if(e.key==='ArrowRight')move(1);
+ if(e.key==='f'&&!e.metaKey&&!e.ctrlKey)$('flag').click();
+};
+draw();
+</script>
+</html>

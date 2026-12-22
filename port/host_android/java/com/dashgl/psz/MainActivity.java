@@ -98,10 +98,10 @@ public class MainActivity extends Activity {
             {"Abandon Quest",   "Cancel current quest and return to city."},
             {"Event",           "View personal story event options."},
             {"Party",           "Manage party and wireless connections."},
-            {"System",          "Save, title screen, or Port Options."},
+            {"System",          "Save, Options, or return to Title."},
             {"Save",            "Save your current character progress."},
             {"Return to Title", "Save and return to the Title Screen."},
-            {"Port Options",    "Camera Auto-Follow, controls, and display settings."}
+            {"Options",         "Camera Auto-Follow, controls, and display settings."}
     };
 
     static {

@@ -1533,11 +1533,26 @@ static int shop_item_rarity(u8 *item) {
 }
 
 static const char *shop_weapon_subtype(u8 sub) {
+    /* 1-indexed weapon subtypes verified from retail ARM9 FUN_0209c9fc / name.bin (#101) */
     static const char *const kWeap[] = {
-        "Saber", "Sword", "Dagger", "Claw", "Shield",
-        "Double Saber", "Spear", "Handgun", "Mech Gun", "Rifle",
-        "Gunblade", "Bazooka", "Laser Cannon", "Rod", "Wand",
-        "Slicer", "Special", "Mag"
+        "Weapon",       /* 0: unused */
+        "Saber",        /* 1 */
+        "Sword",        /* 2 */
+        "Dagger",       /* 3 */
+        "Spear",        /* 4 */
+        "Claw",         /* 5 */
+        "Shield",       /* 6 */
+        "Double Saber", /* 7 */
+        "Handgun",      /* 8 */
+        "Rifle",        /* 9 */
+        "Gunblade",     /* 10 */
+        "Mech Gun",     /* 11 */
+        "Bazooka",      /* 12 */
+        "Laser Cannon", /* 13 */
+        "Rod",          /* 14 */
+        "Wand",         /* 15 */
+        "Slicer",       /* 16 */
+        "Mag"           /* 17 */
     };
     return (sub < 18u) ? kWeap[sub] : "Weapon";
 }
@@ -1545,13 +1560,25 @@ static const char *shop_weapon_subtype(u8 sub) {
 static const char *shop_item_cat_name(u8 *item) {
     if (!item) return "Item";
     if (item[0] == 0u) return shop_weapon_subtype(item[1]);
-    if (item[0] == 1u) return "Armor";
+    if (item[0] == 1u) {
+        if (item[1] == 1u) return "Frame";
+        if (item[1] == 2u) return "Robe";
+        return "Armor";
+    }
     if (item[0] == 2u) return "Unit";
     if (item[0] == 3u) {
         if (item[1] == 0u) return "Consumable";
         if (item[1] == 1u) return "Tech Disk";
-        if (item[1] == 2u) return "Material";
-        if (item[1] == 4u) return "Enemy Part";
+        if (item[1] == 2u) return "Trap";
+        if (item[1] == 3u) {
+            if (item[2] <= 18u) return "Element";
+            if (item[2] <= 34u) return "Enemy Part";
+            if (item[2] <= 38u) return "Scrap";
+            if (item[2] == 39u) return "Photon Drop";
+            return "Mag Soul";
+        }
+        if (item[1] == 4u) return "Grinder";
+        if (item[1] == 5u) return "Material";
         return "Item";
     }
     return "Item";
@@ -1801,7 +1828,7 @@ void psz_ov12_query_shop_ui(PszShopUiState *out) {
                         shop_add_stat_cmp(out, "EVP", n_evp, n_evp - b_evp);
                     }
                     {
-                        s32 slots = (s32)((*(u32 *)(ent + 4) >> 4) & 7u);
+                        s32 slots = (s32)((*(u32 *)(ent + 4) >> 22) & 7u);
                         if (slots <= 4) {
                             char sbuf[16];
                             shop_append_int(sbuf, (int)sizeof(sbuf), 0, slots);
@@ -2103,10 +2130,11 @@ typedef struct {
     int  quest_sel;
     InlineQuestEntry quests[48];
 
-    /* Guild Counter NPC Party Member Selection (#94, Single-Play) */
-    int  party_from_root; /* 0=post-quest accept, 1=opened from Guild root menu */
-    int  party_wait_ticks;
-    int  party_avail_cnt; /* 0..5 unlocked NPC partners */
+    /* Guild Counter NPC Party Member Selection (#94/#96, Single-Play) */
+    int   party_from_root; /* 0=post-quest accept, 1=opened from Guild root menu */
+    int   party_wait_ticks;
+    void *party_prev_quest_rec; /* previous FUN_02031c74 ptr so switching quests waits for new .rel */
+    int   party_avail_cnt; /* 0..5 unlocked NPC partners */
     int  party_avail_ids[5];
     u8   party_locked[5]; /* 1=mandatory for active quest (cannot unselect) */
     u8   party_selected[5];
@@ -3058,6 +3086,9 @@ static void psz_inline_shop_open(int mode, u32 *trigger_self, int is_pre_gs8) {
     ishop_lock_camera();
     if (!is_pre_gs8) {
         if (needs_catalog) {
+            if (DAT_0211a624 && !*(void **)(DAT_0211a624 + 4)) {
+                FUN_0209dfb8(DAT_0211a624);
+            }
             FUN_overlay_12__02134784(catalog_kind);
         } else if (mode == 0) {
             u8 *qm = (u8 *)FUN_02031a74();
@@ -3172,7 +3203,7 @@ static void ishop_fill_detail(PszShopUiState *out, u8 *ent, s32 price, int is_bu
                 shop_add_stat_cmp(out, "EVP", n_evp, n_evp - b_evp);
             }
             {
-                s32 slots = (s32)((*(u32 *)(ent + 4) >> 4) & 7u);
+                s32 slots = (s32)((*(u32 *)(ent + 4) >> 22) & 7u);
                 if (slots <= 4) {
                     char sbuf[16];
                     shop_append_int(sbuf, (int)sizeof(sbuf), 0, slots);
@@ -3495,6 +3526,7 @@ void psz_inline_shop_tick(void) {
                 int sel = g_inline_shop.quest_sel;
                 if (sel >= 0 && sel < g_inline_shop.quest_cnt) {
                     const InlineQuestEntry *q = &g_inline_shop.quests[sel];
+                    g_inline_shop.party_prev_quest_rec = FUN_02031c74(FUN_02031a74());
                     FUN_02033448(DAT_02108c68, (u32)q->id, (u32)q->cat, (u32)g_inline_shop.quest_diff, 0u);
                     FUN_020c193c(6u, (q->cat == 0) ? 8u : 6u, 0, 0u, -1);
                     if (ishop_can_select_party()) {
@@ -4082,10 +4114,13 @@ void psz_inline_shop_tick(void) {
         return;
     }
 
-    /* Phase 12: Wait 1..30 frames for accepted quest .rel to load so mandatory partners are known */
+    /* Phase 12: Wait 1..30 frames for newly accepted quest .rel to load so mandatory partners are known */
     if (g_inline_shop.phase == INLINE_PARTY_WAIT_QUEST) {
+        void *cur_rec = FUN_02031c74(FUN_02031a74());
+        int loaded_new = (cur_rec != (void *)0 && cur_rec != g_inline_shop.party_prev_quest_rec) ? 1 : 0;
         g_inline_shop.party_wait_ticks++;
-        if (FUN_02031c74(FUN_02031a74()) != (void *)0 || g_inline_shop.party_wait_ticks >= 30) {
+        if (loaded_new || (cur_rec != (void *)0 && g_inline_shop.party_wait_ticks >= 10) ||
+            g_inline_shop.party_wait_ticks >= 30) {
             int toggleable = ishop_build_party_list();
             if (toggleable > 0) {
                 g_inline_shop.phase = INLINE_PARTY_SELECT;
@@ -4230,6 +4265,29 @@ void psz_inline_shop_tick(void) {
     }
 }
 
+/* Quest table records end at 0x01, followed by the next record's length.
+ * Stop before that length, even when its low byte is printable. */
+static void ishop_quest_text(char *dst, int cap, const char *src) {
+    int i=0;
+    if (src) while (i<cap-1 && src[i] && src[i]!=1) {
+        dst[i]=src[i];
+        i++;
+    }
+    dst[i]=0;
+    shop_copy_clean(dst,cap,dst);
+}
+
+/* Read the full mission text before the counter unloads its catalog. Visiting
+ * the office must never accept, cancel, report, or grant a reward. */
+static void ishop_office_brief(PszShopUiState *out, const u8 *row, int id, int cat) {
+    void *qm = FUN_02031a74();
+    if (!qm || !row || (cat != 1 && cat != 2)) return;
+    const char *title = (const char *)(unsigned long)FUN_02032208(qm, id, cat, 0, (s8)row[50]);
+    ishop_quest_text(out->office_title, sizeof(out->office_title), title);
+    const char *desc = (const char *)(unsigned long)FUN_02032208(qm, id, cat, 1, (s8)row[51]);
+    ishop_quest_text(out->office_brief, sizeof(out->office_brief), desc);
+}
+
 void psz_inline_shop_query_ui(PszShopUiState *out) {
     static const char *const kAttrNames[4] = { "Native", "Beast", "Machine", "Dark" };
     static const char *const kDiffTabs[3]  = { "Normal", "Hard", "S.Hard" };
@@ -4254,8 +4312,8 @@ void psz_inline_shop_query_ui(PszShopUiState *out) {
     else if (fm == 4) shop_copy_clean(out->title, (int)sizeof(out->title), "CUSTOM SHOP");
     else if (fm == 5) shop_copy_clean(out->title, (int)sizeof(out->title), "PHOTON COLLECTOR");
     else if (fm == 6) shop_copy_clean(out->title, (int)sizeof(out->title), "ENEMY COLLECTOR");
-    else if (fm == 7) shop_copy_clean(out->title, (int)sizeof(out->title), "RARE WEAPON SHOP");
-    else if (fm == 8) shop_copy_clean(out->title, (int)sizeof(out->title), "RARE ARMOR SHOP");
+    else if (fm == 7) shop_copy_clean(out->title, (int)sizeof(out->title), "CAKE SHOP");
+    else if (fm == 8) shop_copy_clean(out->title, (int)sizeof(out->title), "PIZZA SHOP");
     else shop_copy_clean(out->title, (int)sizeof(out->title), "SHOP");
 
     if (sm && FUN_02087138(sm) != 0) {
@@ -4287,6 +4345,17 @@ void psz_inline_shop_query_ui(PszShopUiState *out) {
         out->view_mode = 1;
         out->root_cursor = g_inline_shop.root_cursor;
         if (fm == 0) {
+            if (!g_inline_shop.dlg_mode && !FUN_02084bf8(DAT_0211a51c)) {
+                int pending = ishop_has_pending_quest();
+                const u8 *rec = pending ? (const u8 *)FUN_02078cb8() : DAT_0211a3c4;
+                int id = *(const s32 *)(rec + 8), cat = (s8)rec[12];
+                out->office = 1;
+                if (id >= 0 && (cat == 1 || cat == 2)) {
+                    out->office = pending ? 4 : 3;
+                    void *qm = FUN_02031a74();
+                    if (qm) ishop_office_brief(out, FUN_02031cb8(qm, id, cat), id, cat);
+                }
+            }
             if (ishop_has_pending_quest()) {
                 out->root_count = 1;
                 shop_copy_clean(out->root_labels[0], (int)sizeof(out->root_labels[0]), "Report Quest Complete");
@@ -4353,7 +4422,7 @@ void psz_inline_shop_query_ui(PszShopUiState *out) {
             out->tab_count = 1;
             out->active_tab = 0;
             shop_copy_clean(out->tab_labels[0], (int)sizeof(out->tab_labels[0]),
-                            fm == 3 ? "Items" : (fm == 7 ? "Weapons" : (fm == 8 ? "Armor" : (fm == 5 ? "Exchange" : "Items"))));
+                            fm == 3 ? "Items" : ((fm == 7 || fm == 8) ? "Stock" : (fm == 5 ? "Exchange" : "Items")));
         }
         shop_copy_clean(out->action_label, (int)sizeof(out->action_label),
                         fm == 5 ? "Exchange" : "Buy");
@@ -4710,7 +4779,7 @@ void psz_inline_shop_query_ui(PszShopUiState *out) {
             const InlineQuestEntry *q = &g_inline_shop.quests[i];
             PszShopItemRow *r = &out->items[i];
             const char *tstr = qm ? (const char *)(unsigned long)FUN_02032208(qm, q->id, q->cat, 0, (int)q->title_idx) : (const char *)0;
-            shop_copy_clean(r->name, (int)sizeof(r->name), (tstr && tstr[0]) ? tstr : "Quest");
+            ishop_quest_text(r->name, (int)sizeof(r->name), (tstr && tstr[0]) ? tstr : "Quest");
             r->price = 0;
             r->qty = 0;
             r->category = (u8)q->cat;
@@ -4723,12 +4792,16 @@ void psz_inline_shop_query_ui(PszShopUiState *out) {
             const char *tstr = qm ? (const char *)(unsigned long)FUN_02032208(qm, q->id, q->cat, 0, (int)q->title_idx) : (const char *)0;
             const char *dstr = qm ? (const char *)(unsigned long)FUN_02032208(qm, q->id, q->cat, 1, (int)q->desc_idx) : (const char *)0;
             const char *ctype = (q->cat == 1) ? "Story Mission" : ((q->cat == 2) ? "Side Quest" : "Free Field");
+            if (q->cat && !g_inline_shop.dlg_mode && !FUN_02084bf8(DAT_0211a51c)) {
+                out->office = 2;
+                ishop_office_brief(out, q->row_ptr, q->id, q->cat);
+            }
             int p = 0;
-            shop_copy_clean(out->sel_name, (int)sizeof(out->sel_name), (tstr && tstr[0]) ? tstr : "Quest");
+            ishop_quest_text(out->sel_name, (int)sizeof(out->sel_name), (tstr && tstr[0]) ? tstr : "Quest");
             p = shop_append_str(out->sel_subtitle, (int)sizeof(out->sel_subtitle), p, ctype);
             p = shop_append_str(out->sel_subtitle, (int)sizeof(out->sel_subtitle), p, "  R");
             shop_append_int(out->sel_subtitle, (int)sizeof(out->sel_subtitle), p, (s32)q->stars);
-            shop_copy_clean(out->sel_desc, (int)sizeof(out->sel_desc), (dstr && dstr[0]) ? dstr : "Head to the Teleporter after accepting.");
+            ishop_quest_text(out->sel_desc, (int)sizeof(out->sel_desc), (dstr && dstr[0]) ? dstr : "Head to the Teleporter after accepting.");
             out->sel_rarity = (s32)q->stars;
             out->sel_can_act = has_active ? 0 : 1;
             shop_add_stat(out, "Difficulty", kDiffFull[g_inline_shop.quest_diff % 3], 0);

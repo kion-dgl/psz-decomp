@@ -1,12 +1,22 @@
 /* Native Linux POSIX + OpenSSL RFC 6455 WebSocket client for Phantasy Star Zero.
  * Implements the full psz_net_ws.h protocol v1 (ws:// and wss:// via OpenSSL).
+ *
+ * Fully non-blocking on the main game thread:
+ * - getaddrinfo / connect / SSL_connect / HTTP 101 upgrade run off-thread without holding g_mu.
+ * - All SSL_read & SSL_write I/O runs exclusively on the worker thread via a poll() loop
+ *   watching both the socket fd and an internal wakeup pipe (zero OpenSSL thread races,
+ *   zero 5-second SO_RCVTIMEO idle disconnects, zero main-thread frame stalls!).
+ * - psz_ws_disconnect() bumps g_gen and wakes the worker thread without blocking pthread_join().
  */
 #include <arpa/inet.h>
 #include <errno.h>
+#include <fcntl.h>
 #include <netdb.h>
+#include <netinet/tcp.h>
+#include <openssl/err.h>
 #include <openssl/rand.h>
 #include <openssl/ssl.h>
-#include <openssl/err.h>
+#include <poll.h>
 #include <pthread.h>
 #include <stdint.h>
 #include <stdio.h>
@@ -14,44 +24,85 @@
 #include <string.h>
 #include <sys/socket.h>
 #include <sys/time.h>
+#include <time.h>
 #include <unistd.h>
 
 #include "cJSON.h"
 #include "psz_net_ws.h"
 
-#define WS_Q_CAP   64
-#define WS_EV_MAX  2048
+#define WS_Q_CAP    128
+#define WS_TX_CAP   128
+#define WS_EV_MAX   2048
 
 typedef struct {
     uint32_t len;
     uint8_t  data[WS_EV_MAX];
 } WsEvent;
 
+typedef struct {
+    uint8_t  opcode;
+    uint32_t len;
+    uint8_t  data[WS_EV_MAX];
+} WsTxMsg;
+
+typedef struct {
+    uint32_t gen;
+    int      role;
+    int      wake_r;
+    char     base_url[512];
+    char     path_suffix[256];
+    uint8_t  beacon[80];
+    uint32_t beacon_len;
+} WsConnCtx;
+
 static pthread_mutex_t g_mu = PTHREAD_MUTEX_INITIALIZER;
 static WsEvent   g_q[WS_Q_CAP];
 static int       g_q_head = 0, g_q_tail = 0, g_q_cnt = 0;
+static WsTxMsg   g_tx[WS_TX_CAP];
+static int       g_tx_head = 0, g_tx_tail = 0, g_tx_cnt = 0;
+
 static char      g_server_url[512] = PSZ_DEFAULT_NET_SERVER;
-static int       g_fd = -1;
-static SSL_CTX  *g_ssl_ctx = NULL;
-static SSL      *g_ssl = NULL;
-static pthread_t g_thr;
-static int       g_thr_running = 0;
-static volatile int g_stop = 0;
+static uint32_t  g_gen = 0;
 static int       g_role = 0; /* 0=idle, 1=scan, 2=host, 3=join */
-static char      g_path_suffix[256] = "";
+static int       g_wake_w = -1;
 static uint8_t   g_host_beacon[80];
 static uint32_t  g_host_beacon_len = 0;
 static char      g_room_ids[8][40];
 static int       g_room_count = 0;
 
+static void wake_worker_locked(void) {
+    if (g_wake_w >= 0) {
+        uint8_t b = 1;
+        ssize_t r = write(g_wake_w, &b, 1);
+        (void)r;
+    }
+}
+
 static void q_push_locked(const uint8_t *buf, uint32_t len) {
     if (len == 0 || len > WS_EV_MAX) return;
-    if (g_q_cnt < WS_Q_CAP) {
-        g_q[g_q_tail].len = len;
-        memcpy(g_q[g_q_tail].data, buf, len);
-        g_q_tail = (g_q_tail + 1) % WS_Q_CAP;
-        g_q_cnt++;
+    if (g_q_cnt >= WS_Q_CAP) {
+        g_q_head = (g_q_head + 1) % WS_Q_CAP;
+        g_q_cnt--;
     }
+    g_q[g_q_tail].len = len;
+    memcpy(g_q[g_q_tail].data, buf, len);
+    g_q_tail = (g_q_tail + 1) % WS_Q_CAP;
+    g_q_cnt++;
+}
+
+static int tx_push_locked(uint8_t opcode, const uint8_t *buf, uint32_t len) {
+    if (len > WS_EV_MAX) return -1;
+    if (g_tx_cnt >= WS_TX_CAP) {
+        g_tx_head = (g_tx_head + 1) % WS_TX_CAP;
+        g_tx_cnt--;
+    }
+    g_tx[g_tx_tail].opcode = opcode;
+    g_tx[g_tx_tail].len = len;
+    if (len > 0 && buf) memcpy(g_tx[g_tx_tail].data, buf, len);
+    g_tx_tail = (g_tx_tail + 1) % WS_TX_CAP;
+    g_tx_cnt++;
+    wake_worker_locked();
+    return 0;
 }
 
 static int b64_decode(const char *src, uint8_t *dst, int cap) {
@@ -97,42 +148,54 @@ static void b64_encode(const uint8_t *in, int len, char *out) {
     out[o] = '\0';
 }
 
-static int io_read_exact(uint8_t *buf, size_t n) {
-    size_t got = 0;
-    while (got < n && !g_stop) {
+static int gen_alive(uint32_t gen) {
+    pthread_mutex_lock(&g_mu);
+    int alive = (gen == g_gen && g_role != 0);
+    pthread_mutex_unlock(&g_mu);
+    return alive;
+}
+
+static void drain_wake_pipe(int wake_r) {
+    if (wake_r < 0) return;
+    uint8_t tmp[64];
+    while (read(wake_r, tmp, sizeof(tmp)) > 0) {}
+}
+
+/* Blocking write used during handshake and exclusively on the worker thread. */
+static int io_write_all(int fd, SSL *ssl, uint32_t gen, const uint8_t *buf, size_t n) {
+    size_t sent = 0;
+    while (sent < n) {
+        if (!gen_alive(gen)) return -1;
         ssize_t r;
-        if (g_ssl) r = SSL_read(g_ssl, buf + got, (int)(n - got));
-        else       r = recv(g_fd, buf + got, n - got, 0);
+        if (ssl) r = SSL_write(ssl, buf + sent, (int)(n - sent));
+        else     r = send(fd, buf + sent, n - sent, MSG_NOSIGNAL);
         if (r > 0) {
-            got += (size_t)r;
+            sent += (size_t)r;
         } else {
-            if (!g_ssl && r < 0 && (errno == EAGAIN || errno == EWOULDBLOCK || errno == EINTR)) continue;
-            if (g_ssl) {
-                int err = SSL_get_error(g_ssl, (int)r);
-                if (err == SSL_ERROR_WANT_READ || err == SSL_ERROR_WANT_WRITE) continue;
+            if (!ssl && r < 0 && (errno == EINTR || errno == EAGAIN || errno == EWOULDBLOCK)) {
+                struct pollfd pfd = { fd, POLLOUT, 0 };
+                if (poll(&pfd, 1, 100) < 0 && errno != EINTR) return -1;
+                continue;
+            }
+            if (ssl) {
+                int err = SSL_get_error(ssl, (int)r);
+                if (err == SSL_ERROR_WANT_WRITE || err == SSL_ERROR_WANT_READ) {
+                    struct pollfd pfd = { fd, (short)(err == SSL_ERROR_WANT_READ ? POLLIN : POLLOUT), 0 };
+                    if (poll(&pfd, 1, 100) < 0 && errno != EINTR) return -1;
+                    continue;
+                }
+                if (err == SSL_ERROR_SYSCALL && (errno == EAGAIN || errno == EWOULDBLOCK || errno == EINTR)) {
+                    continue;
+                }
             }
             return -1;
         }
     }
-    return (got == n) ? 0 : -1;
-}
-
-static int io_write_all(const uint8_t *buf, size_t n) {
-    if (g_fd < 0 || g_stop) return -1;
-    size_t sent = 0;
-    while (sent < n) {
-        if (g_fd < 0 || g_stop) return -1;
-        ssize_t r;
-        if (g_ssl) r = SSL_write(g_ssl, buf + sent, (int)(n - sent));
-        else       r = send(g_fd, buf + sent, n - sent, MSG_NOSIGNAL);
-        if (r > 0) sent += (size_t)r;
-        else return -1;
-    }
     return 0;
 }
 
-static int ws_send_frame_locked(uint8_t opcode, const uint8_t *payload, size_t len) {
-    if (g_fd < 0) return -1;
+static int ws_send_frame(int fd, SSL *ssl, uint32_t gen, uint8_t opcode, const uint8_t *payload, size_t len) {
+    if (fd < 0) return -1;
     uint8_t hdr[14];
     size_t hlen = 0;
     hdr[hlen++] = (uint8_t)(0x80u | (opcode & 0x0fu));
@@ -146,26 +209,125 @@ static int ws_send_frame_locked(uint8_t opcode, const uint8_t *payload, size_t l
         return -1;
     }
     uint8_t mask[4];
-    RAND_bytes(mask, 4);
+    if (RAND_bytes(mask, 4) != 1) {
+        mask[0] = 0x5Au; mask[1] = 0xA5u; mask[2] = 0x3Cu; mask[3] = 0xC3u;
+    }
     memcpy(hdr + hlen, mask, 4);
     hlen += 4;
 
-    uint8_t *frame = (uint8_t *)malloc(hlen + len);
+    uint8_t stack_buf[256];
+    uint8_t *frame = (hlen + len <= sizeof(stack_buf)) ? stack_buf : (uint8_t *)malloc(hlen + len);
     if (!frame) return -1;
     memcpy(frame, hdr, hlen);
     for (size_t i = 0; i < len; i++) frame[hlen + i] = payload[i] ^ mask[i & 3u];
-    int rc = io_write_all(frame, hlen + len);
-    free(frame);
+    int rc = io_write_all(fd, ssl, gen, frame, hlen + len);
+    if (frame != stack_buf) free(frame);
     return rc;
 }
 
-static void handle_text_msg(const char *json_str) {
+static int flush_tx_queue(int fd, SSL *ssl, uint32_t gen) {
+    for (;;) {
+        WsTxMsg m;
+        int has = 0;
+        pthread_mutex_lock(&g_mu);
+        if (gen == g_gen && g_tx_cnt > 0) {
+            m = g_tx[g_tx_head];
+            g_tx_head = (g_tx_head + 1) % WS_TX_CAP;
+            g_tx_cnt--;
+            has = 1;
+        }
+        pthread_mutex_unlock(&g_mu);
+        if (!has) return 0;
+        if (ws_send_frame(fd, ssl, gen, m.opcode, m.data, m.len) != 0) return -1;
+    }
+}
+
+/* Read exactly n bytes while pumping outbound tx queue, keepalive pings, & waking on disconnect. */
+static int io_read_exact(int fd, SSL *ssl, int wake_r, uint32_t gen, int role, int ws_ready,
+                         time_t *last_ping_ts, uint8_t *buf, size_t n) {
+    size_t got = 0;
+    while (got < n) {
+        if (!gen_alive(gen)) return -1;
+        if (ws_ready) {
+            if (flush_tx_queue(fd, ssl, gen) != 0) return -1;
+            if (last_ping_ts && (role == 2 || role == 3)) {
+                time_t now = time(NULL);
+                if (now - *last_ping_ts >= 12) {
+                    *last_ping_ts = now;
+                    if (role == 2) {
+                        static const char k_ping[] = "{\"t\":\"ping\"}";
+                        if (ws_send_frame(fd, ssl, gen, 0x1, (const uint8_t *)k_ping, sizeof(k_ping) - 1) != 0) return -1;
+                    } else {
+                        if (ws_send_frame(fd, ssl, gen, 0x9, (const uint8_t *)"", 0) != 0) return -1;
+                    }
+                }
+            }
+        }
+
+        /* If SSL already has decrypted bytes buffered, read immediately without poll(). */
+        int ssl_pend = (ssl != NULL && SSL_pending(ssl) > 0);
+        if (!ssl_pend) {
+            struct pollfd pfds[2];
+            pfds[0].fd = fd;
+            pfds[0].events = POLLIN;
+            pfds[0].revents = 0;
+            pfds[1].fd = wake_r;
+            pfds[1].events = POLLIN;
+            pfds[1].revents = 0;
+            int pr = poll(pfds, (wake_r >= 0) ? 2 : 1, 100);
+            if (pr < 0) {
+                if (errno == EINTR) continue;
+                return -1;
+            }
+            if (wake_r >= 0 && (pfds[1].revents & POLLIN)) {
+                drain_wake_pipe(wake_r);
+                if (!gen_alive(gen)) return -1;
+                if (ws_ready && flush_tx_queue(fd, ssl, gen) != 0) return -1;
+            }
+            if (pfds[0].revents & (POLLERR | POLLHUP | POLLNVAL)) {
+                if (!(pfds[0].revents & POLLIN)) return -1;
+            }
+            if (!(pfds[0].revents & POLLIN)) {
+                continue;
+            }
+        }
+
+        ssize_t r;
+        if (ssl) r = SSL_read(ssl, buf + got, (int)(n - got));
+        else     r = recv(fd, buf + got, n - got, 0);
+        if (r > 0) {
+            got += (size_t)r;
+        } else if (r == 0) {
+            return -1;
+        } else {
+            if (!ssl && (errno == EAGAIN || errno == EWOULDBLOCK || errno == EINTR)) continue;
+            if (ssl) {
+                int err = SSL_get_error(ssl, (int)r);
+                if (err == SSL_ERROR_WANT_READ || err == SSL_ERROR_WANT_WRITE) continue;
+                if (err == SSL_ERROR_SYSCALL && (errno == EAGAIN || errno == EWOULDBLOCK || errno == EINTR)) continue;
+            }
+            return -1;
+        }
+    }
+    return 0;
+}
+
+static void handle_text_msg(int fd, SSL *ssl, uint32_t gen, const char *json_str) {
     cJSON *root = cJSON_Parse(json_str);
     if (!root) return;
     const cJSON *t = cJSON_GetObjectItemCaseSensitive(root, "t");
     if (!cJSON_IsString(t) || !t->valuestring) { cJSON_Delete(root); return; }
 
+    int send_beacon = 0;
+    uint8_t beacon_copy[80];
+    uint32_t beacon_len = 0;
+
     pthread_mutex_lock(&g_mu);
+    if (gen != g_gen) {
+        pthread_mutex_unlock(&g_mu);
+        cJSON_Delete(root);
+        return;
+    }
     if (strcmp(t->valuestring, "rooms") == 0) {
         const cJSON *rooms = cJSON_GetObjectItemCaseSensitive(root, "rooms");
         uint8_t ev[2 + 4 * 80];
@@ -192,11 +354,9 @@ static void handle_text_msg(const char *json_str) {
         uint8_t ev[2] = { PSZ_WS_EV_HOSTED, 0 };
         q_push_locked(ev, 2);
         if (g_host_beacon_len > 0) {
-            char b64[160];
-            char json[256];
-            b64_encode(g_host_beacon, g_host_beacon_len, b64);
-            int jn = snprintf(json, sizeof(json), "{\"t\":\"beacon\",\"beacon\":\"%s\"}", b64);
-            if (jn > 0 && jn < (int)sizeof(json)) ws_send_frame_locked(0x1, (const uint8_t *)json, (size_t)jn);
+            beacon_len = g_host_beacon_len > 80u ? 80u : g_host_beacon_len;
+            memcpy(beacon_copy, g_host_beacon, beacon_len);
+            send_beacon = 1;
         }
     } else if (strcmp(t->valuestring, "joined") == 0) {
         const cJSON *slot = cJSON_GetObjectItemCaseSensitive(root, "slot");
@@ -216,33 +376,32 @@ static void handle_text_msg(const char *json_str) {
         if (!cJSON_IsNumber(slot)) slot = cJSON_GetObjectItemCaseSensitive(root, "aid");
         uint8_t ev[2] = { PSZ_WS_EV_PEER_LEAVE, (uint8_t)(cJSON_IsNumber(slot) ? slot->valueint : 1) };
         q_push_locked(ev, 2);
+    } else if (strcmp(t->valuestring, "host_left") == 0 || strcmp(t->valuestring, "error") == 0) {
+        uint8_t ev[2] = { PSZ_WS_EV_DISCONNECTED, 1 };
+        q_push_locked(ev, 2);
     }
     pthread_mutex_unlock(&g_mu);
     cJSON_Delete(root);
-}
 
-static void close_conn_locked(void) {
-    if (g_ssl) { SSL_shutdown(g_ssl); SSL_free(g_ssl); g_ssl = NULL; }
-    if (g_ssl_ctx) { SSL_CTX_free(g_ssl_ctx); g_ssl_ctx = NULL; }
-    if (g_fd >= 0) { close(g_fd); g_fd = -1; }
+    if (send_beacon) {
+        char b64[160];
+        char json[256];
+        b64_encode(beacon_copy, (int)beacon_len, b64);
+        int jn = snprintf(json, sizeof(json), "{\"t\":\"beacon\",\"beacon\":\"%s\"}", b64);
+        if (jn > 0 && jn < (int)sizeof(json)) {
+            ws_send_frame(fd, ssl, gen, 0x1, (const uint8_t *)json, (size_t)jn);
+        }
+    }
 }
 
 static void *ws_thread_fn(void *arg) {
-    (void)arg;
-    char base[512], suffix[256];
-    int role;
-    uint8_t beacon[80];
-    uint32_t blen;
-    pthread_mutex_lock(&g_mu);
-    snprintf(base, sizeof(base), "%s", g_server_url);
-    snprintf(suffix, sizeof(suffix), "%s", g_path_suffix);
-    role = g_role;
-    memcpy(beacon, g_host_beacon, sizeof(beacon));
-    blen = g_host_beacon_len;
-    pthread_mutex_unlock(&g_mu);
+    WsConnCtx *ctx = (WsConnCtx *)arg;
+    int fd = -1;
+    SSL_CTX *ssl_ctx = NULL;
+    SSL *ssl = NULL;
 
     int use_tls = 0;
-    const char *p = base;
+    const char *p = ctx->base_url;
     if (strncmp(p, "wss://", 6) == 0) { use_tls = 1; p += 6; }
     else if (strncmp(p, "ws://", 5) == 0) { use_tls = 0; p += 5; }
     else if (strncmp(p, "https://", 8) == 0) { use_tls = 1; p += 8; }
@@ -262,7 +421,7 @@ static void *ws_thread_fn(void *arg) {
     if (colon) { *colon = '\0'; port = atoi(colon + 1); }
 
     char full_path[512];
-    snprintf(full_path, sizeof(full_path), "%s%s", base_path, suffix);
+    snprintf(full_path, sizeof(full_path), "%s%s", base_path, ctx->path_suffix);
 
     char port_str[16];
     snprintf(port_str, sizeof(port_str), "%d", port);
@@ -270,38 +429,47 @@ static void *ws_thread_fn(void *arg) {
     memset(&hints, 0, sizeof(hints));
     hints.ai_family = AF_UNSPEC;
     hints.ai_socktype = SOCK_STREAM;
+    if (!gen_alive(ctx->gen)) goto fail;
     if (getaddrinfo(host, port_str, &hints, &res) != 0 || !res) goto fail;
 
-    int fd = -1;
     for (struct addrinfo *ai = res; ai; ai = ai->ai_next) {
+        if (!gen_alive(ctx->gen)) break;
         fd = socket(ai->ai_family, ai->ai_socktype, ai->ai_protocol);
         if (fd < 0) continue;
         struct timeval tv; tv.tv_sec = 5; tv.tv_usec = 0;
         setsockopt(fd, SOL_SOCKET, SO_RCVTIMEO, &tv, sizeof(tv));
         setsockopt(fd, SOL_SOCKET, SO_SNDTIMEO, &tv, sizeof(tv));
+        int one = 1;
+        setsockopt(fd, IPPROTO_TCP, TCP_NODELAY, &one, sizeof(one));
         if (connect(fd, ai->ai_addr, ai->ai_addrlen) == 0) break;
         close(fd);
         fd = -1;
     }
     freeaddrinfo(res);
-    if (fd < 0) goto fail;
+    if (fd < 0 || !gen_alive(ctx->gen)) goto fail;
 
-    pthread_mutex_lock(&g_mu);
-    g_fd = fd;
     if (use_tls) {
-        g_ssl_ctx = SSL_CTX_new(TLS_client_method());
-        if (!g_ssl_ctx) { close_conn_locked(); pthread_mutex_unlock(&g_mu); goto fail; }
-        SSL_CTX_set_default_verify_paths(g_ssl_ctx);
-        g_ssl = SSL_new(g_ssl_ctx);
-        SSL_set_tlsext_host_name(g_ssl, host);
-        SSL_set_fd(g_ssl, fd);
-        if (SSL_connect(g_ssl) != 1) { close_conn_locked(); pthread_mutex_unlock(&g_mu); goto fail; }
+        ssl_ctx = SSL_CTX_new(TLS_client_method());
+        if (!ssl_ctx) goto fail;
+        SSL_CTX_set_default_verify_paths(ssl_ctx);
+        ssl = SSL_new(ssl_ctx);
+        if (!ssl) goto fail;
+        SSL_set_tlsext_host_name(ssl, host);
+        SSL_set_fd(ssl, fd);
+        if (SSL_connect(ssl) != 1) goto fail;
     }
-    pthread_mutex_unlock(&g_mu);
+
+    if (!gen_alive(ctx->gen)) goto fail;
+
+    /* Switch socket to non-blocking so poll() drives reads, writes, and instant disconnect wakeup. */
+    {
+        int fl = fcntl(fd, F_GETFL, 0);
+        if (fl >= 0) fcntl(fd, F_SETFL, fl | O_NONBLOCK);
+    }
 
     uint8_t key_raw[16];
     char key_b64[32];
-    RAND_bytes(key_raw, 16);
+    if (RAND_bytes(key_raw, 16) != 1) memset(key_raw, 0x42, sizeof(key_raw));
     b64_encode(key_raw, 16, key_b64);
 
     char req[1024];
@@ -313,60 +481,60 @@ static void *ws_thread_fn(void *arg) {
         "Sec-WebSocket-Key: %s\r\n"
         "Sec-WebSocket-Version: 13\r\n\r\n",
         full_path, host, key_b64);
-    if (io_write_all((const uint8_t *)req, (size_t)rlen) != 0) goto fail;
+    if (io_write_all(fd, ssl, ctx->gen, (const uint8_t *)req, (size_t)rlen) != 0) goto fail;
 
     char resp[2048];
     size_t rpos = 0;
     while (rpos + 1 < sizeof(resp)) {
         uint8_t ch = 0;
-        if (io_read_exact(&ch, 1) != 0) goto fail;
+        if (io_read_exact(fd, ssl, ctx->wake_r, ctx->gen, ctx->role, 0, NULL, &ch, 1) != 0) goto fail;
         resp[rpos++] = (char)ch;
         resp[rpos] = '\0';
         if (rpos >= 4 && memcmp(resp + rpos - 4, "\r\n\r\n", 4) == 0) break;
     }
     if (!strstr(resp, " 101 ")) goto fail;
 
-    if (role == 2) {
+    time_t last_ping_ts = time(NULL);
+
+    if (ctx->role == 2) {
         char b64[128];
-        b64_encode(beacon, (int)(blen ? blen : 80u), b64);
+        b64_encode(ctx->beacon, (int)(ctx->beacon_len ? ctx->beacon_len : 80u), b64);
         char hello[256];
         int h = snprintf(hello, sizeof(hello), "{\"t\":\"beacon\",\"beacon\":\"%s\"}", b64);
-        pthread_mutex_lock(&g_mu);
-        ws_send_frame_locked(0x1, (const uint8_t *)hello, (size_t)h);
-        pthread_mutex_unlock(&g_mu);
+        if (h > 0 && h < (int)sizeof(hello)) {
+            if (ws_send_frame(fd, ssl, ctx->gen, 0x1, (const uint8_t *)hello, (size_t)h) != 0) goto fail;
+        }
     }
 
     uint8_t msg[WS_EV_MAX + 1];
-    while (!g_stop) {
+    while (gen_alive(ctx->gen)) {
         uint8_t h2[2];
-        if (io_read_exact(h2, 2) != 0) break;
+        if (io_read_exact(fd, ssl, ctx->wake_r, ctx->gen, ctx->role, 1, &last_ping_ts, h2, 2) != 0) break;
         uint8_t opcode = h2[0] & 0x0fu;
         int masked = (h2[1] & 0x80u) != 0;
         uint64_t plen = h2[1] & 0x7fu;
         if (plen == 126) {
             uint8_t e[2];
-            if (io_read_exact(e, 2) != 0) break;
+            if (io_read_exact(fd, ssl, ctx->wake_r, ctx->gen, ctx->role, 1, &last_ping_ts, e, 2) != 0) break;
             plen = ((uint64_t)e[0] << 8) | e[1];
         } else if (plen == 127) {
             uint8_t e[8];
-            if (io_read_exact(e, 8) != 0) break;
+            if (io_read_exact(fd, ssl, ctx->wake_r, ctx->gen, ctx->role, 1, &last_ping_ts, e, 8) != 0) break;
             plen = 0;
             for (int i = 0; i < 8; i++) plen = (plen << 8) | e[i];
         }
         uint8_t mkey[4] = {0, 0, 0, 0};
-        if (masked && io_read_exact(mkey, 4) != 0) break;
+        if (masked && io_read_exact(fd, ssl, ctx->wake_r, ctx->gen, ctx->role, 1, &last_ping_ts, mkey, 4) != 0) break;
 
         if (plen <= WS_EV_MAX) {
-            if (plen > 0 && io_read_exact(msg, (size_t)plen) != 0) break;
+            if (plen > 0 && io_read_exact(fd, ssl, ctx->wake_r, ctx->gen, ctx->role, 1, &last_ping_ts, msg, (size_t)plen) != 0) break;
             if (masked) {
                 for (size_t i = 0; i < (size_t)plen; i++) msg[i] ^= mkey[i & 3u];
             }
             if (opcode == 0x1) {
                 msg[plen] = '\0';
-                handle_text_msg((const char *)msg);
+                handle_text_msg(fd, ssl, ctx->gen, (const char *)msg);
             } else if (opcode == 0x2) {
-                /* Wire format from relay: [from_slot, ...payload].
-                 * net_wm_shim.c expects [PSZ_WS_EV_DATA, from_slot, dlen_lo, dlen_hi, ...payload] (#74). */
                 uint8_t ev[WS_EV_MAX];
                 if (plen >= 2 && plen + 3 <= WS_EV_MAX) {
                     uint16_t dlen = (uint16_t)(plen - 1);
@@ -376,22 +544,20 @@ static void *ws_thread_fn(void *arg) {
                     ev[3] = (uint8_t)((dlen >> 8) & 0xffu);
                     memcpy(ev + 4, msg + 1, (size_t)dlen);
                     pthread_mutex_lock(&g_mu);
-                    q_push_locked(ev, (uint32_t)(4u + dlen));
+                    if (ctx->gen == g_gen) q_push_locked(ev, (uint32_t)(4u + dlen));
                     pthread_mutex_unlock(&g_mu);
                 }
             } else if (opcode == 0x8) {
                 break;
             } else if (opcode == 0x9) {
-                pthread_mutex_lock(&g_mu);
-                ws_send_frame_locked(0xA, msg, (size_t)plen);
-                pthread_mutex_unlock(&g_mu);
+                if (ws_send_frame(fd, ssl, ctx->gen, 0xA, msg, (size_t)plen) != 0) break;
             }
         } else {
             uint8_t drain[256];
             uint64_t rem = plen;
             while (rem > 0) {
                 size_t chunk = rem > sizeof(drain) ? sizeof(drain) : (size_t)rem;
-                if (io_read_exact(drain, chunk) != 0) break;
+                if (io_read_exact(fd, ssl, ctx->wake_r, ctx->gen, ctx->role, 1, &last_ping_ts, drain, chunk) != 0) break;
                 rem -= chunk;
             }
             if (rem > 0) break;
@@ -399,27 +565,71 @@ static void *ws_thread_fn(void *arg) {
     }
 
 fail:
+    if (ssl) { SSL_shutdown(ssl); SSL_free(ssl); }
+    if (ssl_ctx) SSL_CTX_free(ssl_ctx);
+    if (fd >= 0) close(fd);
+    if (ctx->wake_r >= 0) close(ctx->wake_r);
+
     pthread_mutex_lock(&g_mu);
-    close_conn_locked();
-    if (g_role != 0) {
+    if (ctx->gen == g_gen && g_role != 0) {
         uint8_t disc[2] = { PSZ_WS_EV_DISCONNECTED, 2 };
         q_push_locked(disc, 2);
         g_role = 0;
+        if (g_wake_w >= 0) { close(g_wake_w); g_wake_w = -1; }
     }
     pthread_mutex_unlock(&g_mu);
+    free(ctx);
     return NULL;
 }
 
-static int start_conn(const char *path_suffix, int role) {
-    psz_ws_disconnect();
-    pthread_mutex_lock(&g_mu);
+static void disconnect_locked(void) {
+    g_gen++;
+    g_role = 0;
     g_q_head = g_q_tail = g_q_cnt = 0;
-    g_stop = 0;
+    g_tx_head = g_tx_tail = g_tx_cnt = 0;
+    if (g_wake_w >= 0) {
+        wake_worker_locked();
+        close(g_wake_w);
+        g_wake_w = -1;
+    }
+}
+
+static int start_conn(const char *path_suffix, int role) {
+    WsConnCtx *ctx = (WsConnCtx *)calloc(1, sizeof(WsConnCtx));
+    if (!ctx) return -1;
+
+    int pfds[2] = { -1, -1 };
+    if (pipe(pfds) == 0) {
+        int fl0 = fcntl(pfds[0], F_GETFL, 0);
+        int fl1 = fcntl(pfds[1], F_GETFL, 0);
+        if (fl0 >= 0) fcntl(pfds[0], F_SETFL, fl0 | O_NONBLOCK);
+        if (fl1 >= 0) fcntl(pfds[1], F_SETFL, fl1 | O_NONBLOCK);
+    }
+
+    pthread_mutex_lock(&g_mu);
+    disconnect_locked();
     g_role = role;
-    snprintf(g_path_suffix, sizeof(g_path_suffix), "%s", path_suffix);
-    g_thr_running = (pthread_create(&g_thr, NULL, ws_thread_fn, NULL) == 0);
+    g_wake_w = pfds[1];
+    ctx->gen = g_gen;
+    ctx->role = role;
+    ctx->wake_r = pfds[0];
+    snprintf(ctx->base_url, sizeof(ctx->base_url), "%s", g_server_url);
+    snprintf(ctx->path_suffix, sizeof(ctx->path_suffix), "%s", path_suffix);
+    memcpy(ctx->beacon, g_host_beacon, sizeof(ctx->beacon));
+    ctx->beacon_len = g_host_beacon_len;
+
+    pthread_t thr;
+    int rc = pthread_create(&thr, NULL, ws_thread_fn, ctx);
+    if (rc == 0) {
+        pthread_detach(thr);
+    } else {
+        g_role = 0;
+        if (g_wake_w >= 0) { close(g_wake_w); g_wake_w = -1; }
+        if (pfds[0] >= 0) close(pfds[0]);
+        free(ctx);
+    }
     pthread_mutex_unlock(&g_mu);
-    return g_thr_running ? 0 : -1;
+    return (rc == 0) ? 0 : -1;
 }
 
 void psz_ws_set_server(const char *base_url) {
@@ -459,21 +669,16 @@ int psz_ws_join(uint32_t room_idx) {
 }
 
 void psz_ws_disconnect(void) {
-    g_stop = 1;
     pthread_mutex_lock(&g_mu);
-    g_role = 0;
-    if (g_fd >= 0) shutdown(g_fd, SHUT_RDWR);
-    int running = g_thr_running;
-    g_thr_running = 0;
+    disconnect_locked();
     pthread_mutex_unlock(&g_mu);
-    if (running) pthread_join(g_thr, NULL);
 }
 
 void psz_ws_set_entry(int allow) {
     const char *msg = allow ? "{\"t\":\"entry\",\"allow\":true}" : "{\"t\":\"entry\",\"allow\":false}";
     pthread_mutex_lock(&g_mu);
-    if (g_role == 2 && g_fd >= 0) {
-        ws_send_frame_locked(0x1, (const uint8_t *)msg, strlen(msg));
+    if (g_role == 2) {
+        tx_push_locked(0x1, (const uint8_t *)msg, (uint32_t)strlen(msg));
     }
     pthread_mutex_unlock(&g_mu);
 }
@@ -481,7 +686,7 @@ void psz_ws_set_entry(int allow) {
 int psz_ws_send_binary(const uint8_t *data, uint32_t len) {
     if (!data || len == 0 || len > WS_EV_MAX) return -1;
     pthread_mutex_lock(&g_mu);
-    int rc = ws_send_frame_locked(0x2, data, len);
+    int rc = (g_role != 0) ? tx_push_locked(0x2, data, len) : -1;
     pthread_mutex_unlock(&g_mu);
     return (rc == 0) ? (int)len : -1;
 }

@@ -1,0 +1,27 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 560 96" width="560" height="96">
+  <defs>
+    <linearGradient id="banGrad" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0%" stop-color="#6c8fd0"/>
+      <stop offset="35%" stop-color="#5878ba"/>
+      <stop offset="70%" stop-color="#4c6bae"/>
+      <stop offset="100%" stop-color="#6284c6"/>
+    </linearGradient>
+    <pattern id="banScan" width="4" height="4" patternUnits="userSpaceOnUse">
+      <rect width="4" height="2" fill="#ffffff" opacity="0.06"/>
+      <rect y="2" width="4" height="2" fill="#000000" opacity="0.05"/>
+    </pattern>
+  </defs>
+  <!-- Drop shadow -->
+  <path d="M 38,8 L 560,8 L 560,92 L 42,92 L 10,60 L 10,36 Z" fill="#0a1222" opacity="0.38"/>
+  <!-- Signature PSZ angled royal/periwinkle-blue section ribbon -->
+  <path d="M 34,4 L 560,4 L 560,84 L 46,84 L 34,72 L 18,72 L 6,60 L 6,32 Z"
+        fill="url(#banGrad)" stroke="#1a2638" stroke-width="4" stroke-linejoin="miter"/>
+  <!-- Fine brushed horizontal scanlines -->
+  <path d="M 34,8 L 558,8 L 558,80 L 48,80 L 36,68 L 20,68 L 10,58 L 10,34 Z"
+        fill="url(#banScan)"/>
+  <!-- Crisp bright white double inner bevel -->
+  <path d="M 35,8 L 558,8 L 558,80 L 48,80 L 36,68 L 20,68 L 10,58 L 10,34 Z"
+        fill="none" stroke="#ffffff" stroke-width="3.5" opacity="0.95"/>
+  <path d="M 38,12 L 558,12 L 558,76 L 50,76 L 38,64 L 22,64 L 14,56 L 14,36 Z"
+        fill="none" stroke="#9ebae4" stroke-width="2" opacity="0.8"/>
+</svg>

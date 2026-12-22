@@ -594,6 +594,8 @@ def main():
         "-DRC_DISABLE_LUA",
     ]
 
+    from story_base import embed_story_base
+    embed_story_base(REPO, W2C_DIR)
     c_units = sorted(W2C_DIR.glob("psz_game*.c")) + [
         wabt_rt / "wasm-rt-impl.c",
         wabt_rt / "wasm-rt-mem-impl.c",
@@ -875,6 +877,36 @@ def _run_w2c_frontend(args, t_total):
         r"#define CHECK_CALL_INDIRECT\(table, ft, x\)[^\n]*\\\n[^\n]*\\\n[^\n]*",
         "extern void psz_log_call_indirect_fail(unsigned int idx, unsigned int table_size);\n#define CHECK_CALL_INDIRECT(table, ft, x) \\\n  (LIKELY((x) < (table).size && (table).data[x].func != NULL) || (psz_log_call_indirect_fail((unsigned int)(x), (unsigned int)(table).size), TRAP(CALL_INDIRECT), 0))",
         impl_h,
+        count=1,
+    )
+    # Match ARM9 / CodeWarrior _s32_div_f (0x0200a3a0) & _u32_div_f (0x0200a5ac) exact semantics:
+    # on retail DS hardware, divide-by-zero (e.g. FUN_0207aa84 point-blank Rafoie, #97/#99/#107)
+    # does NOT trap: quotient = numerator (x), remainder = 0, and INT_MIN / -1 wraps to INT_MIN.
+    impl_h_patched = re.sub(
+        r"#define DIV_S\(ut, min, x, y\)[^\n]*\\\n[^\n]*TRAP\(DIV_BY_ZERO\)[^\n]*\\\n[^\n]*TRAP\(INT_OVERFLOW\)[^\n]*\\\n[^\n]*",
+        "#define DIV_S(ut, min, x, y)                                  \\\n"
+        "  ((UNLIKELY((y) == 0))                  ? (ut)(x)            \\\n"
+        "   : (UNLIKELY((x) == min && (y) == -1)) ? (ut)(min)          \\\n"
+        "                                         : (ut)((x) / (y)))",
+        impl_h_patched,
+        count=1,
+    )
+    impl_h_patched = re.sub(
+        r"#define REM_S\(ut, min, x, y\)[^\n]*\\\n[^\n]*TRAP\(DIV_BY_ZERO\)[^\n]*\\\n[^\n]*\\\n[^\n]*",
+        "#define REM_S(ut, min, x, y)                                 \\\n"
+        "  ((UNLIKELY((y) == 0))                  ? (ut)0             \\\n"
+        "   : (UNLIKELY((x) == min && (y) == -1)) ? (ut)0             \\\n"
+        "                                         : (ut)((x) % (y)))",
+        impl_h_patched,
+        count=1,
+    )
+    impl_h_patched = re.sub(
+        r"#define DIVREM_U\(op, x, y\)[^\n]*\\\n[^\n]*TRAP\(DIV_BY_ZERO\)[^\n]*\n\n#define DIV_U\(x, y\) DIVREM_U\(/, x, y\)\n#define REM_U\(x, y\) DIVREM_U\(%, x, y\)",
+        "#define DIVREM_U(op, x, y) \\\n"
+        "  ((UNLIKELY((y) == 0)) ? 0 : ((x)op(y)))\n\n"
+        "#define DIV_U(x, y) ((UNLIKELY((y) == 0)) ? (x) : ((x) / (y)))\n"
+        "#define REM_U(x, y) ((UNLIKELY((y) == 0)) ? 0 : ((x) % (y)))",
+        impl_h_patched,
         count=1,
     )
     # Hook 32-bit stores into DS 3D GX engine MMIO [0x04000400, 0x04000600) so our host 3D renderer sees every command!

@@ -824,6 +824,7 @@ def main() -> int:
         "bossmagic",
         "v093",
         "interactions",
+        "soak",
         "chaos",
     ]
     selected = [s.strip() for s in args.only.split(",") if s.strip()] if args.only else all_stage_names
@@ -855,7 +856,7 @@ def main() -> int:
                 return 1
 
         # Step 2: Character creation from 100% blank save (required to produce e2e_base.sav for gameplay stages)
-        needs_save = any(s in selected for s in ("charcreate", "facilities", "npcs", "events", "story", "side", "tower", "netplay", "audio_fps60", "single_screen", "inlineshop", "bossmagic", "v093", "interactions", "chaos"))
+        needs_save = any(s in selected for s in ("charcreate", "facilities", "npcs", "events", "story", "side", "tower", "netplay", "audio_fps60", "single_screen", "inlineshop", "bossmagic", "v093", "interactions", "soak", "chaos"))
         if needs_save:
             r = stage_charcreate(args.bin, args.rom, work_dir, base_save)
             results.append(r)
@@ -898,6 +899,8 @@ def main() -> int:
             parallel_specs.append(("v093", lambda: stage_verify_suite("v093", "v093", args.bin, args.rom, work_dir, base_save, 240)))
         if "interactions" in selected:
             parallel_specs.append(("interactions", lambda: stage_verify_suite("interactions", "interactions", args.bin, args.rom, work_dir, base_save, 300)))
+        if "soak" in selected:
+            parallel_specs.append(("soak", lambda: stage_verify_suite("soak", "soak", args.bin, args.rom, work_dir, base_save, 240)))
         if "chaos" in selected:
             parallel_specs.append(("chaos", lambda: stage_verify_suite("chaos", "chaos", args.bin, args.rom, work_dir, base_save, 240)))
 

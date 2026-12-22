@@ -82,7 +82,9 @@ typedef struct {
     ID3D11RenderTargetView   *rtv;
     ID3D11Texture2D          *ds_tex;
     ID3D11DepthStencilView   *dsv;
-    ID3D11Texture2D          *staging;
+    ID3D11Texture2D          *staging[2]; /* 2-slot pipelined readback ring to avoid WDDM GPU->CPU stall (#100) */
+    int                       staging_idx;
+    int                       staging_primed;
     int                       rt_w;
     int                       rt_h;
 
@@ -104,7 +106,10 @@ static D3D11_TEXTURE_ADDRESS_MODE d11_addr(int m) {
 }
 
 static void d11_destroy_rt(void) {
-    D11_RELEASE(s_d11.staging);
+    D11_RELEASE(s_d11.staging[0]);
+    D11_RELEASE(s_d11.staging[1]);
+    s_d11.staging_idx = 0;
+    s_d11.staging_primed = 0;
     D11_RELEASE(s_d11.dsv);
     D11_RELEASE(s_d11.ds_tex);
     D11_RELEASE(s_d11.rtv);
@@ -113,7 +118,7 @@ static void d11_destroy_rt(void) {
 }
 
 static int d11_ensure_rt(int w, int h) {
-    if (s_d11.rtv && s_d11.dsv && s_d11.staging && s_d11.rt_w == w && s_d11.rt_h == h) return 1;
+    if (s_d11.rtv && s_d11.dsv && s_d11.staging[0] && s_d11.staging[1] && s_d11.rt_w == w && s_d11.rt_h == h) return 1;
     d11_destroy_rt();
 
     D3D11_TEXTURE2D_DESC td;
@@ -138,7 +143,8 @@ static int d11_ensure_rt(int w, int h) {
     td.Usage = D3D11_USAGE_STAGING;
     td.BindFlags = 0;
     td.CPUAccessFlags = D3D11_CPU_ACCESS_READ;
-    if (FAILED(ID3D11Device_CreateTexture2D(s_d11.dev, &td, NULL, &s_d11.staging))) goto fail;
+    if (FAILED(ID3D11Device_CreateTexture2D(s_d11.dev, &td, NULL, &s_d11.staging[0]))) goto fail;
+    if (FAILED(ID3D11Device_CreateTexture2D(s_d11.dev, &td, NULL, &s_d11.staging[1]))) goto fail;
 
     s_d11.rt_w = w;
     s_d11.rt_h = h;
@@ -438,9 +444,6 @@ static int d11_render_frame(int w, int h, uint32_t clear_argb,
                     ID3D11DeviceContext_PSSetShader(s_d11.ctx, s_d11.ps, NULL, 0);
                 }
                 if (srv != cur_srv) {
-                    if (cur_srv) {
-                        ID3D11DeviceContext_PSSetShaderResources(s_d11.ctx, 0, 1, &null_srv);
-                    }
                     cur_srv = srv;
                     ID3D11DeviceContext_PSSetShaderResources(s_d11.ctx, 0, 1, &srv);
                 }
@@ -471,9 +474,18 @@ static int d11_render_frame(int w, int h, uint32_t clear_argb,
         ID3D11DeviceContext_OMSetRenderTargets(s_d11.ctx, 0, NULL, NULL);
     }
 
-    ID3D11DeviceContext_CopyResource(s_d11.ctx, (ID3D11Resource *)s_d11.staging, (ID3D11Resource *)s_d11.rt_tex);
+    /* 2-slot pipelined staging readback (#100): copy frame N to staging[cur] and map
+     * staging[cur ^ 1] (already finished on GPU during the prior frame) so Intel WDDM
+     * drivers don't synchronously stall the CPU waiting for GPU drain every frame! */
+    int cur_st = s_d11.staging_idx & 1;
+    int read_st = s_d11.staging_primed ? (cur_st ^ 1) : cur_st;
+    ID3D11DeviceContext_CopyResource(s_d11.ctx, (ID3D11Resource *)s_d11.staging[cur_st], (ID3D11Resource *)s_d11.rt_tex);
+    s_d11.staging_idx = cur_st ^ 1;
+    s_d11.staging_primed = 1;
+
     D3D11_MAPPED_SUBRESOURCE ms;
-    if (FAILED(ID3D11DeviceContext_Map(s_d11.ctx, (ID3D11Resource *)s_d11.staging, 0, D3D11_MAP_READ, 0, &ms))) {
+    if (FAILED(ID3D11DeviceContext_Map(s_d11.ctx, (ID3D11Resource *)s_d11.staging[read_st], 0, D3D11_MAP_READ, 0, &ms))) {
+        (void)ID3D11Device_GetDeviceRemovedReason(s_d11.dev);
         return 0;
     }
     const uint8_t *src = (const uint8_t *)ms.pData;
@@ -485,10 +497,7 @@ static int d11_render_frame(int w, int h, uint32_t clear_argb,
             memcpy(out_argb + (size_t)y * (size_t)w, src + (size_t)y * ms.RowPitch, row_bytes);
         }
     }
-    ID3D11DeviceContext_Unmap(s_d11.ctx, (ID3D11Resource *)s_d11.staging, 0);
-    if (FAILED(ID3D11Device_GetDeviceRemovedReason(s_d11.dev))) {
-        return 0;
-    }
+    ID3D11DeviceContext_Unmap(s_d11.ctx, (ID3D11Resource *)s_d11.staging[read_st], 0);
     return 1;
 }
 

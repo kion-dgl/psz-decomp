@@ -2996,12 +2996,31 @@ static u32 tick_verify_interactions(void) {
         if (g_int_timer == 136) return BTN_A;    /* Attempt 4th partner -> must reject (cap 3) */
         if (g_int_timer == 146) return BTN_START;/* Confirm Party & Depart! */
         if (g_int_timer == 185) {
+            extern void *FUN_0208555c(int);
+            extern void *FUN_02077930(void);
+            extern void  FUN_02077794(void *);
+            extern void  FUN_02077b40(void *, void *);
             u8 *npc_m = (u8 *)FUN_02096488();
             int ncnt = npc_m ? *(s32 *)(npc_m + 4) : -1;
             int active_ok = !psz_inline_shop_cam_active();
-            vlogf_ii("[INTERACT] After Post-Accept Party Confirm: npc_count=%d shop_closed=%d (expected 3, 1)", ncnt, active_ok);
-            if (ncnt != 3 || !active_ok) {
-                vlog("[VERIFY FAIL] Post-accept party selection did not spawn 3 NPC partners!");
+            int live_actors = 0, named_hud = 0, pi;
+            u8 prec[0x88];
+            for (pi = 1; pi <= 3; pi++) {
+                if (FUN_0208555c(pi) != (void *)0) live_actors++;
+            }
+            FUN_02077794(prec);
+            if (FUN_02077930()) FUN_02077b40(FUN_02077930(), prec);
+            {
+                s32 pcnt = *(s32 *)(prec + 0x84);
+                for (pi = 0; pi < pcnt && pi < 3; pi++) {
+                    const u8 *r = prec + pi * 0x2c;
+                    if (*(const s32 *)(r + 0x00) > 0 && r[0x1c + 2] != 0u) named_hud++;
+                }
+            }
+            vlogf_iii("[INTERACT] After Post-Accept Party Confirm: npc_count=%d live_actors=%d named_hud=%d (expected 3,3,3)",
+                      ncnt, live_actors, named_hud);
+            if (ncnt != 3 || !active_ok || live_actors != 3 || named_hud != 3) {
+                vlog("[VERIFY FAIL] Post-accept party selection missing live 3D actors or HUD names (#96)!");
                 return VERIFY_DONE_FAIL;
             }
             g_int_ok_party_post = 1;
@@ -3031,16 +3050,21 @@ static u32 tick_verify_interactions(void) {
         if (g_int_timer == 78) return BTN_START;/* Confirm Party -> returns to Root */
         if (g_int_timer == 92) return BTN_B;    /* Close Guild Counter */
         if (g_int_timer == 125) {
+            extern void *FUN_0208555c(int);
             u8 *npc_m = (u8 *)FUN_02096488();
             int ncnt = npc_m ? *(s32 *)(npc_m + 4) : -1;
-            vlogf_ii("[INTERACT] After Root Select Party Edit: npc_count=%d shop_closed=%d (expected 2, 1)",
-                     ncnt, !psz_inline_shop_cam_active());
-            if (ncnt != 2 || psz_inline_shop_cam_active()) {
-                vlog("[VERIFY FAIL] Root Select Party did not update party count from 3 to 2!");
+            int live_actors = 0, pi;
+            for (pi = 1; pi <= 3; pi++) {
+                if (FUN_0208555c(pi) != (void *)0) live_actors++;
+            }
+            vlogf_iii("[INTERACT] After Root Select Party Edit: npc_count=%d live_actors=%d shop_closed=%d (expected 2,2,1)",
+                      ncnt, live_actors, !psz_inline_shop_cam_active());
+            if (ncnt != 2 || live_actors != 2 || psz_inline_shop_cam_active()) {
+                vlog("[VERIFY FAIL] Root Select Party did not update party count/actors from 3 to 2 (#96)!");
                 return VERIFY_DONE_FAIL;
             }
             g_int_ok_party_root = 1;
-            /* Cancel Free Field and start Story Quest 30100 (Humarl Valley King, #65) */
+            /* Cancel Free Field and start Story Quest 30100 (Humarl Valley King, #65/#97) */
             FUN_02033400(DAT_02108c68, 7);
             g_int_phase = 2;
             g_int_timer = 0;
@@ -3065,13 +3089,31 @@ static u32 tick_verify_interactions(void) {
         }
         if (gs == 12) return advance_ov017_input(g_int_timer);
         if (g_int_timer >= 90 && stm && (s8)stm[20] == 1 && *(u32 *)(stm + 8) == 0u && is_gs_settled(1)) {
+            extern void *FUN_0208555c(int);
+            extern void *FUN_02077930(void);
+            extern void  FUN_02077794(void *);
+            extern void  FUN_02077b40(void *, void *);
+            u8 *npc_m = (u8 *)FUN_02096488();
+            int mand_live = 0, pi;
+            u8 prec[0x88];
+            for (pi = 1; pi <= 3; pi++) {
+                if (FUN_0208555c(pi) != (void *)0) mand_live++;
+            }
+            FUN_02077794(prec);
+            if (FUN_02077930()) FUN_02077b40(FUN_02077930(), prec);
+            vlogf_iii("[INTERACT] Story 30100 Mandatory Partner Check (#96/#97): npc_cnt=%d live=%d hud_cnt=%d",
+                      npc_m ? *(s32 *)(npc_m + 4) : -1, mand_live, (int)*(s32 *)(prec + 0x84));
+            if (mand_live < 1 || *(s32 *)(prec + 0x84) < 1) {
+                vlog("[VERIFY FAIL] Story 30100 mandatory partner (Kai) did not spawn or missing from HUD (#96/#97)!");
+                return VERIFY_DONE_FAIL;
+            }
             g_int_phase = 3;
             g_int_timer = 0;
             g_int_rey_seen = 0;
             g_int_rey_cur_act = -1;
             g_int_rey_act_ticks = 0;
             g_int_rey_flew = 0;
-            vlog("[INTERACT] Entered Story 30100 Reyburn Boss Arena — starting real-combat Actions 11, 9, 10 test!");
+            vlog("[INTERACT] Entered Story 30100 Reyburn Boss Arena — starting fire magic (#97) & Reyburn Actions 11, 9, 10 test!");
         } else if (g_int_timer > 600) {
             vlog("[VERIFY FAIL] Timeout entering Story 30100 Reyburn Boss Arena!");
             return VERIFY_DONE_FAIL;
@@ -3087,6 +3129,37 @@ static u32 tick_verify_interactions(void) {
         /* Keep player alive during real boss fight */
         if (pl && *(u16 *)(pl + 0x14e) < 100u) {
             *(u16 *)(pl + 0x14e) = 200u;
+        }
+        /* #97 regression: cast Foie (1) and close-range Charged Foie / Rafoie (2) directly in Gurhacia Valley!
+         * Previously FUN_0207aa84 divided by 0 when casting Rafoie at close range -> WASM_RT_TRAP_DIV_BY_ZERO. */
+        if (pl && (g_int_timer == 60 || g_int_timer == 140)) {
+            int k;
+            u32 tid = (g_int_timer == 60) ? 1u : 2u;
+            u8 *sm = (u8 *)FUN_02086e3c();
+            for (k = 0; k < 11; k++) {
+                if (pl[32 + 0x5b + k] < 10) pl[32 + 0x5b + k] = 10;
+            }
+            if (sm) { u8 *sl = (u8 *)FUN_020870c4(sm); if (sl) *(s16 *)(sl + 0x14) = 500; }
+            if (tid == 2u) {
+                /* Direct close-range Rafoie stress: pass zero-radius supplied=0 and normal cast */
+                extern u32 *FUN_0207a954(void *, int, int);
+                extern void FUN_0203666c(void *);
+                extern void FUN_020472cc(void *, int);
+                extern void FUN_020456bc(void *, int);
+                u32 eff[25];
+                FUN_0203666c(eff);
+                eff[8] = *(u32 *)(pl + 0x9c);
+                eff[9] = *(u32 *)(pl + 0xa0);
+                eff[10] = *(u32 *)(pl + 0xa4);
+                eff[21] = 16u;
+                eff[22] = *(u32 *)(pl + 0xfc);
+                FUN_020472cc(eff, 16);
+                FUN_020456bc(eff, 16);
+                /* Force zero-distance radius (supplied=1 -> radius=0 -> s+404=0!) to prove DIV_BY_ZERO cannot trap! */
+                FUN_0207a954(eff, 10, 1);
+            }
+            FUN_0206f250(pl, *(u16 *)(pl + 0xc0), tid, 10u, 0u, 0u);
+            vlogf_ii("[INTERACT] Cast Fire Magic tech_id=%d at t=%d (#97 OK)", (int)tid, g_int_timer);
         }
         if (boss) {
             s32 bx = *(s32 *)(boss + 0x38);
@@ -3244,8 +3317,8 @@ static u32 tick_verify_chaos(void) {
     }
     g_chaos_frame++;
 
-    /* Invariant 1: GameState must always be valid (0..16) */
-    if (gs < 0 || gs > 16) {
+    /* Invariant 1: GameState must always be valid (0..18; 17=WFC, 18=ov002 QuitToTitle) */
+    if (gs < 0 || gs > 18) {
         vlogf_ii("[VERIFY FAIL] CHAOS invalid GameState=%d at frame=%d", gs, (int)g_chaos_frame);
         return VERIFY_DONE_FAIL;
     }
@@ -3274,6 +3347,16 @@ static u32 tick_verify_chaos(void) {
     /* Advance through 5 distinct live gameplay segments so every subsystem gets fuzzed! */
     target_seg = (int)(g_chaos_frame / seg_len);
     if (target_seg > g_chaos_stage_idx && target_seg <= 4) {
+        static const u32 k_chaos_fields[7] = {
+            10100u, /* Gurhacia Valley + Reyburn (ov020) */
+            10200u, /* Ozette Wetlands + Octo Diablo (ov021) */
+            10300u, /* Rioh Snowfield (ov026) */
+            10400u, /* Makara Ruins + Chaos & Mobius (ov022) */
+            10500u, /* Oblivion City Paru + Humilias (ov022) */
+            10600u, /* Arca Plant + Mother Trinity (ov031) */
+            10700u  /* Dark Shrine + Dark Falz (ov019) */
+        };
+        u32 chosen_qid = k_chaos_fields[(g_chaos_seed >> 4) % 7u];
         g_chaos_stage_idx = target_seg;
         psz_port_set_analog(0, 0, 0);
         if (gs == 1 && stm && *(u32 *)(stm + 8) == 0u) {
@@ -3283,14 +3366,25 @@ static u32 tick_verify_chaos(void) {
                 FUN_0207f40c(key, 0, 0, 1); /* Guild/Bank Hall */
                 if (FUN_02093d24(stm, key, 0)) *(u32 *)(stm + 8) = 1u;
             } else if (target_seg == 2) {
-                vlogf_ii("[CHAOS] Segment 2 (Gurhacia Valley Field Combat) frame=%d gs=%d", (int)g_chaos_frame, gs);
-                FUN_02033448(DAT_02108c68, 10100u, 0u, 0u, 0u);
+                extern void psz_npc_party_apply(const s32 *ids, int count);
+                s32 npc_pool[4] = { 0, 1, 2, 3 };
+                s32 npc_ids[3];
+                int npc_cnt = (int)((g_chaos_seed >> 8) % 4u); /* 0..3 allies */
+                int ni;
+                for (ni = 0; ni < npc_cnt; ni++) {
+                    npc_ids[ni] = npc_pool[(ni + (int)(g_chaos_seed & 3u)) % 4];
+                }
+                vlogf_iii("[CHAOS] Segment 2 (Field qid=%d npcs=%d) frame=%d",
+                          (int)chosen_qid, npc_cnt, (int)g_chaos_frame);
+                FUN_02033448(DAT_02108c68, chosen_qid, 0u, 0u, 0u);
+                if (npc_cnt > 0) psz_npc_party_apply(npc_ids, npc_cnt);
                 FUN_0207f40c(key, 1, 1, 0);
                 if (FUN_02093d24(stm, key, 0)) *(u32 *)(stm + 8) = 1u;
             } else if (target_seg == 3) {
                 void *q = FUN_02031c88(FUN_02031a74());
                 int na = q ? FUN_02094270(q) : 3;
-                vlogf_ii("[CHAOS] Segment 3 (Reyburn Boss Arena Combat) frame=%d gs=%d", (int)g_chaos_frame, gs);
+                vlogf_iii("[CHAOS] Segment 3 (Boss Arena qid=%d area=%d) frame=%d",
+                          (int)chosen_qid, na - 1, (int)g_chaos_frame);
                 FUN_0207f40c(key, 1, na - 1, 0);
                 if (FUN_02093d24(stm, key, 0)) *(u32 *)(stm + 8) = 1u;
             } else if (target_seg == 4) {
@@ -3320,6 +3414,19 @@ static u32 tick_verify_chaos(void) {
         int rmode = (int)(chaos_next() % 5u); /* 0=Guild, 1=Storage, 2=Wpn, 3=Item, 4=Custom */
         ishop_verify_open_mode(rmode, (u8 *)0);
         return 0u;
+    }
+
+    /* Periodically cast random techniques (1..22) during field/boss chaos to stress spell/VFX math (#97/#99) */
+    if ((g_chaos_stage_idx == 2 || g_chaos_stage_idx == 3) && (g_chaos_frame % 90u) == 45u && gs == 1 && pl) {
+        u32 tid = 1u + (chaos_next() % 22u);
+        u8 *sm = (u8 *)FUN_02086e3c();
+        u8 *sl = sm ? (u8 *)FUN_020870c4(sm) : (u8 *)0;
+        int tk;
+        for (tk = 0; tk < 11; tk++) {
+            if (pl[32 + 0x5b + tk] < 10) pl[32 + 0x5b + tk] = 10;
+        }
+        if (sl) *(s16 *)(sl + 0x14) = 500;
+        FUN_0206f250(pl, *(u16 *)(pl + 0xc0), tid, 10u, 0u, 0u);
     }
 
     /* Generate randomized adversarial input bursts (analog + buttons + menu toggles) */
@@ -3353,6 +3460,323 @@ static u32 tick_verify_chaos(void) {
     g_chaos_hold_rem--;
     psz_port_set_analog(g_chaos_lx, g_chaos_ly, g_chaos_rx);
     return g_chaos_held_btn;
+}
+
+/* ============================================================================
+ * SUITE 19 (--verify soak): DEEP PLAYER-JOURNEY REGRESSION SOAK
+ *   Verifies real player flows that previously slipped past per-feature checks:
+ *     Phase 0: Start Menu -> System -> Options directly under Save (#106)
+ *     Phase 1: Free Field 10100 with 3 NPCs -> assert 3 live 3D actors & named HUD (#96)
+ *              + cast ALL 22 techniques (including zero-radius Rafoie) (#97/#99)
+ *     Phase 2: Return to City (floor/Y check) -> Story 30100 mandatory Kai check (#96/#97)
+ *              -> City -> Free Field 10200 (2 NPCs) multi-quest party cycling
+ *     Phase 3: Quit to Character Select (GS 3 / ov014) -> verify clean state reset (#98)
+ *              -> Reload character into Dairon City -> assert floor collision & clean party
+ * ============================================================================ */
+static int g_soak_phase = 0;
+static int g_soak_timer = 0;
+static int g_soak_tech_id = 1;
+static int g_soak_opt_ok = 0;
+static int g_soak_tech_ok = 0;
+static int g_soak_party_ok = 0;
+static int g_soak_reload_ok = 0;
+static int g_soak_seen_gs3 = 0;
+static int g_soak_gs1_frames = 0;
+
+static u32 tick_verify_soak(void) {
+    extern void *FUN_overlay_4__0212066c(void);
+    extern s32   psz_port_consume_options_request(void);
+    extern void  psz_npc_party_apply(const s32 *ids, int count);
+    extern void *FUN_0208555c(int idx);
+    extern void *FUN_02096488(void);
+    extern void  FUN_02079308(int next_gs);
+    extern void  FUN_02077794(void *);
+    extern void  FUN_02077b40(void *, void *);
+    extern void *FUN_02077930(void);
+    extern u32  *FUN_0207a954(void *, int, int);
+    extern void  FUN_0203666c(void *);
+    extern void  FUN_020472cc(void *, int);
+    extern void  FUN_020456bc(void *, int);
+    extern u8   *DAT_0211a52c;
+    extern u8    DAT_0211a3b8[];
+
+    int gs = get_cur_gs();
+    u8 *stm = (u8 *)DAT_02108c64;
+    u8 *pl = (u8 *)DAT_02108d04;
+    g_soak_timer++;
+
+    if (gs < 0 || gs > 18) {
+        vlogf_ii("[VERIFY FAIL] SOAK invalid GameState=%d phase=%d", gs, g_soak_phase);
+        return VERIFY_DONE_FAIL;
+    }
+    if (gs == 12) return advance_ov017_input(g_soak_timer);
+    if (gs == 1 && pl && *(u16 *)(pl + 0x14e) < 100u) {
+        *(u16 *)(pl + 0x14e) = 200u;
+    }
+
+    /* Phase 0: Start -> System -> Options directly under Save (#106) */
+    if (g_soak_phase == 0) {
+        s32 *hm = (s32 *)FUN_02072af0();
+        u8 *sm_obj = (u8 *)FUN_overlay_4__0212066c();
+        if (g_soak_timer == 4) {
+            /* Unlock partners & meseta for multi-quest soak */
+            u8 *sm = (u8 *)FUN_02086e3c();
+            u8 *sl = sm ? (u8 *)FUN_020870c4(sm) : (u8 *)0;
+            if (sl) {
+                *(u32 *)(sl + 0xd4c + 4) |= (1u << 4) | (1u << 5) | (1u << 7) | (1u << 8);
+                *(s32 *)(sl + 0xd38) = 4000;
+            }
+            return BTN_START;
+        }
+        if (g_soak_timer >= 18 && g_soak_timer < 120 && hm && hm[2] == 1 && sm_obj) {
+            s32 sm_st = *(s32 *)(sm_obj + 0x88);
+            if (sm_st == 2) {
+                /* Navigate root menu to System (id=10) */
+                s32 cur = *(s32 *)(sm_obj + 0x90);
+                s32 cnt = *(s32 *)(sm_obj + 0x158);
+                u32 cur_id = (cur >= 0 && cur < cnt) ? *(u32 *)(sm_obj + 0xa4 + cur * 20) : 99u;
+                if (cur_id == 10u) {
+                    if ((g_soak_timer & 3) == 0) return BTN_A;
+                } else {
+                    if ((g_soak_timer & 3) == 0) return BTN_DOWN;
+                }
+            } else if (sm_st == 10) {
+                /* System submenu open! Assert exact ordering: [0]=Save(11), [1]=Options(13), [2]=Title(12) */
+                s32 cnt = *(s32 *)(sm_obj + 0x158);
+                u32 id0 = *(u32 *)(sm_obj + 0xa4 + 0 * 20);
+                u32 id1 = *(u32 *)(sm_obj + 0xa4 + 1 * 20);
+                u32 id2 = *(u32 *)(sm_obj + 0xa4 + 2 * 20);
+                s32 cur = *(s32 *)(sm_obj + 0x94);
+                if (!g_soak_opt_ok) {
+                    if (cur == 0) {
+                        vlogf_iii("[SOAK] Start->System rows cnt=%d ids=[%d,%d,...]", (int)cnt, (int)id0, (int)id1);
+                    }
+                    if (cnt != 3 || id0 != 11u || id1 != 13u || id2 != 12u) {
+                        vlogf_iii("[VERIFY FAIL] Start->System order mismatch! expected [11,13,12], got [%d,%d,%d]",
+                                  (int)id0, (int)id1, (int)id2);
+                        return VERIFY_DONE_FAIL;
+                    }
+                    if (cur != 1) {
+                        if ((g_soak_timer & 3) == 0) return BTN_DOWN;
+                    } else {
+                        if ((g_soak_timer & 3) == 0) {
+                            g_soak_opt_ok = 1;
+                            return BTN_A; /* Trigger Options */
+                        }
+                    }
+                } else {
+                    s32 req = psz_port_consume_options_request();
+                    if (req == 1) {
+                        vlogf_ii("[SOAK PASS] Start->System->Options triggered! consume_req=%d cur=%d", (int)req, (int)cur);
+                        g_soak_phase = 1;
+                        g_soak_timer = 0;
+                        return BTN_START; /* Close Start Menu */
+                    }
+                }
+            }
+        }
+        if (g_soak_timer > 140) {
+            vlog("[VERIFY FAIL] Timeout in SOAK Phase 0 (Start->System->Options)!");
+            return VERIFY_DONE_FAIL;
+        }
+        return 0u;
+    }
+
+    /* Phase 1: Free Field 10100 with 3 NPCs + ALL 22 techniques cast sweep (#96/#97/#99) */
+    if (g_soak_phase == 1) {
+        if (g_soak_timer == 20 && stm && *(u32 *)(stm + 8) == 0u) {
+            s32 ids3[3] = { 0, 1, 2 }; /* Kai, Sarisa, Ogi */
+            u8 key[4];
+            FUN_02033448(DAT_02108c68, 10100u, 0u, 0u, 0u);
+            psz_npc_party_apply(ids3, 3);
+            FUN_0207f40c(key, 1, 1, 0);
+            if (FUN_02093d24(stm, key, 0)) *(u32 *)(stm + 8) = 1u;
+            g_soak_tech_id = 1;
+            return 0u;
+        }
+        if (g_soak_timer == 90 && stm && (s8)stm[20] == 1 && *(u32 *)(stm + 8) == 0u && pl) {
+            u8 prec[0x88];
+            int live = 0, named = 0, pi;
+            for (pi = 1; pi <= 3; pi++) {
+                if (FUN_0208555c(pi) != (void *)0) live++;
+            }
+            FUN_02077794(prec);
+            if (FUN_02077930()) FUN_02077b40(FUN_02077930(), prec);
+            for (pi = 0; pi < *(s32 *)(prec + 0x84) && pi < 3; pi++) {
+                const u8 *ent = prec + 4 + pi * 0x28;
+                if (*(const u16 *)(ent + 0x0c) != 0u) named++;
+            }
+            vlogf_iii("[SOAK] Field 10100 3-NPC check: live=%d hud_cnt=%d named=%d",
+                      live, (int)*(s32 *)(prec + 0x84), named);
+            if (live != 3 || named != 3) {
+                vlog("[VERIFY FAIL] SOAK 3-NPC field actors or HUD names missing (#96)!");
+                return VERIFY_DONE_FAIL;
+            }
+        }
+        if (g_soak_timer >= 100 && pl && g_soak_tech_id <= 22 && ((g_soak_timer - 100) % 12) == 0) {
+            u8 *sm = (u8 *)FUN_02086e3c();
+            u8 *sl = sm ? (u8 *)FUN_020870c4(sm) : (u8 *)0;
+            int k;
+            for (k = 0; k < 11; k++) {
+                if (pl[32 + 0x5b + k] < 10) pl[32 + 0x5b + k] = 10;
+            }
+            if (sl) *(s16 *)(sl + 0x14) = 500;
+            if (g_soak_tech_id == 2) {
+                /* Stress zero-radius Rafoie (s+404 == 0) directly (#97) */
+                u32 eff[25];
+                FUN_0203666c(eff);
+                eff[8] = *(u32 *)(pl + 0x9c);
+                eff[9] = *(u32 *)(pl + 0xa0);
+                eff[10] = *(u32 *)(pl + 0xa4);
+                eff[21] = 16u;
+                eff[22] = *(u32 *)(pl + 0xfc);
+                FUN_020472cc(eff, 16);
+                FUN_020456bc(eff, 16);
+                FUN_0207a954(eff, 10, 1);
+            }
+            FUN_0206f250(pl, *(u16 *)(pl + 0xc0), (u32)g_soak_tech_id, 10u, 0u, 0u);
+            g_soak_tech_id++;
+            if (g_soak_tech_id > 22) {
+                g_soak_tech_ok = 1;
+                vlog("[SOAK PASS] All 22 techniques cast cleanly (0 traps, 0 div-by-zero)!");
+            }
+        }
+        if (g_soak_tech_ok && g_soak_timer >= 400) {
+            g_soak_phase = 2;
+            g_soak_timer = 0;
+        }
+        if (g_soak_timer > 600) {
+            vlog("[VERIFY FAIL] Timeout in SOAK Phase 1 (22-tech sweep)!");
+            return VERIFY_DONE_FAIL;
+        }
+        return 0u;
+    }
+
+    /* Phase 2: Multi-Quest Party Cycling (City -> Story 30100 mandatory Kai -> City -> Free Field 10200 2-NPC) */
+    if (g_soak_phase == 2) {
+        if (g_soak_timer == 4 && stm && *(u32 *)(stm + 8) == 0u) {
+            u8 key[4];
+            FUN_0207f40c(key, 0, 0, 0);
+            if (FUN_02093d24(stm, key, 0)) *(u32 *)(stm + 8) = 1u;
+            return 0u;
+        }
+        if (g_soak_timer == 80 && stm && *(u32 *)(stm + 8) == 0u) {
+            /* Accept Story 30100 (mandatory Kai) without manual party apply */
+            u8 key[4];
+            FUN_02033448(DAT_02108c68, 30100u, 1u, 0u, 0u);
+            FUN_0207f40c(key, 1, 1, 0);
+            if (FUN_02093d24(stm, key, 0)) *(u32 *)(stm + 8) = 1u;
+            return 0u;
+        }
+        if (g_soak_timer == 170 && stm && (s8)stm[20] == 1 && *(u32 *)(stm + 8) == 0u) {
+            u8 prec[0x88];
+            int live = 0, pi;
+            for (pi = 1; pi <= 3; pi++) {
+                if (FUN_0208555c(pi) != (void *)0) live++;
+            }
+            FUN_02077794(prec);
+            if (FUN_02077930()) FUN_02077b40(FUN_02077930(), prec);
+            vlogf_ii("[SOAK] Story 30100 Kai check: live=%d hud_cnt=%d", live, (int)*(s32 *)(prec + 0x84));
+            if (live < 1 || *(s32 *)(prec + 0x84) < 1) {
+                vlog("[VERIFY FAIL] SOAK Story 30100 mandatory partner missing!");
+                return VERIFY_DONE_FAIL;
+            }
+            /* Switch to Free Field 10200 (Ozette Wetlands) with 2 NPCs */
+            {
+                s32 ids2[2] = { 1, 2 }; /* Sarisa, Ogi */
+                u8 key[4];
+                FUN_02033448(DAT_02108c68, 10200u, 0u, 0u, 0u);
+                psz_npc_party_apply(ids2, 2);
+                FUN_0207f40c(key, 1, 1, 0);
+                if (FUN_02093d24(stm, key, 0)) *(u32 *)(stm + 8) = 1u;
+            }
+            return 0u;
+        }
+        if (g_soak_timer == 260 && stm && (s8)stm[20] == 1 && *(u32 *)(stm + 8) == 0u) {
+            int live = 0, pi;
+            for (pi = 1; pi <= 3; pi++) {
+                if (FUN_0208555c(pi) != (void *)0) live++;
+            }
+            vlogf_ii("[SOAK] Free Field 10200 2-NPC check: live=%d area=%d", live, (int)(s8)stm[20]);
+            if (live != 2) {
+                vlogf_ii("[VERIFY FAIL] SOAK expected 2 live NPCs in 10200, got %d (t=%d)!", live, g_soak_timer);
+                return VERIFY_DONE_FAIL;
+            }
+            g_soak_party_ok = 1;
+            /* Return to Character Select (GS 3 / ov014) to test clean reset (#98) */
+            FUN_02079308(3);
+            g_soak_phase = 3;
+            g_soak_timer = 0;
+            return 0u;
+        }
+        if (g_soak_timer > 420) {
+            vlog("[VERIFY FAIL] Timeout in SOAK Phase 2 (multi-quest party cycling)!");
+            return VERIFY_DONE_FAIL;
+        }
+        return 0u;
+    }
+
+    /* Phase 3: Title (GS 0) -> Character Select (GS 3 / ov014) reset & reload into City (#98) */
+    if (g_soak_phase == 3) {
+        if (gs == 0) {
+            if ((g_soak_timer % 20) == 10) return BTN_START;
+            return 0u;
+        }
+        if (gs == 3) {
+            if (!g_soak_seen_gs3) {
+                u8 *npc_m = (u8 *)FUN_02096488();
+                s32 npc_cnt = npc_m ? *(s32 *)(npc_m + 4) : -1;
+                s32 pm_cnt = DAT_0211a52c ? *(s32 *)(DAT_0211a52c + 4) : -1;
+                u16 ret_flag = *(u16 *)(DAT_0211a3b8 + 0);
+                g_soak_seen_gs3 = 1;
+                vlogf_iii("[SOAK] GS=3 Reset Check (#98): npc_cnt=%d pm_cnt=%d ret_flag=0x%x",
+                          (int)npc_cnt, (int)pm_cnt, (int)ret_flag);
+                if (npc_cnt != 0 || pm_cnt != 0 || (ret_flag & 0x10u) != 0u) {
+                    vlog("[VERIFY FAIL] Stale party/return-spawn state leaked into Character Select (#98)!");
+                    return VERIFY_DONE_FAIL;
+                }
+            }
+            /* Re-select Slot 0 -> Story Mode -> City */
+            if ((g_soak_timer % 25) == 0) {
+                return BTN_A;
+            }
+        } else if (g_soak_seen_gs3 && gs == 1 && stm && (s8)stm[20] == 0 && *(u32 *)(stm + 8) == 0u && pl) {
+            g_soak_gs1_frames++;
+            if (g_soak_gs1_frames < 60) return 0u;
+            {
+                s32 ppos[3];
+                ppos[0] = *(s32 *)(pl + 0x9c);
+                ppos[1] = *(s32 *)(pl + 0xa0);
+                ppos[2] = *(s32 *)(pl + 0xa4);
+                s32 col_ok = FUN_02034b8c(ppos, 256);
+                int live_npc = 0, pi;
+                for (pi = 1; pi <= 3; pi++) {
+                    if (FUN_0208555c(pi) != (void *)0) live_npc++;
+                }
+                vlogf_iii("[SOAK] Reloaded City Spawn (#98): pos=(%d,%d,%d)", (int)ppos[0], (int)ppos[1], (int)ppos[2]);
+                vlogf_ii("[SOAK] Reloaded City Check: col_ok=%d leaked_npcs=%d", (int)col_ok, live_npc);
+                if (col_ok == 0 || ppos[1] < -4096 || ppos[1] > 12288 || live_npc != 0) {
+                    vlog("[VERIFY FAIL] Reloaded City spawn OOB/no-floor or leaked NPCs (#98)!");
+                    return VERIFY_DONE_FAIL;
+                }
+                g_soak_reload_ok = 1;
+                vlogf_iii("[SOAK SUMMARY] opt_menu=%d all_22_techs=%d multi_party=%d",
+                          g_soak_opt_ok, g_soak_tech_ok, g_soak_party_ok);
+                if (g_soak_opt_ok && g_soak_tech_ok && g_soak_party_ok && g_soak_reload_ok) {
+                    vlog("[VERIFY PASS] SOAK COMPLETE: Start->System->Options (#106), 22-Tech Sweep (#97), Multi-Quest Party (#96), Title/Reload Reset (#98) ALL OK!");
+                    return VERIFY_DONE_PASS;
+                }
+                return VERIFY_DONE_FAIL;
+            }
+        }
+        if (g_soak_timer > 1200) {
+            vlogf_ii("[VERIFY FAIL] Timeout in SOAK Phase 3 (Title/Reload) gs=%d t=%d", gs, g_soak_timer);
+            return VERIFY_DONE_FAIL;
+        }
+        return 0u;
+    }
+
+    return VERIFY_DONE_PASS;
 }
 
 /* Exported per-frame hook called by host_mac.c ONLY when --verify=<suite> is active */
@@ -3394,6 +3818,8 @@ u32 psz_verify_tick(u32 mode) {
         return tick_verify_interactions();
     case 18u:
         return tick_verify_chaos();
+    case 19u:
+        return tick_verify_soak();
     default:
         return VERIFY_DONE_FAIL;
     }

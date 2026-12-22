@@ -107,16 +107,17 @@ u64 FUN_0200a338(u64 a, u64 b) { return b ? (a / b) : 0; } /* _ll_udiv */
 u64 FUN_0200a344(u64 a, u64 b) { return b ? (a % b) : 0; } /* _ll_umod */
 u64 FUN_0200a380(u64 a, u64 b) { return a * b; }           /* _ll_mul  */
 
-/* _s32_div_f / _u32_div_f return quotient in r0 (low 32) and remainder in r1 (high 32) */
+/* _s32_div_f / _u32_div_f return quotient in r0 (low 32) and remainder in r1 (high 32).
+ * Retail ARM9 (0x0200a3b4->0x0200a598 & 0x0200a5ac): when b == 0, returns r0 = a, r1 = 0 (#107). */
 u64 FUN_0200a3a0(s32 a, s32 b) {
-    if (b == 0) return 0;
+    if (b == 0) return (u64)(u32)a;
     if (a == (-2147483647 - 1) && b == -1) return (u64)0x80000000u;
     u32 q = (u32)(a / b);
     u32 r = (u32)(a % b);
     return ((u64)r << 32) | (u64)q;
 }
 u64 FUN_0200a5ac(u32 a, u32 b) {
-    if (b == 0) return 0;
+    if (b == 0) return (u64)a;
     return ((u64)(a % b) << 32) | (u64)(a / b);
 }
 u64 FUN_0200a5b4(u32 a, u32 b) { return FUN_0200a5ac(a, b); }
