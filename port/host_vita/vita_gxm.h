@@ -166,6 +166,17 @@ typedef struct {
     uint32_t      *shop_f_px[GXM_DISP_BUFS];   /* 256x192 */
     SceGxmTexture  shop_f_tex[GXM_DISP_BUFS];
 
+    /* Runtime ROM-decoded pixel-art icons & panoramic race art (single static GPU slots) */
+    uint32_t      *menu_icons_px;              /* 432x16 */
+    SceGxmTexture  menu_icons_tex;
+    int            menu_icons_ready;
+    uint32_t      *act_icons_px[2];            /* 1536x24 (up to 64 24x24 cells) */
+    SceGxmTexture  act_icons_tex[2];
+    int            act_icons_cells[2];
+    uint32_t      *race_art_px[3];             /* 256x116 (252px art padded to 256 stride) */
+    SceGxmTexture  race_art_tex[3];
+    int            race_art_ready;
+
     /* Double-buffered 3D triangle list (Pass 0 opaque + Pass 1 back-to-front sorted cutout/translucent) */
     GxmVert     tri_verts_build[GXM_MAX_3D_VERTS];
     GxmBatch    batches_build[GXM_MAX_3D_BATCHES];
@@ -558,6 +569,38 @@ static int vita_gxm_init(const uint8_t font5x7[64][7]) {
             sceGxmTextureSetUAddrMode(tlist[k], SCE_GXM_TEXTURE_ADDR_CLAMP);
             sceGxmTextureSetVAddrMode(tlist[k], SCE_GXM_TEXTURE_ADDR_CLAMP);
         }
+    }
+
+    /* Runtime ROM-decoded 16x16 menu icon strip (432x16), 24x24 action icons (1536x24 x2), & race art (256x116 x3) */
+    g_gxm.menu_icons_px = (uint32_t *)(g_gxm.dyn2d_pool + off);
+    off += GXM_ALIGN(432u * 16u * 4u, GXM_TEX_PAGE_ALIGN);
+    memset(g_gxm.menu_icons_px, 0, 432u * 16u * 4u);
+    sceGxmTextureInitLinear(&g_gxm.menu_icons_tex, g_gxm.menu_icons_px, SCE_GXM_TEXTURE_FORMAT_U8U8U8U8_ABGR, 432, 16, 0);
+    sceGxmTextureSetMinFilter(&g_gxm.menu_icons_tex, SCE_GXM_TEXTURE_FILTER_POINT);
+    sceGxmTextureSetMagFilter(&g_gxm.menu_icons_tex, SCE_GXM_TEXTURE_FILTER_POINT);
+    sceGxmTextureSetUAddrMode(&g_gxm.menu_icons_tex, SCE_GXM_TEXTURE_ADDR_CLAMP);
+    sceGxmTextureSetVAddrMode(&g_gxm.menu_icons_tex, SCE_GXM_TEXTURE_ADDR_CLAMP);
+
+    for (int b = 0; b < 2; b++) {
+        g_gxm.act_icons_px[b] = (uint32_t *)(g_gxm.dyn2d_pool + off);
+        off += GXM_ALIGN(1536u * 24u * 4u, GXM_TEX_PAGE_ALIGN);
+        memset(g_gxm.act_icons_px[b], 0, 1536u * 24u * 4u);
+        sceGxmTextureInitLinear(&g_gxm.act_icons_tex[b], g_gxm.act_icons_px[b], SCE_GXM_TEXTURE_FORMAT_U8U8U8U8_ABGR, 1536, 24, 0);
+        sceGxmTextureSetMinFilter(&g_gxm.act_icons_tex[b], SCE_GXM_TEXTURE_FILTER_POINT);
+        sceGxmTextureSetMagFilter(&g_gxm.act_icons_tex[b], SCE_GXM_TEXTURE_FILTER_POINT);
+        sceGxmTextureSetUAddrMode(&g_gxm.act_icons_tex[b], SCE_GXM_TEXTURE_ADDR_CLAMP);
+        sceGxmTextureSetVAddrMode(&g_gxm.act_icons_tex[b], SCE_GXM_TEXTURE_ADDR_CLAMP);
+    }
+
+    for (int r = 0; r < 3; r++) {
+        g_gxm.race_art_px[r] = (uint32_t *)(g_gxm.dyn2d_pool + off);
+        off += GXM_ALIGN(256u * 116u * 4u, GXM_TEX_PAGE_ALIGN);
+        memset(g_gxm.race_art_px[r], 0, 256u * 116u * 4u);
+        sceGxmTextureInitLinear(&g_gxm.race_art_tex[r], g_gxm.race_art_px[r], SCE_GXM_TEXTURE_FORMAT_U8U8U8U8_ABGR, 256, 116, 0);
+        sceGxmTextureSetMinFilter(&g_gxm.race_art_tex[r], SCE_GXM_TEXTURE_FILTER_LINEAR);
+        sceGxmTextureSetMagFilter(&g_gxm.race_art_tex[r], SCE_GXM_TEXTURE_FILTER_LINEAR);
+        sceGxmTextureSetUAddrMode(&g_gxm.race_art_tex[r], SCE_GXM_TEXTURE_ADDR_CLAMP);
+        sceGxmTextureSetVAddrMode(&g_gxm.race_art_tex[r], SCE_GXM_TEXTURE_ADDR_CLAMP);
     }
 
     g_gxm.inited = 1;

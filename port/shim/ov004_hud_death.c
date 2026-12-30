@@ -411,3 +411,97 @@ void FUN_overlay_4__02127aa0(u8 *self) {
     cmd.xy[1] = (s32)((u32)y << 12);
     FUN_020c32b4(&cmd, *(s32 *)(self + 0x08));
 }
+
+/* ============================================================================
+ * Single-Screen Port Query Helper for HUD[7] Death / Return-to-City Dialog
+ * ============================================================================ */
+static void death_decode_text(char *dst, int cap, const void *raw) {
+    const u8 *s = (const u8 *)raw;
+    int oi = 0;
+    if (!dst || cap <= 0) return;
+    if (!s) { dst[0] = '\0'; return; }
+    while (*s && oi < cap - 1) {
+        u8 c = *s++;
+        if (c == '\r') continue;
+        if (c == '\n') {
+            dst[oi++] = '\n';
+        } else if (c >= 0x20u && c <= 0x7eu) {
+            dst[oi++] = (char)c;
+        } else if (c == 0x81u && *s) {
+            u8 c2 = *s++;
+            if (c2 == 0x40u) dst[oi++] = ' ';
+            else if (c2 == 0x42u) dst[oi++] = '.';
+            else if (c2 == 0x41u || c2 == 0x43u) dst[oi++] = ',';
+            else if (c2 == 0x46u) dst[oi++] = ':';
+            else if (c2 == 0x48u) dst[oi++] = '?';
+            else if (c2 == 0x49u) dst[oi++] = '!';
+            else if (c2 == 0x5bu || c2 == 0x5cu || c2 == 0x7cu) dst[oi++] = '-';
+            else if (c2 == 0x66u || c2 == 0x67u) dst[oi++] = '\'';
+            else if (c2 == 0x68u) dst[oi++] = '"';
+            else if (c2 == 0x69u || c2 == 0x6au) dst[oi++] = '(';
+            else if (c2 == 0x6bu) dst[oi++] = ')';
+        } else if (c == 0x82u && *s) {
+            u8 c2 = *s++;
+            if (c2 >= 0x4fu && c2 <= 0x58u) dst[oi++] = (char)('0' + (c2 - 0x4fu));
+            else if (c2 >= 0x60u && c2 <= 0x79u) dst[oi++] = (char)('A' + (c2 - 0x60u));
+            else if (c2 >= 0x81u && c2 <= 0x9au) dst[oi++] = (char)('a' + (c2 - 0x81u));
+        } else if (c >= 0x80u && *s) {
+            s++;
+        }
+    }
+    while (oi > 0 && (dst[oi - 1] == ' ' || dst[oi - 1] == '\n')) oi--;
+    dst[oi] = '\0';
+}
+
+void psz_ov4_query_death_ui(s32 *out_state, s32 *out_cursor,
+                            char *out_msg, int msg_cap,
+                            char *out_choices, int ch_cap) {
+    u8 *ctrl = (u8 *)OV4_PV(0x02197edcu);
+    s32 st = ctrl ? (s32)(*(u32 *)(ctrl + 0x10)) : 0;
+    s32 cur = ctrl ? *(s32 *)(ctrl + 0x14) : 0;
+    void *msg_tbl = FUN_0208f068();
+    u32 lang = FUN_02077d98(FUN_02077930());
+
+    if (out_state) *out_state = st;
+    if (out_cursor) *out_cursor = cur;
+    if (out_msg && msg_cap > 0) out_msg[0] = '\0';
+    if (out_choices && ch_cap > 0) out_choices[0] = '\0';
+
+    if (st == 2) {
+        if (msg_tbl && out_msg && msg_cap > 0) {
+            death_decode_text(out_msg, msg_cap, FUN_0208efa8(msg_tbl, lang, 0, 0x1f));
+        }
+        if (out_msg && msg_cap > 0 && !out_msg[0]) {
+            const char *fb = "Return to the city?";
+            int i = 0;
+            while (fb[i] && i < msg_cap - 1) { out_msg[i] = fb[i]; i++; }
+            out_msg[i] = '\0';
+        }
+        if (out_choices && ch_cap > 0) {
+            char c0[64], c1[64];
+            c0[0] = '\0'; c1[0] = '\0';
+            if (msg_tbl) {
+                death_decode_text(c0, (int)sizeof(c0), FUN_0208efa8(msg_tbl, lang, 0, 0x0e));
+                death_decode_text(c1, (int)sizeof(c1), FUN_0208efa8(msg_tbl, lang, 0, 0x0f));
+            }
+            if (!c0[0]) { c0[0] = 'Y'; c0[1] = 'e'; c0[2] = 's'; c0[3] = '\0'; }
+            if (!c1[0]) { c1[0] = 'N'; c1[1] = 'o'; c1[2] = '\0'; }
+            int oi = 0, j = 0;
+            while (c0[j] && oi < ch_cap - 2) out_choices[oi++] = c0[j++];
+            if (oi < ch_cap - 1) out_choices[oi++] = '\n';
+            j = 0;
+            while (c1[j] && oi < ch_cap - 1) out_choices[oi++] = c1[j++];
+            out_choices[oi] = '\0';
+        }
+    } else {
+        if (msg_tbl && out_msg && msg_cap > 0) {
+            death_decode_text(out_msg, msg_cap, FUN_0208efa8(msg_tbl, lang, 0, 0x1e));
+        }
+        if (out_msg && msg_cap > 0 && !out_msg[0]) {
+            const char *fb = "You have fallen!";
+            int i = 0;
+            while (fb[i] && i < msg_cap - 1) { out_msg[i] = fb[i]; i++; }
+            out_msg[i] = '\0';
+        }
+    }
+}

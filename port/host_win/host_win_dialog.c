@@ -82,3 +82,10 @@ int psz_mac_alert_retry(const char *title, const char *message) {
                          MB_RETRYCANCEL | MB_ICONWARNING);
     return (rc == IDRETRY) ? 1 : 0;
 }
+
+uint32_t *psz_mac_load_png_argb(const char *path, int *out_w, int *out_h) {
+    (void)path;
+    if (out_w) *out_w = 0;
+    if (out_h) *out_h = 0;
+    return NULL;
+}

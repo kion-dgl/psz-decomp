@@ -111,6 +111,9 @@ typedef struct {
     psz_i32_t story_confirmed; /* ov017 accepted the highlighted reply */
     psz_i32_t story_head_x;    /* Live 3D projected NPC head X (aspect-free tan_y*1000 + 10000; 0=unset) */
     psz_i32_t story_head_y;    /* Live 3D projected NPC head Y (tan_y*1000; 0=center, +up) */
+    /* Full 15-slot save directory snapshot for scrollable Select File (append-only) */
+    psz_i32_t all_slots_valid;
+    PszFrontendSlot all_slots[15];
 } PszFrontendUiState;
 
 /* Class ID 0..13 metadata (exact NTR-C24E retail ROM ordering) */
@@ -198,7 +201,7 @@ static inline int psz_select_single_scene_mode(int single_mode, int single_swapp
     if (gs == 4 || gs == 5 || gs == 6) return PSZ_SCENE_STUDIO_3D;
     if (gs == 3 && (page_id == 0 || page_id == 1 || page_id == 2)) return PSZ_SCENE_STUDIO_3D;
     if (gs == 9) {
-        if (page_id == 0) return PSZ_SCENE_STUDIO_ART;
+        if (page_id == 0 || page_id == 2) return PSZ_SCENE_STUDIO_ART;
         if (page_id == 1 || page_id == 3) return PSZ_SCENE_STUDIO_3D;
     }
     return PSZ_SCENE_NORMAL;
@@ -319,46 +322,51 @@ static inline psz_u32_t psz_studio_bg_pixel(int hx, int hy, int w, int h, int st
             }
         }
     } else {
-        /* Canonical psz-godot icy-blue studio gradient (#cce0f0 -> #a8cce8 -> #c8dcea) */
-        if (t < 140) {
-            int k = (t * 255) / 140;
-            r = 204 - (k * 36) / 255;
-            g = 224 - (k * 20) / 255;
-            b = 240 - (k * 8)  / 255;
+        /* Authentic PSZ cyber-cyan digital studio backdrop (Mock 1: #54b6e0 -> #3290c6 -> #68c4ec) */
+        if (t < 132) {
+            int k = (t * 255) / 132;
+            r = 88 - (k * 36) / 255;
+            g = 184 - (k * 34) / 255;
+            b = 226 - (k * 26) / 255;
         } else {
-            int k = ((t - 140) * 255) / 115;
-            r = 168 + (k * 32) / 255;
-            g = 204 + (k * 16) / 255;
-            b = 232 + (k * 2)  / 255;
+            int k = ((t - 132) * 255) / 123;
+            r = 52 + (k * 52) / 255;
+            g = 150 + (k * 48) / 255;
+            b = 200 + (k * 36) / 255;
         }
-        /* Subtle bright horizon floor sheen in lower 16% (character_select_layout.png) */
-        if (t > 214) {
-            int ft = t - 214;
-            r += (ft * 36) / 41;
-            g += (ft * 26) / 41;
-            b += (ft * 14) / 41;
+        /* Subtle bright center-right vertical light pillar behind 3D character showcase */
+        {
+            int cx = (w * 72) / 100;
+            int dx = hx - cx;
+            int bw = (w * 28) / 100;
+            if (bw < 32) bw = 32;
+            if (dx > -bw && dx < bw) {
+                int fall = bw - (dx < 0 ? -dx : dx);
+                int boost = (fall * fall * 26) / (bw * bw);
+                r += boost; g += (boost * 9) / 8; b += (boost * 6) / 5;
+            }
         }
-        /* Subtle warm-bright studio spotlight centered on right character showcase (x ~ 71%, y ~ 48%) */
-        int cx = (w * 71) / 100;
-        int cy = (h * 48) / 100;
-        int dx = (hx - cx) * 256 / (w > 0 ? w : 1);
-        int dy = (hy - cy) * 256 / (h > 0 ? h : 1);
-        int d2 = dx * dx + dy * dy;
-        if (d2 < 6400) {
-            int boost = ((6400 - d2) * 22) / 6400;
-            r += boost; g += boost; b += boost;
+        /* Subtle horizontal PSZ cyber-grid / circuit trace accents */
+        if ((hy == (h * 17) / 100) || (hy == (h * 52) / 100) || (hy == (h * 84) / 100)) {
+            r += 24; g += 30; b += 32;
         }
-        /* Subtle 4px PSZ horizontal scanlines (MenuDesign.tsx SCANLINES) */
-        if ((hy & 3) == 0) { r -= 5; g -= 4; b -= 2; }
-        /* Signature stepped yellow-orange PSZ top accent stripe (character_select_layout.png) */
-        int bar_h_l = (h * 26) / 1000; /* ~10px @ 384h */
-        int bar_h_r = (h * 14) / 1000; /* ~5px  @ 384h */
+        if ((hy & 3) == 0) { r -= 6; g -= 5; b -= 3; }
+
+        /* Sleek stepped silver-blue PSZ top chrome header trim (Mock 1 — no orange stripe!) */
+        int bar_h_l = (h * 34) / 1000;
+        int bar_h_r = (h * 22) / 1000;
         int step_x  = (w * 42) / 100;
-        int bar_h = (hx < step_x) ? bar_h_l : ((hx < step_x + 12) ? (bar_h_l - ((hx - step_x) * (bar_h_l - bar_h_r)) / 12) : bar_h_r);
+        int ramp_w  = (h * 24) / 1000;
+        int bar_h   = (hx < step_x) ? bar_h_l : ((hx < step_x + ramp_w && ramp_w > 0) ? (bar_h_l - ((hx - step_x) * (bar_h_l - bar_h_r)) / ramp_w) : bar_h_r);
         if (hy < bar_h) {
-            r = 244; g = 180 - (hy * 36) / (bar_h > 0 ? bar_h : 1); b = 36;
-        } else if (hy == bar_h) {
-            r = 200; g = 128; b = 16;
+            if (hy >= bar_h - 2) {
+                r = 68; g = 96; b = 128;
+            } else {
+                int bt = (bar_h > 2) ? ((hy * 255) / (bar_h - 2)) : 0;
+                r = 220 - (bt * 42) / 255;
+                g = 234 - (bt * 34) / 255;
+                b = 246 - (bt * 22) / 255;
+            }
         }
     }
     if (r < 0) r = 0; else if (r > 255) r = 255;

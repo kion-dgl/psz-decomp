@@ -111,9 +111,15 @@ static void psz_ui_draw_text(SDL_Renderer *ren, int x, int y, int scale,
     int nb = 0;
     int cx = x;
     for (const char *p = txt; *p; p++) {
+        static const uint8_t k_pipe[7] = {0x04,0x04,0x04,0x04,0x04,0x04,0x04};
         int ch = toupper((unsigned char)*p);
-        if (ch < 32 || ch > 95) ch = '?';
-        const uint8_t *rows = k_psz_font5x7[ch - 32];
+        const uint8_t *rows;
+        if (*p == '|') {
+            rows = k_pipe;
+        } else {
+            if (ch < 32 || ch > 95) ch = '?';
+            rows = k_psz_font5x7[ch - 32];
+        }
         for (int ry = 0; ry < 7; ry++) {
             uint8_t bits = rows[ry];
             if (!bits) continue;

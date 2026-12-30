@@ -2,6 +2,7 @@
 #define PSZ_HOST_MAC_DIALOG_H
 
 #include <stddef.h>
+#include <stdint.h>
 
 #ifdef __cplusplus
 extern "C" {
@@ -20,6 +21,11 @@ void psz_mac_alert_error(const char *title, const char *message);
  * "Quit" (returns 0).
  */
 int psz_mac_alert_retry(const char *title, const char *message);
+
+/* Loads a local PNG/image file as straight (unpremultiplied) ARGB8888 pixels.
+ * Caller must free() the returned buffer. Returns NULL on failure.
+ */
+uint32_t *psz_mac_load_png_argb(const char *path, int *out_w, int *out_h);
 
 #ifdef __cplusplus
 }

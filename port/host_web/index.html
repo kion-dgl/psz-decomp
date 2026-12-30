@@ -721,6 +721,104 @@
   }
   .prompt-preview .hud-item img { width: 24px; height: 24px; }
 
+  /* Full-Parity Native Single-Screen Submenus, ROM Pixel-Art Icons & Character Setup */
+  .psz-px-icon { image-rendering: pixelated; image-rendering: crisp-edges; display: inline-block; flex-shrink: 0; }
+  .pso-sub-left {
+    position: absolute; left: 8px; top: 110px; bottom: 44px; width: 316px;
+    display: flex; flex-direction: column; pointer-events: auto;
+  }
+  .pso-sub-detail {
+    position: absolute; right: 12px; bottom: 28px; width: 360px; min-height: 236px; max-height: 256px;
+    display: flex; flex-direction: column; padding: 11px 14px; pointer-events: auto;
+  }
+  .pso-sub-hdr {
+    display: flex; align-items: center; justify-content: space-between;
+    padding: 6px 12px; font-size: 13px; font-weight: 800; color: #121c2c;
+    background: linear-gradient(180deg, rgba(214,234,250,0.95), rgba(182,212,238,0.92));
+    border-bottom: 1.5px solid #6b93bc; border-radius: 5px 5px 0 0;
+  }
+  .pso-sub-tabs { display: flex; gap: 4px; padding: 6px 8px 4px; }
+  .pso-sub-tab {
+    flex: 1; text-align: center; padding: 4px 2px; font-size: 11px; font-weight: 700;
+    border-radius: 4px; border: 1px solid #7698be; background: rgba(214,232,248,0.9); color: #263a56;
+  }
+  .pso-sub-tab.act { background: linear-gradient(180deg, #ffbe3c, #f09e14); border-color: #b86a0c; color: #141824; }
+  .pso-sub-list { flex: 1; overflow-y: auto; padding: 4px 8px 6px; display: flex; flex-direction: column; gap: 2px; }
+  .pso-sub-row {
+    display: flex; align-items: center; gap: 6px; padding: 5px 8px; border-radius: 4px;
+    font-size: 13px; font-weight: 700; color: #141c2a; border-bottom: 1px solid rgba(168,196,224,0.65);
+    background: rgba(246,251,255,0.78);
+  }
+  .pso-sub-row.sel {
+    background: linear-gradient(180deg, #ffbe38, #ee9c14); color: #12141c;
+    border-bottom-color: #b86c0c; box-shadow: inset 0 1px 0 rgba(255,244,196,0.7);
+  }
+  .pso-sub-row.dim { opacity: 0.58; }
+  .pso-sub-row .rtag { margin-left: auto; font-size: 12px; font-weight: 800; color: #22344e; }
+  .pso-sub-row.sel .rtag { color: #12141c; }
+  .pso-sub-row .rtag.eq { color: #a8600c; }
+  .pso-sub-row .rtag.sp { color: #7e3eba; }
+  .pso-sub-popup {
+    position: absolute; left: 334px; top: 150px; width: 196px; padding: 0; pointer-events: auto; z-index: 9;
+  }
+  .pso-det-top { display: flex; align-items: center; justify-content: space-between; gap: 8px; }
+  .pso-det-name { font-size: 16px; font-weight: 800; color: #101826; }
+  .pso-det-subrow { display: flex; align-items: center; justify-content: space-between; gap: 6px; margin-top: 3px; }
+  .pso-det-sub { font-size: 11px; font-weight: 700; color: #38567a; }
+  .pso-det-desc { font-size: 12px; line-height: 1.35; color: #1a283e; margin: 6px 0; padding-top: 6px; border-top: 1px solid rgba(146,178,210,0.75); }
+  .pso-det-stats { display: flex; flex-direction: column; gap: 3px; margin-top: auto; }
+  .pso-det-stat { display: flex; justify-content: space-between; font-size: 12.5px; font-weight: 700; padding: 2px 0; border-bottom: 1px solid rgba(162,190,218,0.55); }
+  .pso-det-stat:last-child { border-bottom: none; }
+  .pso-det-stat .up { color: #128844; }
+  .pso-det-stat .dn { color: #c4262c; }
+  .pso-pal-grid { display: grid; grid-template-columns: repeat(4, 1fr); gap: 6px; padding: 6px 10px; }
+  .pso-pal-cell {
+    display: flex; align-items: center; justify-content: center; height: 40px; border-radius: 5px;
+    background: rgba(232,242,252,0.86); border: 1.5px solid #86aacf;
+  }
+  .pso-pal-cell.sel { background: linear-gradient(180deg, #ffbe38, #f09e14); border-color: #a85e0a; box-shadow: 0 0 0 2px rgba(255,220,110,0.7); }
+  .pso-pal-set { display: flex; align-items: center; gap: 8px; padding: 5px 10px; }
+  .pso-pal-set-lbl { width: 42px; font-size: 11px; font-weight: 800; color: #2c4466; }
+  .pso-cc-stepper {
+    position: absolute; top: 20px; left: 50%; transform: translateX(-50%);
+    display: flex; align-items: center; gap: 8px; pointer-events: none;
+  }
+  .pso-cc-step {
+    padding: 4px 12px; border-radius: 5px; font-size: 11px; font-weight: 800;
+    background: rgba(206,228,246,0.92); border: 1px solid #6a92bc; color: #28466a;
+  }
+  .pso-cc-step.act { background: linear-gradient(180deg, #ffbe38, #ee9a14); border-color: #a85e0a; color: #121620; }
+  .pso-race-stage {
+    position: absolute; left: 7%; right: 7%; top: 56px; bottom: 52px;
+    display: flex; flex-direction: column; gap: 8px; pointer-events: auto;
+  }
+  .pso-race-tabs { display: flex; gap: 10px; }
+  .pso-race-tab {
+    flex: 1; display: flex; align-items: center; justify-content: space-between;
+    padding: 7px 14px; border-radius: 6px; font-size: 14px; font-weight: 800; cursor: pointer;
+    background: linear-gradient(180deg, rgba(220,238,252,0.94), rgba(186,216,240,0.94));
+    border: 1.5px solid #426488; color: #1a2a42;
+  }
+  .pso-race-tab.sel { background: linear-gradient(180deg, #ffc84a, #f2a618); border-color: #b8680c; color: #141822; }
+  .pso-cls-wrap {
+    position: absolute; left: 4%; right: 4%; top: 56px; bottom: 52px;
+    display: flex; gap: 14px; pointer-events: auto;
+  }
+  .pso-cls-left { width: 34%; min-width: 240px; display: flex; flex-direction: column; }
+  .pso-cls-right { flex: 1; display: flex; flex-direction: column; padding: 10px; }
+  .pso-cls-grp {
+    padding: 3px 10px; border-radius: 4px; font-size: 11px; font-weight: 800; letter-spacing: 0.04em;
+    background: rgba(134,166,200,0.9); color: #f6fbff; margin-top: 6px;
+  }
+  .pso-cls-grp.act { background: rgba(74,114,158,0.96); }
+  .pso-sf-scroll { display: flex; flex-direction: column; gap: 4px; overflow-y: auto; max-height: 356px; padding: 6px 10px; }
+  .pso-sf-foot { display: flex; gap: 8px; padding: 6px 10px 8px; }
+  .pso-sf-fbtn {
+    flex: 1; text-align: center; padding: 6px 8px; border-radius: 5px; font-size: 11px; font-weight: 800;
+    background: rgba(244,249,255,0.94); border: 1px solid #7698bc; color: #141c2a; cursor: pointer;
+  }
+  .pso-sf-fbtn.sel { background: linear-gradient(180deg, #ffbe38, #ee9a14); border-color: #b86a0c; }
+
   #logDrawer {
     display: none; height: 150px; background: #070b12;
     border-top: 1px solid var(--border); padding: 8px 12px;
@@ -2596,15 +2694,103 @@
     const fbEng1AlphaPtr = wasmInst.exports.psz_web_fb_eng1_alpha_ptr();
     const feUiPtr = wasmInst.exports.psz_web_frontend_ui_ptr ? wasmInst.exports.psz_web_frontend_ui_ptr() : 0;
     const shopUiPtr = wasmInst.exports.psz_web_shop_ui_ptr ? wasmInst.exports.psz_web_shop_ui_ptr() : 0;
+    const subUiPtr = wasmInst.exports.psz_web_submenu_ui_ptr ? wasmInst.exports.psz_web_submenu_ui_ptr() : 0;
+
+    // Runtime ROM-decoded pixel-art sprite/art data-URL caches (zero copyrighted assets in repo!)
+    const _romCanvas = document.createElement("canvas");
+    const _romCtx = _romCanvas.getContext("2d");
+    const _menuIconUrlCache = new Map();
+    const _actIconUrlCache = new Map();
+    const _raceArtUrlCache = [null, null, null];
+    let _menuIconsStrip = null;
+    const _actIconsStrip = [null, null];
+
+    function rgbaPtrToCanvas(ptr, w, h) {
+      if (!ptr || w <= 0 || h <= 0) return null;
+      const c = document.createElement("canvas");
+      c.width = w; c.height = h;
+      const x = c.getContext("2d");
+      const img = new ImageData(new Uint8ClampedArray(wasmMem.buffer, ptr, w * h * 4).slice(), w, h);
+      x.putImageData(img, 0, 0);
+      return c;
+    }
+    function getMenuIconUrl(slot) {
+      if (slot < 0 || slot >= 27) return "";
+      if (_menuIconUrlCache.has(slot)) return _menuIconUrlCache.get(slot);
+      if (!_menuIconsStrip && wasmInst.exports.psz_web_menu_icons_ptr) {
+        const ptr = wasmInst.exports.psz_web_menu_icons_ptr();
+        const w = wasmInst.exports.psz_web_menu_icons_w();
+        _menuIconsStrip = rgbaPtrToCanvas(ptr, w, 16);
+      }
+      if (!_menuIconsStrip) return "";
+      const sw = (slot >= 15 && slot <= 17) ? 7 : (slot >= 18 ? 12 : 10);
+      const sh = (slot >= 18) ? 12 : 10;
+      _romCanvas.width = sw; _romCanvas.height = sh;
+      _romCtx.clearRect(0, 0, sw, sh);
+      _romCtx.drawImage(_menuIconsStrip, slot * 16, 0, sw, sh, 0, 0, sw, sh);
+      const url = _romCanvas.toDataURL();
+      _menuIconUrlCache.set(slot, url);
+      return url;
+    }
+    function getActIconUrl(bank, spr) {
+      if (bank < 0 || bank > 1 || spr < 0) return "";
+      const key = `${bank}:${spr}`;
+      if (_actIconUrlCache.has(key)) return _actIconUrlCache.get(key);
+      if (!_actIconsStrip[bank] && wasmInst.exports.psz_web_act_icons_ptr) {
+        const ptr = wasmInst.exports.psz_web_act_icons_ptr(bank);
+        const w = wasmInst.exports.psz_web_act_icons_w(bank);
+        _actIconsStrip[bank] = rgbaPtrToCanvas(ptr, w, 24);
+      }
+      const strip = _actIconsStrip[bank];
+      if (!strip || (spr + 1) * 24 > strip.width) return "";
+      _romCanvas.width = 24; _romCanvas.height = 24;
+      _romCtx.clearRect(0, 0, 24, 24);
+      _romCtx.drawImage(strip, spr * 24, 0, 24, 24, 0, 0, 24, 24);
+      const url = _romCanvas.toDataURL();
+      _actIconUrlCache.set(key, url);
+      return url;
+    }
+    function getRaceArtUrl(r) {
+      if (r < 0 || r > 2) return "";
+      if (_raceArtUrlCache[r]) return _raceArtUrlCache[r];
+      if (!wasmInst.exports.psz_web_race_art_ptr) return "";
+      const ptr = wasmInst.exports.psz_web_race_art_ptr(r);
+      const c = rgbaPtrToCanvas(ptr, 252, 116);
+      if (!c) return "";
+      _raceArtUrlCache[r] = c.toDataURL();
+      return _raceArtUrlCache[r];
+    }
+    function getClassArtUrl() {
+      if (!wasmInst.exports.psz_web_class_art_ptr) return "";
+      const ptr = wasmInst.exports.psz_web_class_art_ptr();
+      const c = rgbaPtrToCanvas(ptr, 256, 110);
+      return c ? c.toDataURL() : "";
+    }
 
     const CLASS_NAMES = ["HUmar","HUmarl","RAmar","RAmarl","FOmar","FOmarl","HUnewm","HUnewearl","FOnewm","FOnewearl","HUcast","HUcaseal","RAcast","RAcaseal"];
     const CLASS_RACE  = ["Human","Human","Human","Human","Human","Human","Newman","Newman","Newman","Newman","CAST","CAST","CAST","CAST"];
     const CLASS_ARCH  = ["Male Hunter","Female Hunter","Male Ranger","Female Ranger","Male Force","Female Force","Male Hunter","Female Hunter","Male Force","Female Force","Male Hunter","Female Hunter","Male Ranger","Female Ranger"];
+    const CLASS_DS_DESC = [
+      "Well-balanced attack and defense, and can also use basic techniques.",
+      "Excels in close combat with agile swordplay and supportive techniques.",
+      "Skilled marksman with high accuracy and balanced combat techniques.",
+      "Sharp ranged specialist with strong evasion and support techniques.",
+      "Battle-ready Force capable of strong techniques and melee strikes.",
+      "Unsuited for melee combat, but has unrivaled power with techniques.",
+      "Can fight at any range, with powerful techniques and high evasion. But HP and attack power are low.",
+      "Swift melee fighter with exceptional evasion and technique aptitude.",
+      "Master of offensive techniques with high PP recovery and mental strength.",
+      "Highest technique potency and PP regeneration, though low physical defense.",
+      "Unmatched physical power and durability with HP recovery and traps.",
+      "Fast and accurate android fighter with HP recovery and tactical traps.",
+      "Heavy artillery specialist with top durability, HP recovery, and traps.",
+      "Precision android ranger combining high accuracy, evasion, and traps.",
+    ];
     const RACE_NAMES  = ["Human","CAST","Newman"];
     const RACE_DESC   = [
-      "Well-balanced pioneers adaptable to Hunter, Ranger, or Force.",
-      "Artificial life forms with HP auto-recovery and tactical traps.",
-      "Lunar specialists with PP auto-recovery and high Technique power.",
+      "Well-balanced across all combat styles, able to learn Hunter, Ranger, and Force classes.",
+      "Artificial life forms with high HP, automatic HP recovery, and tactical traps, but no techniques.",
+      "Created on the moon with automatic PP recovery, high evasion, and exceptional technique power.",
     ];
     const RACE_PERK   = [
       "6 Classes · Material Cap: 100 · Balanced Stats & Techniques",
@@ -2838,8 +3024,8 @@
 
     function readFrontendUi() {
       if (!feUiPtr) return null;
-      const dv = new DataView(wasmMem.buffer, feUiPtr, 848);
-      const u8 = new Uint8Array(wasmMem.buffer, feUiPtr, 848);
+      const dv = new DataView(wasmMem.buffer, feUiPtr, 1712);
+      const u8 = new Uint8Array(wasmMem.buffer, feUiPtr, 1712);
       const slots = [];
       for (let i = 0; i < 3; i++) {
         const o = 80 + i * 36;
@@ -2851,6 +3037,21 @@
           meseta: dv.getInt32(o + 16, true),
           name: readCstr(u8, o + 20, 16),
         });
+      }
+      const all_slots_valid = dv.getInt32(1168, true);
+      const all_slots = [];
+      if (all_slots_valid) {
+        for (let i = 0; i < 15; i++) {
+          const o = 1172 + i * 36;
+          all_slots.push({
+            occupied: dv.getInt32(o + 0, true),
+            class_id: dv.getInt32(o + 4, true),
+            level: dv.getInt32(o + 8, true),
+            playtime: dv.getInt32(o + 12, true),
+            meseta: dv.getInt32(o + 16, true),
+            name: readCstr(u8, o + 20, 16),
+          });
+        }
       }
       const pal_slots = [];
       for (let i = 0; i < 6; i++) pal_slots.push(dv.getInt32(252 + i * 4, true));
@@ -2926,6 +3127,118 @@
         party,
         save_page: dv.getInt32(588, true),
         msg_text: readCstr(u8, 592, 256),
+        all_slots_valid,
+        all_slots,
+      };
+    }
+
+    function readSubIconCell(dv, u8, off) {
+      return {
+        act_id: dv.getInt16(off, true),
+        icon_bank: u8[off + 2],
+        icon_spr: u8[off + 3],
+        known: u8[off + 4],
+        is_del: u8[off + 5],
+      };
+    }
+
+    function readSubmenuUi() {
+      if (!subUiPtr) return null;
+      const dv = new DataView(wasmMem.buffer, subUiPtr, 4564);
+      const u8 = new Uint8Array(wasmMem.buffer, subUiPtr, 4564);
+      const active = dv.getInt32(0, true);
+      if (!active) return null;
+      const tab_count = Math.max(0, Math.min(4, dv.getInt32(12, true)));
+      const tab_labels = [];
+      for (let i = 0; i < tab_count; i++) tab_labels.push(readCstr(u8, 152 + i * 16, 16));
+      const popup_count = Math.max(0, Math.min(4, dv.getInt32(72, true)));
+      const popup_labels = [], popup_enabled = [];
+      for (let i = 0; i < popup_count; i++) {
+        popup_labels.push(readCstr(u8, 624 + i * 24, 24));
+        popup_enabled.push(dv.getInt32(720 + i * 4, true));
+      }
+      const pal_equipped = [], pal_list = [];
+      for (let i = 0; i < 6; i++) pal_equipped.push(readSubIconCell(dv, u8, 956 + i * 8));
+      const pal_list_count = Math.max(0, Math.min(32, dv.getInt32(944, true)));
+      for (let i = 0; i < pal_list_count; i++) pal_list.push(readSubIconCell(dv, u8, 1004 + i * 8));
+      const stat_count = Math.max(0, Math.min(6, dv.getInt32(52, true)));
+      const stats = [];
+      for (let i = 0; i < stat_count; i++) {
+        const o = 1612 + i * 44;
+        stats.push({ label: readCstr(u8, o, 16), value: readCstr(u8, o + 16, 24), delta: dv.getInt32(o + 40, true) });
+      }
+      const row_count = Math.max(0, Math.min(48, dv.getInt32(40, true)));
+      const rows = [];
+      for (let i = 0; i < row_count; i++) {
+        const o = 1876 + i * 56;
+        rows.push({
+          name: readCstr(u8, o, 32),
+          right_tag: readCstr(u8, o + 32, 16),
+          category: u8[o + 48],
+          equipped: u8[o + 49],
+          dim: u8[o + 50],
+          is_special: u8[o + 51],
+          icon_bank: u8[o + 52],
+          icon_spr: u8[o + 53],
+          status_badge: u8[o + 54],
+        });
+      }
+      return {
+        active,
+        hud_id: dv.getInt32(4, true),
+        sub_state: dv.getInt32(8, true),
+        tab_count,
+        active_tab: dv.getInt32(16, true),
+        bag_used: dv.getInt32(20, true),
+        bag_cap: dv.getInt32(24, true),
+        item_count: dv.getInt32(28, true),
+        sel: dv.getInt32(32, true),
+        row_base: dv.getInt32(36, true),
+        row_count,
+        detail_valid: dv.getInt32(44, true),
+        detail_rarity: dv.getInt32(48, true),
+        stat_count,
+        detail_class_mask: dv.getUint32(56, true),
+        detail_player_cls_grp: dv.getInt32(60, true),
+        popup_mode: dv.getInt32(64, true),
+        popup_cursor: dv.getInt32(68, true),
+        popup_count,
+        popup_qty: dv.getInt32(76, true),
+        popup_max_qty: dv.getInt32(80, true),
+        popup_step: dv.getInt32(84, true),
+        title: readCstr(u8, 88, 32),
+        list_title: readCstr(u8, 120, 32),
+        tab_labels,
+        detail_name: readCstr(u8, 216, 36),
+        detail_subtitle: readCstr(u8, 252, 36),
+        detail_desc: readCstr(u8, 288, 144),
+        popup_title: readCstr(u8, 432, 32),
+        popup_msg: readCstr(u8, 464, 160),
+        popup_labels,
+        popup_enabled,
+        save_meta_1: readCstr(u8, 736, 64),
+        save_meta_2: readCstr(u8, 800, 64),
+        save_meta_3: readCstr(u8, 864, 64),
+        pal_in_list: dv.getInt32(928, true),
+        pal_slot_cur: dv.getInt32(932, true),
+        pal_list_cur: dv.getInt32(936, true),
+        pal_list_scroll: dv.getInt32(940, true),
+        pal_list_count,
+        pal_detail_icon: readSubIconCell(dv, u8, 948),
+        pal_equipped,
+        pal_list,
+        tech_mode: dv.getInt32(1260, true),
+        tech_level: dv.getInt32(1264, true),
+        tech_pp_norm: dv.getInt32(1268, true),
+        tech_pp_chg: dv.getInt32(1272, true),
+        tech_icon_norm: readSubIconCell(dv, u8, 1276),
+        tech_icon_chg: readSubIconCell(dv, u8, 1284),
+        tech_name_norm: readCstr(u8, 1292, 32),
+        tech_name_chg: readCstr(u8, 1324, 32),
+        tech_desc_norm: readCstr(u8, 1356, 128),
+        tech_desc_chg: readCstr(u8, 1484, 128),
+        stats,
+        rows,
       };
     }
 
@@ -3467,10 +3780,7 @@
       const pcls = (sl && sl.class_id >= 0 && sl.class_id < CLASS_NAMES.length) ? CLASS_NAMES[sl.class_id] : "Hunter";
       if (fe.hud_id !== 1) {
         const lbl = HUD_SUB_LABELS[fe.hud_id] || "Menu";
-        const showInfo = (fe.hud_id !== 3); // Palette uses full bottom bar for Action List + Description!
-        const subHint = fe.hud_id === 3
-          ? `<span>D-Pad: Select Slot / Action</span><span>A: Assign</span><span>B: Back</span><span>Start: Close</span>`
-          : `<span>↑↓ Navigate</span><span>◀▶ Tabs / L·R Detail</span><span>A: Select</span><span>B: Back</span><span>Start: Close</span>`;
+        const subHint = `<span>↑↓ Navigate</span><span>A: Select</span><span>B: Back</span><span>Start: Close</span>`;
         return `
           <div class="pso-l-left"></div>
           <div class="pso-l-bot"></div>
@@ -3478,7 +3788,6 @@
             ${renderPsoStatusCard(fe)}
             <div class="pso-sec-lbl">${escHtml(lbl)}</div>
           </div>
-          ${showInfo ? renderPsoInfoPanelHtml(fe, pcls, true) : ""}
           <div class="pso-foot-hint">${subHint}</div>`;
       }
       const isMain = (fe.sm_state === 2);
@@ -3508,6 +3817,226 @@
         <button class="pso-settings-btn" data-open-settings="1">⚙ Port Settings (Controls / Display)</button>
         <div class="pso-foot-hint"><span>↑↓ Navigate</span><span>${confirmSouth ? "South" : "East"}: Select</span><span>${confirmSouth ? "East" : "South"} / Start: Close</span><span>L/R: Info Pages</span></div>`;
     }
+    function renderMenuIconImg(slot, w, h, dim = false) {
+      const u = getMenuIconUrl(slot);
+      if (!u) return "";
+      return `<img class="psz-px-icon" src="${u}" style="width:${w}px;height:${h}px;${dim ? "opacity:0.65" : ""}" alt="">`;
+    }
+    function renderActIconImg(cell, sz) {
+      if (!cell || cell.icon_bank > 1) return `<span style="display:inline-block;width:${sz}px;height:${sz}px;opacity:0.25;border:1px dashed #6a8eb4;border-radius:4px"></span>`;
+      const u = getActIconUrl(cell.icon_bank, cell.icon_spr);
+      if (!u) return `<span style="display:inline-block;width:${sz}px;height:${sz}px"></span>`;
+      return `<img class="psz-px-icon" src="${u}" style="width:${sz}px;height:${sz}px;${cell.known ? "" : "opacity:0.32"}" alt="">`;
+    }
+    function renderNativeSubmenuHtml(fe, sub) {
+      const okIc = confirmSouth ? "south" : "east";
+      const backIc = confirmSouth ? "east" : "south";
+      const secTitle = sub.title || HUD_SUB_LABELS[sub.hud_id] || "Menu";
+
+      // Right-Bottom Detail Card (replaces the Start Menu 1/4 stats panel on all submenus!)
+      let detailHtml = "";
+      if (sub.detail_valid) {
+        if (sub.hud_id === 3) {
+          const statsHtml = sub.stats.map(s => `<div class="pso-det-stat"><span>${escHtml(s.label)}</span><span>${escHtml(s.value)}</span></div>`).join("");
+          detailHtml = `
+            <div class="pso-card pso-sub-detail">
+              <div style="display:flex;align-items:center;gap:10px">
+                ${renderActIconImg(sub.pal_detail_icon, 40)}
+                <div>
+                  <div class="pso-det-name">${escHtml(sub.detail_name)}</div>
+                  <div class="pso-det-sub">${escHtml(sub.detail_subtitle)}</div>
+                </div>
+              </div>
+              <div class="pso-det-desc">${escHtml(sub.detail_desc)}</div>
+              <div class="pso-det-stats">${statsHtml}</div>
+            </div>`;
+        } else if (sub.hud_id === 11) {
+          const learned = (sub.tech_mode === 1 && sub.tech_level > 0);
+          const badge = learned ? `Lv ${sub.tech_level}` : (sub.tech_mode === 2 ? "Not Learned" : "Tap → Hold");
+          const topName = learned ? sub.tech_name_norm : (sub.tech_mode === 0 ? "Normal Cast" : "Uncharged");
+          const botName = learned ? sub.tech_name_chg  : (sub.tech_mode === 0 ? "Charged Cast" : "Charged");
+          detailHtml = `
+            <div class="pso-card pso-sub-detail">
+              <div class="pso-det-top">
+                <div class="pso-det-name">${escHtml(sub.detail_name)}</div>
+                <span style="padding:2px 8px;border-radius:4px;font-size:11px;font-weight:800;background:${learned ? "#f6b022" : "#d2e4f4"};color:#141a26">${escHtml(badge)}</span>
+              </div>
+              <div style="display:flex;align-items:center;gap:10px;margin-top:8px;padding-top:8px;border-top:1px solid rgba(146,178,210,0.75)">
+                ${renderActIconImg(sub.tech_icon_norm, 38)}
+                <div style="flex:1">
+                  <div style="display:flex;justify-content:space-between;font-size:13px;font-weight:800;color:#121c2c">
+                    <span>${escHtml(topName)}</span>${learned ? `<span style="color:#205ca6">PP Use ${sub.tech_pp_norm}</span>` : ""}
+                  </div>
+                  <div style="font-size:11.5px;color:#20324c;margin-top:2px">${escHtml(sub.tech_desc_norm)}</div>
+                </div>
+              </div>
+              <div style="text-align:left;padding-left:14px;font-size:12px;color:#2064b4;font-weight:900">▼</div>
+              <div style="display:flex;align-items:center;gap:10px">
+                ${renderActIconImg(sub.tech_icon_chg, 38)}
+                <div style="flex:1">
+                  <div style="display:flex;justify-content:space-between;font-size:13px;font-weight:800;color:#121c2c">
+                    <span>${escHtml(botName)}</span>${learned ? `<span style="color:#205ca6">PP Use ${sub.tech_pp_chg}</span>` : ""}
+                  </div>
+                  <div style="font-size:11.5px;color:#20324c;margin-top:2px">${escHtml(sub.tech_desc_chg)}</div>
+                </div>
+              </div>
+            </div>`;
+        } else {
+          // Items / Equip / Mags Detail Card with original DS rarity stars + HH..NF class compatibility badges!
+          let starsHtml = "";
+          if (sub.detail_rarity > 0 && sub.detail_rarity <= 7) {
+            const totalSt = sub.detail_rarity > 5 ? 7 : 5;
+            const fillSlot = sub.detail_rarity >= 6 ? 17 : 15;
+            for (let si = 0; si < totalSt; si++) {
+              starsHtml += renderMenuIconImg(si < sub.detail_rarity ? fillSlot : 16, 11, 16);
+            }
+          }
+          let clsHtml = "";
+          if (sub.detail_class_mask) {
+            for (let ci = 0; ci < 7; ci++) {
+              const ok = (sub.detail_class_mask & (1 << ci)) !== 0;
+              const isMe = (ci === sub.detail_player_cls_grp);
+              clsHtml += `<span style="position:relative;display:inline-flex;width:18px;height:18px">${isMe ? renderMenuIconImg(26, 18, 18) : ""}<span style="position:absolute;inset:0">${renderMenuIconImg(ok ? (19 + ci) : 18, 18, 18)}</span></span>`;
+            }
+          }
+          const statsHtml = sub.stats.map(s => {
+            const cls = s.delta > 0 ? "up" : (s.delta < 0 ? "dn" : "");
+            return `<div class="pso-det-stat"><span>${escHtml(s.label)}</span><span class="${cls}">${escHtml(s.value)}</span></div>`;
+          }).join("");
+          detailHtml = `
+            <div class="pso-card pso-sub-detail">
+              <div class="pso-det-top">
+                <div class="pso-det-name">${escHtml(sub.detail_name)}</div>
+                <div style="display:flex;gap:1px">${starsHtml}</div>
+              </div>
+              <div class="pso-det-subrow">
+                <div class="pso-det-sub">${escHtml(sub.detail_subtitle)}</div>
+                ${clsHtml ? `<div style="display:flex;gap:2px">${clsHtml}</div>` : ""}
+              </div>
+              <div class="pso-det-desc">${escHtml(sub.detail_desc)}</div>
+              <div class="pso-det-stats">${statsHtml}</div>
+            </div>`;
+        }
+      }
+
+      // Left Panel per Submenu Type
+      let leftHtml = "";
+      let popupHtml = "";
+      if (sub.hud_id === 3) {
+        const set1 = [0,1,2].map(i => `<div class="pso-pal-cell${!sub.pal_in_list && sub.pal_slot_cur === i ? " sel" : ""}" style="flex:1">${renderActIconImg(sub.pal_equipped[i], 30)}</div>`).join("");
+        const set2 = [3,4,5].map(i => `<div class="pso-pal-cell${!sub.pal_in_list && sub.pal_slot_cur === i ? " sel" : ""}" style="flex:1">${renderActIconImg(sub.pal_equipped[i], 30)}</div>`).join("");
+        const startIdx = Math.max(0, sub.pal_list_scroll * 4);
+        const cells = [];
+        for (let k = 0; k < 8; k++) {
+          const idx = startIdx + k;
+          if (idx < sub.pal_list_count) {
+            cells.push(`<div class="pso-pal-cell${sub.pal_in_list && sub.pal_list_cur === idx ? " sel" : ""}">${renderActIconImg(sub.pal_list[idx], 30)}</div>`);
+          } else {
+            cells.push(`<div class="pso-pal-cell" style="opacity:0.2"></div>`);
+          }
+        }
+        leftHtml = `
+          <div class="pso-sub-left" style="gap:8px">
+            <div class="pso-card">
+              <div class="pso-sub-hdr"><span>Set Actions</span><span style="font-size:11px;color:#2b4a72">${sub.pal_in_list ? "Editing" : "Select Slot"}</span></div>
+              <div class="pso-pal-set"><span class="pso-pal-set-lbl">Set 1</span>${set1}</div>
+              <div class="pso-pal-set"><span class="pso-pal-set-lbl">Set 2</span>${set2}</div>
+            </div>
+            <div class="pso-card" style="flex:1">
+              <div class="pso-sub-hdr"><span>Action List</span><span style="font-size:11px;color:#2b4a72">${sub.pal_list_cur + 1}/${sub.pal_list_count}</span></div>
+              <div class="pso-pal-grid">${cells.join("")}</div>
+            </div>
+          </div>`;
+      } else if (sub.hud_id === 12) {
+        const btns = sub.popup_mode === 3 ? [0,1].map(i =>
+          `<div class="pso-sub-row${sub.popup_cursor === i ? " sel" : ""}">${escHtml(sub.popup_labels[i] || (i === 0 ? "Yes" : "No"))}</div>`
+        ).join("") : "";
+        leftHtml = `
+          <div class="pso-card pso-sub-left" style="bottom:auto;width:348px">
+            <div class="pso-sub-hdr"><span>Save Game</span></div>
+            <div style="padding:10px 12px;display:flex;flex-direction:column;gap:8px">
+              <div class="psz-inset" style="margin:0">
+                <div style="font-weight:800;color:#121c2c">${escHtml(sub.save_meta_1)}</div>
+                <div style="font-size:12px;color:#304868;margin-top:3px">${escHtml(sub.save_meta_2)}</div>
+                <div style="font-size:12px;color:#304868;margin-top:2px">${escHtml(sub.save_meta_3)}</div>
+              </div>
+              <div style="font-size:13px;font-weight:700;color:#142034">${escHtml(sub.popup_msg || "Would you like to save?")}</div>
+              ${btns ? `<div style="display:flex;flex-direction:column;gap:3px">${btns}</div>` : ""}
+            </div>
+          </div>`;
+      } else {
+        // Items (4), Equip (5), Mags (6), Techniques (11)
+        const tabsHtml = sub.tab_count > 0 ? `<div class="pso-sub-tabs">${sub.tab_labels.map((t, ti) =>
+          `<div class="pso-sub-tab${ti === sub.active_tab ? " act" : ""}">${escHtml(t)}</div>`
+        ).join("")}</div>` : "";
+        const anyBadge = (sub.hud_id === 5 && sub.sub_state !== 4) || sub.rows.some(r => r.status_badge !== 0);
+        const rowsHtml = sub.item_count <= 0
+          ? `<div style="padding:12px;font-size:13px;color:#5c728c">No items in this category.</div>`
+          : sub.rows.map((r, ri) => {
+              const absIdx = sub.row_base + ri;
+              const isSel = (absIdx === sub.sel);
+              let icHtml = "";
+              if (sub.hud_id === 11) {
+                if (r.icon_bank <= 1) icHtml = renderActIconImg({ icon_bank: r.icon_bank, icon_spr: r.icon_spr, known: r.dim ? 0 : 1 }, 20);
+              } else {
+                const badgeSlot = r.status_badge === 1 ? 13 : (r.status_badge === 2 ? 14 : -1);
+                const itemSlot = (r.icon_bank === 0 && r.icon_spr < 9) ? r.icon_spr : ((r.icon_bank === 1 && r.icon_spr < 4) ? (9 + r.icon_spr) : -1);
+                if (anyBadge) icHtml += badgeSlot >= 0 ? renderMenuIconImg(badgeSlot, 18, 18) : `<span style="display:inline-block;width:18px;height:18px;flex-shrink:0"></span>`;
+                if (itemSlot >= 0) icHtml += renderMenuIconImg(itemSlot, 18, 18, !!r.dim);
+              }
+              const rcls = r.equipped ? "eq" : (r.is_special ? "sp" : "");
+              return `<div class="pso-sub-row${isSel ? " sel" : ""}${r.dim ? " dim" : ""}">${icHtml}<span>${escHtml(r.name)}</span>${r.right_tag ? `<span class="rtag ${rcls}">${escHtml(r.right_tag)}</span>` : ""}</div>`;
+            }).join("");
+        const capTxt = (sub.hud_id === 4 && sub.bag_cap > 0) ? `${sub.bag_used} / ${sub.bag_cap}` : "";
+        leftHtml = `
+          <div class="pso-card pso-sub-left">
+            <div class="pso-sub-hdr"><span>${escHtml(sub.list_title || secTitle)}</span>${capTxt ? `<span style="font-size:12px;color:#243c5c">${capTxt}</span>` : ""}</div>
+            ${tabsHtml}
+            <div class="pso-sub-list">${rowsHtml}</div>
+          </div>`;
+        if (sub.popup_mode === 1 || sub.popup_mode === 2) {
+          const pBody = sub.popup_mode === 1
+            ? sub.popup_labels.map((pl, pi) => `<div class="pso-sub-row${sub.popup_cursor === pi ? " sel" : ""}${sub.popup_enabled[pi] ? "" : " dim"}">${escHtml(pl)}</div>`).join("")
+            : `<div style="padding:10px;text-align:center"><div style="font-size:16px;font-weight:800;color:#121c2c">&lt; ${sub.popup_qty} / ${sub.popup_max_qty} &gt;</div><div style="font-size:11px;color:#385272;margin-top:4px">Step: ${sub.popup_step} (L/R: x1/x10)</div></div>`;
+          popupHtml = `
+            <div class="pso-card pso-sub-popup">
+              <div class="pso-sub-hdr"><span>${escHtml(sub.popup_title || "Action")}</span></div>
+              <div style="padding:4px 6px 6px;display:flex;flex-direction:column;gap:2px">${pBody}</div>
+            </div>`;
+        }
+      }
+
+      const hints = sub.tab_count > 0
+        ? [[okIc, "Select"], [backIc, "Back"], ["l", "Tab"], ["start", "Close"]]
+        : [[okIc, "Select"], [backIc, "Back"], ["start", "Close"]];
+      return `
+        <div class="pso-col">${renderPsoStatusCard(fe)}</div>
+        <div class="pso-sec-lbl" style="position:absolute;right:12px;top:10px;width:248px;text-align:center">${escHtml(secTitle)}</div>
+        ${leftHtml}
+        ${detailHtml}
+        ${popupHtml}
+        ${hintBarHtml(hints)}`;
+    }
+
+    function renderDeathDialogHtml(fe) {
+      const okIc = confirmSouth ? "south" : "east";
+      const hasScape = (fe.item_count > 0);
+      const cur = fe.cursor | 0;
+      const body = hasScape
+        ? "You have been defeated. Use a Scape Doll to revive here, or return to Dairon City?"
+        : "You have been defeated. Return to Dairon City?";
+      const opts = hasScape
+        ? [pillHtml(cur === 0, "USE SCAPE DOLL", "REVIVE", "", 0, true), pillHtml(cur !== 0, "RETURN TO CITY", "", "", 1, true)]
+        : [pillHtml(true, "RETURN TO CITY", "", "", 0, true)];
+      return `
+        <div class="psz-win modal">
+          <div class="psz-ribbon">INCAPACITATED</div>
+          <div class="psz-inset" style="font-size:14px;color:#14223a;line-height:1.4">${escHtml(body)}</div>
+          <div class="psz-list">${opts.join("")}</div>
+        </div>
+        ${hintBarHtml([[okIc, "CONFIRM"]])}`;
+    }
+
     function hintBarHtml(items) {
       return `<div class="psz-hintbar">${items.map(([ic, lbl]) =>
         `<span class="hud-item">${promptIconHtml(ic, ic)}${escHtml(lbl)}</span>`
@@ -3766,6 +4295,14 @@
           }
           return { active: true, subMode: "" };
         }
+        if (fe.hud_id === 7) {
+          const sig = `1:death:${fe.cursor}:${fe.item_count}:${promptStyle}:${confirmSouth}`;
+          if (sig !== lastFeSig) {
+            lastFeSig = sig;
+            frontendUi.innerHTML = renderDeathDialogHtml(fe);
+          }
+          return { active: true, subMode: "" };
+        }
         if (fe.hud_id === 1) {
           const sig = `1:sm:${fe.sm_state}:${fe.sm_cursor}:${fe.sm_sub_cursor}:${fe.sm_count}:${fe.sm_ids.join(",")}:${fe.sm_enabled.join(",")}:${psoInfoPage}:${fe.play_lv}:${fe.play_hp}:${fe.play_pp}:${fe.play_meseta}:${fe.play_atp}:${fe.play_dfp}`;
           if (sig !== lastFeSig) {
@@ -3774,8 +4311,22 @@
           }
           return { active: true, subMode: "" };
         }
+        if (fe.hud_id === 3 || fe.hud_id === 4 || fe.hud_id === 5 || fe.hud_id === 6 || fe.hud_id === 11 || fe.hud_id === 12) {
+          const sub = readSubmenuUi();
+          if (sub && sub.active) {
+            const sig = `1:nsub:${sub.hud_id}:${sub.sub_state}:${sub.active_tab}:${sub.sel}:${sub.item_count}:${sub.popup_mode}:${sub.popup_cursor}:${sub.popup_qty}:${sub.pal_in_list}:${sub.pal_slot_cur}:${sub.pal_list_cur}:${sub.pal_list_scroll}:${sub.detail_name}:${fe.play_hp}:${fe.play_pp}:${promptStyle}:${confirmSouth}`;
+            if (sig !== lastFeSig) {
+              lastFeSig = sig;
+              frontendUi.innerHTML = renderNativeSubmenuHtml(fe, sub);
+              const selEl = frontendUi.querySelector(".pso-sub-list .pso-sub-row.sel");
+              if (selEl) selEl.scrollIntoView({ block: "nearest" });
+            }
+            return { active: true, subMode: "" };
+          }
+          return { active: true, subMode: "" };
+        }
         if (fe.hud_id >= 3 && fe.hud_id !== 19) {
-          const sig = `1:sub:${fe.hud_id}:${psoInfoPage}:${fe.play_lv}:${fe.play_hp}:${fe.play_pp}:${fe.play_meseta}:${fe.play_atp}:${fe.play_dfp}`;
+          const sig = `1:sub:${fe.hud_id}:${fe.play_lv}:${fe.play_hp}:${fe.play_pp}:${fe.play_meseta}`;
           if (sig !== lastFeSig) {
             lastFeSig = sig;
             frontendUi.innerHTML = renderPsoStartMenuHtml(fe);
@@ -3876,42 +4427,37 @@
       if (fe.gs === 3) {
         if (fe.page_id === 0) {
           const spg = (fe.save_page >= 0 && fe.save_page < 5) ? fe.save_page : 0;
-          const sig = `3:0:${spg}:${fe.cursor}:${promptStyle}:${confirmSouth}:${fe.slots.map(s=>`${s.occupied}|${s.name}|${s.class_id}|${s.level}`).join(",")}`;
+          const selSlot = (fe.cursor >= 0 && fe.cursor < 3) ? (spg * 3 + fe.cursor) : -1;
+          const listSrc = (fe.all_slots_valid && fe.all_slots.length === 15) ? fe.all_slots : null;
+          const sig = `3:0:${spg}:${fe.cursor}:${promptStyle}:${confirmSouth}:${(listSrc || fe.slots).map(s=>`${s.occupied}|${s.name}|${s.class_id}|${s.level}`).join(",")}`;
           if (sig !== lastFeSig) {
             lastFeSig = sig;
-            const pageTabs = [0, 1, 2, 3, 4].map((p) => {
-              const active = (p === spg);
-              const style = active
-                ? "background:#2a84d2;color:#fff;border-color:#94dcff;font-weight:700"
-                : "background:rgba(216,228,242,0.85);color:#2c405c;border-color:#8ca8c4";
-              return `<button type="button" data-save-page="${p}" style="flex:1;padding:3px 4px;border:1px solid;border-radius:4px;font-size:11px;cursor:pointer;${style}">Slots ${p * 3 + 1}-${p * 3 + 3}</button>`;
-            }).join("");
             const rows = [];
-            for (let i = 0; i < 3; i++) {
-              const s = fe.slots[i];
-              const slotNum = spg * 3 + i + 1;
-              if (s.occupied) {
+            for (let idx = 0; idx < 15; idx++) {
+              const s = listSrc ? listSrc[idx] : ((Math.floor(idx / 3) === spg) ? fe.slots[idx % 3] : null);
+              const isSel = (selSlot === idx);
+              const slotNum = idx + 1;
+              if (s && s.occupied) {
                 const cn = CLASS_NAMES[s.class_id] || "Hunter";
                 const cr = CLASS_RACE[s.class_id] || "Human";
                 const ca = CLASS_ARCH[s.class_id] || "Hunter";
-                rows.push(pillHtml(fe.cursor === i, `${slotNum}. ${s.name || "HUNTER"}`, `LV ${s.level || 1}`, `${cn} (${cr} ${ca})`, i, false));
+                rows.push(`<div class="psz-pill${isSel ? " sel" : ""}" data-save-page="${Math.floor(idx / 3)}" data-row="${idx % 3}" data-confirm="0"><span class="pip"></span><div class="main"><div>${slotNum}. ${escHtml(s.name || "HUNTER")}</div><div class="sub">${escHtml(cn)} (${escHtml(cr)} ${escHtml(ca)})</div></div><span class="tag">LV ${s.level || 1}</span></div>`);
               } else {
-                rows.push(pillHtml(fe.cursor === i, `${slotNum}. NEW CHARACTER`, "", `Empty Save Slot ${slotNum} of 15 — Create a new Hunter`, i, true));
+                rows.push(`<div class="psz-pill${isSel ? " sel" : ""}" data-save-page="${Math.floor(idx / 3)}" data-row="${idx % 3}" data-confirm="1"><span class="pip"></span><div class="main"><div>${slotNum}. NEW CHARACTER</div><div class="sub">Empty Save Slot ${slotNum} of 15 — Create a new Hunter</div></div></div>`);
               }
             }
-            rows.push(pillHtml(fe.cursor === 3, "OPTIONS / VISUAL CHAT", "", "", 3, true));
-            rows.push(pillHtml(fe.cursor === 4, "RETURN TO TITLE", "", "", 4, true));
             frontendUi.innerHTML = `
               <div class="psz-win">
-                <div class="psz-ribbon">SELECT FILE — PAGE ${spg + 1} / 5</div>
-                <div style="display:flex;gap:5px;padding:6px 10px 2px">${pageTabs}</div>
-                <div class="psz-list">${rows.join("")}</div>
+                <div class="psz-ribbon">SELECT FILE</div>
+                <div class="pso-sf-scroll">${rows.join("")}</div>
+                <div class="pso-sf-foot">
+                  <button type="button" class="pso-sf-fbtn${fe.cursor === 3 ? " sel" : ""}" data-row="3" data-confirm="1">OPTIONS / VISUAL CHAT</button>
+                  <button type="button" class="pso-sf-fbtn${fe.cursor === 4 ? " sel" : ""}" data-row="4" data-confirm="1">RETURN TO TITLE</button>
+                </div>
               </div>
-              <div class="psz-rotbar">
-                <button class="psz-rotbtn" data-save-page="${(spg + 4) % 5}">&lsaquo; Prev Page</button>
-                <button class="psz-rotbtn" data-save-page="${(spg + 1) % 5}">Next Page &rsaquo;</button>
-              </div>
-              ${hintBarHtml([[okIc, "SELECT"], [backIc, "TITLE"], ["l", "PREV PAGE"], ["r", "NEXT PAGE"]])}`;
+              ${hintBarHtml([[okIc, "SELECT"], [backIc, "TITLE"]])}`;
+            const selEl = frontendUi.querySelector(".pso-sf-scroll .psz-pill.sel");
+            if (selEl) selEl.scrollIntoView({ block: "nearest" });
           }
           return { active: true, subMode: "" };
         }
@@ -3976,37 +4522,66 @@
             lastFeSig = sig;
             if (fe.sub_cursor === 0) {
               const rSel = Math.max(0, Math.min(2, fe.cursor));
+              const artUrl = getRaceArtUrl(rSel);
+              const tabs = RACE_NAMES.map((rn, r) =>
+                `<button type="button" class="pso-race-tab${r === rSel ? " sel" : ""}" data-row="${r}" data-confirm="${r === rSel ? "1" : "0"}"><span>${rn.toUpperCase()}</span><span style="font-size:11px;opacity:0.8">${RACE_CLASSES[r].length} Classes</span></button>`
+              ).join("");
               frontendUi.innerHTML = `
-                <div class="psz-win">
-                  <div class="psz-ribbon">CREATE CHARACTER · SELECT RACE</div>
-                  <div class="psz-list">${RACE_NAMES.map((rn, r) =>
-                    pillHtml(fe.cursor === r, rn, `${RACE_CLASSES[r].length} CLASSES`, "", r, false)
-                  ).join("")}</div>
-                  <div class="psz-inset">
-                    <div style="font-weight:700;color:#14243e">${escHtml(RACE_DESC[rSel])}</div>
-                    <div style="color:#365886;margin-top:4px;font-weight:600">${escHtml(RACE_PERK[rSel])}</div>
-                  </div>
-                  <div style="display:flex;gap:8px">
-                    <button class="psz-rotbtn" data-act="back" style="flex:1">&lsaquo; File Select</button>
-                    <button class="psz-rotbtn" data-row="${rSel}" data-confirm="1" style="flex:1;background:#d97706;border-color:#92400e">Next: Class &rsaquo;</button>
+                <div class="pso-cc-stepper">
+                  <span class="pso-cc-step act">1. RACE</span><span>&rsaquo;</span>
+                  <span class="pso-cc-step">2. CLASS</span><span>&rsaquo;</span>
+                  <span class="pso-cc-step">3. CUSTOMIZE</span>
+                </div>
+                <div class="pso-race-stage">
+                  <div class="pso-race-tabs">${tabs}</div>
+                  <div class="pso-card" style="flex:1;display:flex;flex-direction:column;overflow:hidden;padding:10px">
+                    <div style="flex:1;display:flex;align-items:center;justify-content:center;background:rgba(244,249,254,0.9);border-radius:6px 6px 0 0;overflow:hidden">
+                      ${artUrl ? `<img src="${artUrl}" style="max-width:92%;max-height:96%;object-fit:contain" alt="${escHtml(RACE_NAMES[rSel])}">` : ""}
+                    </div>
+                    <div style="padding:10px 18px;background:rgba(232,242,252,0.95);border-top:1px solid #84a6c8;border-radius:0 0 6px 6px">
+                      <div style="font-size:18px;font-weight:800;color:#101828">${escHtml(RACE_NAMES[rSel])}</div>
+                      <div style="font-size:13px;color:#162438;margin-top:3px">${escHtml(RACE_DESC[rSel])}</div>
+                    </div>
                   </div>
                 </div>
-                ${hintBarHtml([[okIc, "NEXT: CLASS"], [backIc, "FILE SELECT"]])}`;
+                ${hintBarHtml([[okIc, "SELECT RACE"], [backIc, "FILE SELECT"]])}`;
             } else {
               const rIdx = Math.max(0, Math.min(2, fe.sub_cursor - 1));
               const clist = RACE_CLASSES[rIdx];
+              const cur = Math.max(0, Math.min(clist.length - 1, fe.cursor));
+              const selCid = clist[cur];
+              const grpNames = [["HUNTER","RANGER","FORCE"],["HUNTER","RANGER"],["HUNTER","FORCE"]][rIdx];
+              const activeGrp = Math.floor(cur / 2);
+              const artUrl = getClassArtUrl();
+              let grpHtml = "";
+              for (let g = 0; g < grpNames.length; g++) {
+                const cm = clist[g * 2], cf = clist[g * 2 + 1];
+                grpHtml += `<div class="pso-cls-grp${g === activeGrp ? " act" : ""}">${grpNames[g]}</div>`;
+                grpHtml += pillHtml(cur === g * 2, `${CLASS_NAMES[cm]} (Male)`, "", "", g * 2, cur === g * 2);
+                grpHtml += pillHtml(cur === g * 2 + 1, `${CLASS_NAMES[cf]} (Female)`, "", "", g * 2 + 1, cur === g * 2 + 1);
+              }
               frontendUi.innerHTML = `
-                <div class="psz-win">
-                  <div class="psz-ribbon">SELECT CLASS · ${escHtml(RACE_NAMES[rIdx].toUpperCase())}</div>
-                  <div class="psz-list">${clist.map((cid, i) =>
-                    pillHtml(fe.cursor === i, CLASS_NAMES[cid], CLASS_ARCH[cid], "", i, false)
-                  ).join("")}</div>
-                  <div style="display:flex;gap:8px">
-                    <button class="psz-rotbtn" data-act="back" style="flex:1">&lsaquo; Race Select</button>
-                    <button class="psz-rotbtn" data-row="${fe.cursor}" data-confirm="1" style="flex:1;background:#d97706;border-color:#92400e">Customize &rsaquo;</button>
+                <div class="pso-cc-stepper">
+                  <span class="pso-cc-step">1. RACE: ${RACE_NAMES[rIdx].toUpperCase()}</span><span>&rsaquo;</span>
+                  <span class="pso-cc-step act">2. CLASS</span><span>&rsaquo;</span>
+                  <span class="pso-cc-step">3. CUSTOMIZE</span>
+                </div>
+                <div class="pso-cls-wrap">
+                  <div class="pso-card pso-cls-left">
+                    <div class="pso-sub-hdr"><span>CHOOSE CLASS</span></div>
+                    <div style="padding:4px 10px 8px;display:flex;flex-direction:column;gap:4px;overflow-y:auto">${grpHtml}</div>
+                  </div>
+                  <div class="pso-card pso-cls-right">
+                    <div style="flex:1;display:flex;align-items:center;justify-content:center;background:rgba(244,249,254,0.9);border-radius:6px 6px 0 0;overflow:hidden">
+                      ${artUrl ? `<img src="${artUrl}" style="max-width:94%;max-height:94%;object-fit:contain" alt="${escHtml(CLASS_NAMES[selCid])}">` : ""}
+                    </div>
+                    <div style="padding:10px 18px;background:rgba(232,242,252,0.95);border-top:1px solid #84a6c8;border-radius:0 0 6px 6px">
+                      <div style="font-size:18px;font-weight:800;color:#101828">${escHtml(CLASS_NAMES[selCid])}</div>
+                      <div style="font-size:13px;color:#162438;margin-top:3px">${escHtml(CLASS_DS_DESC[selCid] || "")}</div>
+                    </div>
                   </div>
                 </div>
-                ${hintBarHtml([[okIc, "NEXT: CUSTOMIZE"], [backIc, "RACE SELECT"]])}`;
+                ${hintBarHtml([[okIc, "NEXT: CUSTOMIZE"], [backIc, "BACK TO RACE"]])}`;
             }
           }
           return { active: true, subMode: "" };
