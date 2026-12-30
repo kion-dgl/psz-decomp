@@ -158,6 +158,11 @@ struct w2c_env {
     SDL_Texture *tex_eng0; /* Main 3D+2D engine (base_w*res_scale x 192*res_scale) */
     SDL_Texture *tex_eng1; /* Sub 2D engine (256 x 192, opaque for Dual-Screen) */
     SDL_Texture *tex_eng1_alpha; /* Sub 2D engine with transparent backdrop (Single-Screen overlay) */
+    SDL_Texture *tex_hud_hp_card;/* Crisp nearest-neighbor 128x58 authentic DS pixel-art top-left HP/PP/PB card */
+    int hud_hp_card_ready;       /* 1 once tex_hud_hp_card has captured a live non-blank gameplay frame */
+    SDL_Texture *tex_race_art[3]; /* Runtime ROM-loaded official Race group art (0=Human, 1=CAST, 2=Newman) */
+    SDL_Texture *tex_class_art;   /* Live cropped official DS Class art (256x112, zero DS text) */
+    int race_art_loaded;
     SDL_Texture *tex_prompts[4][8]; /* CC0 PlayStation/Xbox/Switch/Keyboard button prompt icons */
     SDL_GameController *pad;
     SDL_AudioDeviceID audio_dev;
@@ -169,7 +174,9 @@ struct w2c_env {
     int hud_prompts;      /* 1 = draw Single-Screen native CC0 button prompt HUD in gameplay */
     int single_swap;
     int last_fe_gs;
+    int last_fe_page_id;
     int last_fe_hud_id;      /* 0 = Normal Single-Screen, 1 = Start Menu, 2..18 = Submenus */
+    int text_input_active;   /* 1 while SDL_StartTextInput is active for Character Name Entry */
     int pso_info_page;       /* 0..3 Start Menu Info Panel page (cycled with L/R) */
     int opt_cursor;          /* 0..8 Desktop GS 10 Options cursor */
     int opt_exit_frames;     /* Pulse DS B to exit GS 10 back to Select File */
@@ -966,7 +973,7 @@ static void render_ds_eng0_hd(const uint8_t *mem, uint32_t *out_hd,
                   g_gx.has_front && g_gx.scale == scale && g_gx.w == hd_w && g_gx.h == hd_h);
 
     /* Controlled Single-Screen 3D Scenes (Title clouds & Select/Create Character 3D Studio):
-     * Full-bleed widescreen backdrop + pure HD 3D layer only (zero magenta, zero raw DS 2D boxes). */
+     * Full-bleed widescreen backdrop + pure HD 3D layer (+ Main Engine OAM title logo on GS 0). */
     if (scene_mode == PSZ_SCENE_TITLE || scene_mode == PSZ_SCENE_STUDIO_3D) {
         int starry = (scene_mode == PSZ_SCENE_TITLE) ? 1 : 0;
         /* Cap blinding white fade in Character Studio so transitions feel crisp & instant */
@@ -976,16 +983,100 @@ static void render_ds_eng0_hd(const uint8_t *mem, uint32_t *out_hd,
         uint32_t use_evy = evy;
         if (scene_mode == PSZ_SCENE_STUDIO_3D && mb_mode == 1 && use_evy > 4u) use_evy = 4u;
         int premul = g_gx.fb_premul;
+        if (starry) {
+            /* Render Sub Engine (eng=1) OAM-only: authentic Phantasy Star Zero title logo sprites.
+             * The DS OAM tiles around "PHANTASY STAR Ø" carry baked-in dark-blue sky rectangles
+             * outside the logo's solid black letter outlines; flood-fill from transparent/edge
+             * pixels stopping at the black outline (and discarding the tiny floating bg stars
+             * outside the logo band) so ONLY the razor-sharp logo floats over the HD 3D cosmos! */
+            render_ds_screen_layers(mem, 1, tmp_front, 0x00u, 1, 0, 16u);
+            static uint8_t logo_bg[DS_W * DS_H];
+            static uint16_t lq[DS_W * DS_H];
+            int qh = 0, qt = 0;
+            memset(logo_bg, 0, sizeof(logo_bg));
+            for (int y = 0; y < DS_H; y++) {
+                for (int x = 0; x < DS_W; x++) {
+                    int idx = y * DS_W + x;
+                    uint32_t p = tmp_front[idx];
+                    if ((p >> 24) == 0u) {
+                        logo_bg[idx] = 1;
+                    } else if (y < 42 || y > 124) {
+                        /* Clear stray star/sparkle OAM outside the logo band */
+                        logo_bg[idx] = 1;
+                        tmp_front[idx] = 0u;
+                    }
+                }
+            }
+            /* Seed flood-fill at every opaque logo-band pixel adjacent to transparent/border */
+            for (int y = 42; y <= 124; y++) {
+                for (int x = 0; x < DS_W; x++) {
+                    int idx = y * DS_W + x;
+                    if (logo_bg[idx]) continue;
+                    int on_edge = (x == 0 || x == DS_W - 1 || y == 42 || y == 124 ||
+                                   logo_bg[idx - 1] || logo_bg[idx + 1] ||
+                                   logo_bg[idx - DS_W] || logo_bg[idx + DS_W]);
+                    if (!on_edge) continue;
+                    uint32_t p = tmp_front[idx];
+                    int r = (int)((p >> 16) & 0xffu), g = (int)((p >> 8) & 0xffu), b = (int)(p & 0xffu);
+                    if (r <= 82 && g <= 86 && b <= 104 && (b - r) < 28) continue; /* solid/AA dark letter outline */
+                    logo_bg[idx] = 1;
+                    lq[qt++] = (uint16_t)idx;
+                }
+            }
+            while (qh < qt) {
+                int idx = (int)lq[qh++];
+                int cx = idx & 255, cy = idx >> 8;
+                static const int dx4[4] = { -1, 1, 0, 0 };
+                static const int dy4[4] = { 0, 0, -1, 1 };
+                for (int k = 0; k < 4; k++) {
+                    int nx = cx + dx4[k], ny = cy + dy4[k];
+                    if (nx < 0 || nx >= DS_W || ny < 42 || ny > 124) continue;
+                    int ni = ny * DS_W + nx;
+                    if (logo_bg[ni]) continue;
+                    uint32_t np = tmp_front[ni];
+                    int r = (int)((np >> 16) & 0xffu), g = (int)((np >> 8) & 0xffu), b = (int)(np & 0xffu);
+                    if (r <= 82 && g <= 86 && b <= 104 && (b - r) < 28) continue; /* stop at dark letter outline */
+                    logo_bg[ni] = 1;
+                    lq[qt++] = (uint16_t)ni;
+                }
+            }
+            /* Also clear enclosed dark-blue sky inside closed letter counters (e.g. inside Ø, P, R, A) */
+            for (int y = 42; y <= 124; y++) {
+                for (int x = 0; x < DS_W; x++) {
+                    int idx = y * DS_W + x;
+                    if (logo_bg[idx]) {
+                        tmp_front[idx] = 0u;
+                    } else {
+                        uint32_t p = tmp_front[idx];
+                        int r = (int)((p >> 16) & 0xffu), g = (int)((p >> 8) & 0xffu), b = (int)(p & 0xffu);
+                        /* Deep navy/sky blue inside Ø counter (not icy-white letter fill where r>=130) */
+                        if (r < 95 && b > r + 28) {
+                            tmp_front[idx] = 0u;
+                        }
+                    }
+                }
+            }
+        }
         for (int hy = 0; hy < hd_h; hy++) {
             uint32_t *dst = out_hd + hy * hd_w;
             int sy3 = cover_title ? ((hy * title_src_h) / hd_h) : hy;
             const uint32_t *gxr = has_3d ? (g_gx.fb_front + sy3 * hd_w) : NULL;
+            /* Position the extracted PSZ logo cleanly near the upper-center over the moon/pillar */
+            int oam_y = (hy / scale) + 28;
+            const uint32_t *oam_row = (starry && oam_y >= 42 && oam_y <= 124) ? (tmp_front + oam_y * DS_W) : NULL;
             for (int hx = 0; hx < hd_w; hx++) {
                 uint32_t bg = psz_studio_bg_pixel(hx, hy, hd_w, hd_h, starry);
                 uint32_t p = bg;
                 if (gxr) {
                     int sx3 = cover_title ? (x_off + (hx * title_src_w) / hd_w) : hx;
                     p = composite_3d_over_bg(gxr[sx3], bg, premul);
+                }
+                if (oam_row && hx >= x_off && hx < x_off + DS_W * scale) {
+                    int oam_x = (hx - x_off) / scale;
+                    uint32_t op = oam_row[oam_x];
+                    if ((op >> 24) != 0u) {
+                        p = op;
+                    }
                 }
                 if ((mb_mode == 1 || mb_mode == 2) && use_evy > 0u) {
                     uint32_t r = (p >> 16) & 0xffu, g = (p >> 8) & 0xffu, b = p & 0xffu;
@@ -1103,49 +1194,15 @@ static void render_ds_eng0_hd(const uint8_t *mem, uint32_t *out_hd,
         return;
     }
 
-    /* Controlled Single-Screen Race/Class Artwork Showcase (GS9 p0):
-     * Full-bleed icy-blue studio gradient + official DS Race/Class illustration framed cleanly on the right! */
+    /* Controlled Single-Screen Race/Class Artwork Showcase & Name Input (GS9 p0 / p2):
+     * Capture Engine 0 into tmp_behind (for live cropped Class art), and fill the full widescreen
+     * canvas with Mock 1's seamless cyber-cyan digital studio backdrop (zero white sidebars!). */
     if (scene_mode == PSZ_SCENE_STUDIO_ART) {
         render_ds_screen_ex(mem, 0, tmp_behind, 4u);
         for (int hy = 0; hy < hd_h; hy++) {
             uint32_t *dst = out_hd + hy * hd_w;
             for (int hx = 0; hx < hd_w; hx++) {
                 dst[hx] = psz_studio_bg_pixel(hx, hy, hd_w, hd_h, 0);
-            }
-        }
-        const int src_y0 = 24;
-        const int src_h  = DS_H - src_y0;
-        int box_x0 = (hd_w * 45) / 100;
-        int box_x1 = (hd_w * 96) / 100;
-        int box_y0 = (hd_h * 7) / 100;
-        int box_y1 = (hd_h * 87) / 100;
-        int bw_box = box_x1 - box_x0;
-        int bh_box = box_y1 - box_y0;
-        if (bw_box > 16 && bh_box > 16) {
-            int aw = bw_box;
-            int ah = (aw * src_h) / DS_W;
-            if (ah > bh_box) { ah = bh_box; aw = (ah * DS_W) / src_h; }
-            int ax0 = box_x0 + (bw_box - aw) / 2;
-            int ay0 = box_y0 + (bh_box - ah) / 2;
-            uint32_t frame_col = 0xff5f87acu;
-            for (int dy = -2; dy < ah + 2; dy++) {
-                int hy = ay0 + dy;
-                if (hy < 0 || hy >= hd_h) continue;
-                uint32_t *dst = out_hd + hy * hd_w;
-                for (int dx = -2; dx < aw + 2; dx++) {
-                    int hx = ax0 + dx;
-                    if (hx < 0 || hx >= hd_w) continue;
-                    if (dx < 0 || dx >= aw || dy < 0 || dy >= ah) {
-                        dst[hx] = frame_col;
-                        continue;
-                    }
-                    int sx = (dx * DS_W) / aw;
-                    int sy = src_y0 + (dy * src_h) / ah;
-                    uint32_t p = tmp_behind[sy * DS_W + sx];
-                    if (!psz_is_ds_magenta_key(p)) {
-                        dst[hx] = p;
-                    }
-                }
             }
         }
         return;
@@ -1674,6 +1731,178 @@ static void update_touch_from_mouse(struct w2c_env *env, int mx, int my, uint32_
     }
 }
 
+static int rom_fid_bounds(struct w2c_env *env, uint32_t fid, uint32_t *out_start, uint32_t *out_size);
+
+/* Read a read-only NitroFS file into a newly allocated buffer (ROM FNT/FAT first, extracted_dir fallback) */
+static uint8_t *psz_host_read_rom_file(struct w2c_env *env, const char *rel, size_t *out_len) {
+    if (out_len) *out_len = 0;
+    if (!env || !rel) return NULL;
+    if (env->rom_buf) {
+        int fid = nds_fnt_find_file_id(env, rel);
+        uint32_t fstart = 0, fsize = 0;
+        if (fid >= 0 && rom_fid_bounds(env, (uint32_t)fid, &fstart, &fsize) && fsize > 0) {
+            uint8_t *buf = (uint8_t *)malloc(fsize);
+            if (!buf) return NULL;
+            memcpy(buf, env->rom_buf + fstart, fsize);
+            if (out_len) *out_len = fsize;
+            return buf;
+        }
+    }
+    if (env->extracted_dir[0]) {
+        char path[1200];
+        snprintf(path, sizeof(path), "%s/data/%s", env->extracted_dir, rel);
+        FILE *fp = fopen(path, "rb");
+        if (fp) {
+            fseek(fp, 0, SEEK_END);
+            long sz = ftell(fp);
+            fseek(fp, 0, SEEK_SET);
+            if (sz > 0) {
+                uint8_t *buf = (uint8_t *)malloc((size_t)sz);
+                if (buf && fread(buf, 1, (size_t)sz, fp) == (size_t)sz) {
+                    fclose(fp);
+                    if (out_len) *out_len = (size_t)sz;
+                    return buf;
+                }
+                free(buf);
+            }
+            fclose(fp);
+        }
+    }
+    return NULL;
+}
+
+/* Decompress PSZ ZPR-wrapped SEGA PRS buffer (XOR 0x95, matches src/arm9/FUN_020c51dc.c) */
+static uint8_t *psz_zpr_decompress(const uint8_t *src, size_t src_len, size_t *out_len) {
+    if (out_len) *out_len = 0;
+    if (!src || src_len < 16 || memcmp(src, "ZPR", 3) != 0) return NULL;
+    uint32_t cap = rd32(src, 8);
+    if (cap == 0 || cap > 4u * 1024u * 1024u) return NULL;
+    uint8_t *out = (uint8_t *)malloc(cap);
+    if (!out) return NULL;
+    size_t pos = 16, n = 0;
+    unsigned bits = 1;
+    for (;;) {
+        if (bits == 1) {
+            if (pos >= src_len) break;
+            bits = 256u + (unsigned)(src[pos++] ^ 0x95u);
+        }
+        int b0 = (int)(bits & 1u);
+        bits >>= 1;
+        if (b0) {
+            if (pos >= src_len || n >= cap) break;
+            out[n++] = (uint8_t)(src[pos++] ^ 0x95u);
+            continue;
+        }
+        if (bits == 1) {
+            if (pos >= src_len) break;
+            bits = 256u + (unsigned)(src[pos++] ^ 0x95u);
+        }
+        int b1 = (int)(bits & 1u);
+        bits >>= 1;
+        size_t dist = 0, run = 0;
+        if (b1) {
+            if (pos + 2 > src_len) break;
+            unsigned lo = (unsigned)(src[pos++] ^ 0x95u);
+            unsigned hi = (unsigned)(src[pos++] ^ 0x95u);
+            unsigned word = lo | (hi << 8);
+            if (!word) break;
+            dist = 8192u - (word >> 3);
+            if (word & 7u) {
+                run = 2u + (word & 7u);
+            } else {
+                if (pos >= src_len) break;
+                run = 10u + (unsigned)(src[pos++] ^ 0x95u);
+            }
+        } else {
+            if (bits == 1) {
+                if (pos >= src_len) break;
+                bits = 256u + (unsigned)(src[pos++] ^ 0x95u);
+            }
+            int r0 = (int)(bits & 1u); bits >>= 1;
+            if (bits == 1) {
+                if (pos >= src_len) break;
+                bits = 256u + (unsigned)(src[pos++] ^ 0x95u);
+            }
+            int r1 = (int)(bits & 1u); bits >>= 1;
+            if (pos >= src_len) break;
+            run = 2u + (size_t)(r0 * 2 + r1);
+            dist = 256u - (size_t)(src[pos++] ^ 0x95u);
+        }
+        if (dist == 0 || dist > n || n + run > cap) break;
+        while (run--) {
+            out[n] = out[n - dist];
+            n++;
+        }
+    }
+    if (out_len) *out_len = n;
+    return out;
+}
+
+/* Dynamically load the 3 official PSZ Race group illustrations (y=24..138, zero DS text) from the user's ROM */
+static void psz_ensure_race_art_textures(struct w2c_env *env) {
+    if (!env || !env->ren || env->race_art_loaded) return;
+    env->race_art_loaded = 1;
+    size_t pal_len = 0, raw_len = 0, dec_len = 0;
+    uint8_t *pal_buf = psz_host_read_rom_file(env, "titleseq/chara_create/race/race.ntfp", &pal_len);
+    uint8_t *raw_ntft = psz_host_read_rom_file(env, "titleseq/chara_create/race/race.ntft", &raw_len);
+    if (!pal_buf || pal_len < 1536 || !raw_ntft) {
+        free(pal_buf);
+        free(raw_ntft);
+        return;
+    }
+    uint8_t *img_buf = NULL;
+    if (raw_len >= 16 && memcmp(raw_ntft, "ZPR", 3) == 0) {
+        img_buf = psz_zpr_decompress(raw_ntft, raw_len, &dec_len);
+    } else {
+        img_buf = raw_ntft;
+        dec_len = raw_len;
+        raw_ntft = NULL;
+    }
+    free(raw_ntft);
+    if (!img_buf || dec_len < 3u * 256u * 256u) {
+        free(pal_buf);
+        free(img_buf);
+        return;
+    }
+
+    const int crop_x0 = 2;
+    const int crop_w  = 252;
+    const int crop_y0 = 26;
+    const int crop_h  = 116;
+    uint32_t *rgba = (uint32_t *)malloc((size_t)(crop_w * crop_h) * sizeof(uint32_t));
+    if (rgba) {
+        SDL_SetHint(SDL_HINT_RENDER_SCALE_QUALITY, "1");
+        for (int r = 0; r < 3; r++) {
+            const uint8_t *p = pal_buf + r * 512;
+            const uint8_t *pix = img_buf + (size_t)r * 65536u;
+            for (int y = 0; y < crop_h; y++) {
+                const uint8_t *row = pix + (size_t)(crop_y0 + y) * 256u + (size_t)crop_x0;
+                uint32_t alpha = (y >= crop_h - 12) ? (uint32_t)(((crop_h - y) * 255) / 12) : 255u;
+                for (int x = 0; x < crop_w; x++) {
+                    uint8_t idx = row[x];
+                    uint16_t c15 = (uint16_t)(p[idx * 2] | (p[idx * 2 + 1] << 8));
+                    uint32_t c32 = rgb555_to_argb8888(c15);
+                    if (psz_is_ds_magenta_key(c32)) {
+                        rgba[y * crop_w + x] = 0x00f0f6fcu;
+                    } else {
+                        rgba[y * crop_w + x] = (alpha << 24) | (c32 & 0x00ffffffu);
+                    }
+                }
+            }
+            env->tex_race_art[r] = SDL_CreateTexture(env->ren, SDL_PIXELFORMAT_ARGB8888,
+                                                     SDL_TEXTUREACCESS_STATIC, crop_w, crop_h);
+            if (env->tex_race_art[r]) {
+                SDL_SetTextureBlendMode(env->tex_race_art[r], SDL_BLENDMODE_BLEND);
+                SDL_UpdateTexture(env->tex_race_art[r], NULL, rgba, crop_w * (int)sizeof(uint32_t));
+            }
+        }
+        SDL_SetHint(SDL_HINT_RENDER_SCALE_QUALITY, "0");
+        free(rgba);
+    }
+    free(pal_buf);
+    free(img_buf);
+}
+
 static void pump_input_and_render(struct w2c_env *env) {
     wasm_rt_memory_t *m = w2c_psz__game_memory(env->game);
     uint16_t keyinput = 0x03ffu; /* Active-low DS buttons bits 0..9 */
@@ -1683,6 +1912,15 @@ static void pump_input_and_render(struct w2c_env *env) {
     env->dbg_play_credits = 0;
 
     if (env->win) {
+        int in_name_input = (env->screen_mode == PSZ_LAYOUT_SINGLE && !env->single_swap &&
+                             env->last_fe_gs == 9 && env->last_fe_page_id == 2);
+        if (in_name_input && !env->text_input_active) {
+            SDL_StartTextInput();
+            env->text_input_active = 1;
+        } else if (!in_name_input && env->text_input_active) {
+            SDL_StopTextInput();
+            env->text_input_active = 0;
+        }
         int pressed_this_frame = 0;
         if (env->touch_latched) {
             /* Release a single-frame latched tap on the following frame */
@@ -1695,6 +1933,13 @@ static void pump_input_and_render(struct w2c_env *env) {
         while (SDL_PollEvent(&ev)) {
             if (ev.type == SDL_QUIT) {
                 env->running = 0;
+            } else if (ev.type == SDL_TEXTINPUT && in_name_input && env->game) {
+                for (const char *tp = ev.text.text; *tp; tp++) {
+                    unsigned char ch = (unsigned char)*tp;
+                    if (ch >= 32 && ch <= 126) {
+                        w2c_psz__game_psz_port_inject_name_key(env->game, (u32)ch);
+                    }
+                }
             } else if (ev.type == SDL_WINDOWEVENT &&
                        (ev.window.event == SDL_WINDOWEVENT_SIZE_CHANGED || ev.window.event == SDL_WINDOWEVENT_RESIZED)) {
                 if (env->screen_mode == PSZ_LAYOUT_SINGLE && env->aspect_mode == PSZ_ASPECT_FIT) {
@@ -1707,6 +1952,22 @@ static void pump_input_and_render(struct w2c_env *env) {
                 if (env->resume_suppress_frames > 0) continue;
                 SDL_Keycode sym = ev.key.keysym.sym;
                 SDL_Keymod mod = ev.key.keysym.mod;
+                if (in_name_input && env->game) {
+                    if (sym == SDLK_BACKSPACE) {
+                        w2c_psz__game_psz_port_inject_name_key(env->game, 8u);
+                        continue;
+                    }
+                    if ((sym == SDLK_RETURN || sym == SDLK_KP_ENTER) && !ev.key.repeat) {
+                        w2c_psz__game_psz_port_inject_name_key(env->game, 13u);
+                        continue;
+                    }
+                    if (sym == SDLK_ESCAPE && !ev.key.repeat) {
+                        w2c_psz__game_psz_port_inject_name_key(env->game, 27u);
+                        continue;
+                    }
+                    /* Let F-keys pass through, suppress normal letter/hotkey shortcuts while typing */
+                    if (sym < SDLK_F1 || sym > SDLK_F12) continue;
+                }
                 if (env->screen_mode == PSZ_LAYOUT_SINGLE && !env->single_swap && env->last_fe_gs == 10 && !ev.key.repeat) {
                     if (sym == SDLK_UP) { env->opt_cursor = (env->opt_cursor + 13) % 14; continue; }
                     if (sym == SDLK_DOWN) { env->opt_cursor = (env->opt_cursor + 1) % 14; continue; }
@@ -1756,7 +2017,7 @@ static void pump_input_and_render(struct w2c_env *env) {
                     update_window_title(env);
                     save_settings_ini(env);
                     HOST_LOG("[host] Frame rate mode -> %d FPS\n", env->fps_mode);
-                } else if (sym == SDLK_m && !(mod & (KMOD_CTRL | KMOD_GUI | KMOD_ALT))) {
+                } else if (sym == SDLK_m && (mod & (KMOD_CTRL | KMOD_ALT))) {
                     env->audio_muted = !env->audio_muted;
                     if (env->audio_dev) SDL_LockAudioDevice(env->audio_dev);
                     g_audio.user_muted = env->audio_muted;
@@ -1839,21 +2100,32 @@ static void pump_input_and_render(struct w2c_env *env) {
             }
         }
         const uint8_t *ks = SDL_GetKeyboardState(NULL);
-        if (ks[SDL_SCANCODE_Z])      keyinput &= ~(1u << 0); /* A */
-        if (ks[SDL_SCANCODE_X])      keyinput &= ~(1u << 1); /* B */
-        if (ks[SDL_SCANCODE_RSHIFT]) keyinput &= ~(1u << 2); /* Select */
-        if (ks[SDL_SCANCODE_RETURN] || ks[SDL_SCANCODE_ESCAPE]) keyinput &= ~(1u << 3); /* Start */
+        int in_free_roam = (env->last_fe_gs == 1 && env->last_fe_hud_id <= 0 && !env->single_swap && !g_mac_shop_ui.active);
+        if (!in_name_input) {
+            if (in_free_roam) {
+                /* Match Action Palette left-to-right [A] [Z] [X] badges: A->Y, Z->B (middle), X->A (right) */
+                if (ks[SDL_SCANCODE_X]) keyinput &= ~(1u << 0); /* DS A (Right octagon) */
+                if (ks[SDL_SCANCODE_Z]) keyinput &= ~(1u << 1); /* DS B (Middle octagon) */
+            } else {
+                /* Menus & dialogs: Z = Confirm (DS A), X = Back/Cancel (DS B) */
+                if (ks[SDL_SCANCODE_Z]) keyinput &= ~(1u << 0); /* DS A (Confirm) */
+                if (ks[SDL_SCANCODE_X]) keyinput &= ~(1u << 1); /* DS B (Cancel) */
+            }
+            if (ks[SDL_SCANCODE_RSHIFT] || (in_free_roam && (ks[SDL_SCANCODE_M] || ks[SDL_SCANCODE_BACKSPACE]))) {
+                keyinput &= ~(1u << 2); /* Select (Live Field Map in gameplay) */
+            }
+            if (ks[SDL_SCANCODE_RETURN] || ks[SDL_SCANCODE_ESCAPE]) keyinput &= ~(1u << 3); /* Start */
+            if (ks[SDL_SCANCODE_W])      keyinput &= ~(1u << 8); /* R (Palette Flip) */
+            if (ks[SDL_SCANCODE_Q])      keyinput &= ~(1u << 9); /* L (Lock-On / Camera Recenter) */
+            if (ks[SDL_SCANCODE_S])      keyxy    &= ~(1u << 10); /* X */
+            if (ks[SDL_SCANCODE_A])      keyxy    &= ~(1u << 11); /* Y */
+        }
         if (ks[SDL_SCANCODE_RIGHT])  keyinput &= ~(1u << 4); /* Right */
         if (ks[SDL_SCANCODE_LEFT])   keyinput &= ~(1u << 5); /* Left */
         if (ks[SDL_SCANCODE_UP])     keyinput &= ~(1u << 6); /* Up */
         if (ks[SDL_SCANCODE_DOWN])   keyinput &= ~(1u << 7); /* Down */
-        if (ks[SDL_SCANCODE_W])      keyinput &= ~(1u << 8); /* R */
-        if (ks[SDL_SCANCODE_Q])      keyinput &= ~(1u << 9); /* L */
-        if (ks[SDL_SCANCODE_S])      keyxy    &= ~(1u << 10); /* X */
-        if (ks[SDL_SCANCODE_A])      keyxy    &= ~(1u << 11); /* Y */
         int alx = 0, aly = 0, arx = 0;
         if (env->pad) {
-            int in_free_roam = (env->last_fe_gs == 1 && env->last_fe_hud_id <= 0 && !env->single_swap && !g_mac_shop_ui.active);
             int btn_south = SDL_GameControllerGetButton(env->pad, SDL_CONTROLLER_BUTTON_A);
             int btn_east  = SDL_GameControllerGetButton(env->pad, SDL_CONTROLLER_BUTTON_B);
             if (in_free_roam) {
@@ -2048,7 +2320,12 @@ static void pump_input_and_render(struct w2c_env *env) {
                     env->opt_cursor = 0;
                     env->opt_exit_frames = 0;
                 }
+                if (fe.gs != 1 && env->hud_hp_card_ready) {
+                    env->hud_hp_card_ready = 0;
+                    psz_set_desktop_status_card_tex(NULL);
+                }
                 env->last_fe_gs = fe.gs;
+                env->last_fe_page_id = fe.page_id;
                 env->last_fe_hud_id = fe.hud_id;
                 g_mac_cur_gs = fe.gs;
             }
@@ -2127,6 +2404,10 @@ static void pump_input_and_render(struct w2c_env *env) {
                     /* Native Single-Screen Message Pack / Quest Notice Dialog (HUD[15/16], #83) */
                     env->rect_bot = r_main;
                     psz_draw_desktop_msg_dialog(env->ren, r_main, env->tex_prompts, plat, env->confirm_south, &fe);
+                } else if (cur_gs == 1 && fe.hud_id == 7) {
+                    /* Native Single-Screen Death / Revive Dialog (HUD[7]) */
+                    env->rect_bot = r_main;
+                    psz_draw_desktop_death_dialog(env->ren, r_main, env->tex_prompts, plat, env->confirm_south, &fe);
                 } else if (cur_gs == 1 && g_mac_shop_ui.active && g_mac_shop_ui.view_mode > 0) {
                     /* Seamless Live-3D In-Game Shop (Weapon/Armor/Item/Photon Collector) */
                     env->rect_bot = r_main;
@@ -2141,6 +2422,26 @@ static void pump_input_and_render(struct w2c_env *env) {
                         PszHintItem hi = { ok_btn, fe.item_count > 0 ? "CONFIRM" : "NEXT" };
                         fe_draw_hint_bar(env->ren, r_main, env->tex_prompts, plat, &hi, 1);
                     }
+                } else if (cur_gs == 1 && (fe.hud_id == 4 || fe.hud_id == 5 || fe.hud_id == 6 || fe.hud_id == 12) && env->game) {
+                    /* Native Mock 2 Single-Screen UI for Items (4), Equip (5), Mags (6), and Save (12) */
+                    PszSubmenuUiState sub_ui;
+                    memset(&sub_ui, 0, sizeof(sub_ui));
+                    u32 sp = w2c_psz__game_psz_port_query_submenu_ui(env->game);
+                    if (sp && (size_t)sp + sizeof(sub_ui) <= m->size) {
+                        memcpy(&sub_ui, m->data + sp, sizeof(sub_ui));
+                    }
+                    if (sub_ui.active) {
+                        psz_draw_desktop_native_submenu(env->ren, r_main, env->tex_prompts, plat,
+                                                        env->confirm_south, &fe, &sub_ui, env->pso_info_page,
+                                                        env->res_scale, env->fps_mode, psz_gpu_active_tag());
+                    } else {
+                        /* Brief 1-2 frame submenu init transition: keep Status Card + Banner + Info Panel clean */
+                        psz_draw_desktop_status_card(env->ren, r_main, &fe);
+                        psz_draw_desktop_info_panel(env->ren, r_main, &fe, env->pso_info_page, 2,
+                                                    env->res_scale, env->fps_mode, env->confirm_south, psz_gpu_active_tag());
+                        psz_draw_start_close_tab(env->ren, r_main);
+                    }
+                    env->rect_bot = r_main;
                 } else if (cur_gs == 1 && fe.hud_id >= 2 && fe.hud_id != 19 && env->tex_eng1_alpha) {
                     /* PSO L-Shaped Start Menu submenus (Items/Equip/Palette/Mags/Techs/Quest/Save):
                      * Draw seamless translucent PSO L-frame + Status Card + Submenu Header +
@@ -2223,15 +2524,83 @@ static void pump_input_and_render(struct w2c_env *env) {
                     draw_single_screen_vn_prompts(env, r_main);
                     story_boss_close(&g_office, env->ren, r_main, &fe, rd16(m->data, DS_IO_BASE + 0x6c));
                 } else {
+                    if (fe.gs == 9 && fe.page_id == 0) {
+                        if (fe.sub_cursor == 0) {
+                            psz_ensure_race_art_textures(env);
+                        } else {
+                            /* Extract clean cropped official Class artwork (y=26..135) with smooth alpha feather at bottom! */
+                            static uint32_t class_art_buf[DS_W * 110];
+                            if (!env->tex_class_art) {
+                                SDL_SetHint(SDL_HINT_RENDER_SCALE_QUALITY, "1");
+                                env->tex_class_art = SDL_CreateTexture(env->ren, SDL_PIXELFORMAT_ARGB8888,
+                                                                       SDL_TEXTUREACCESS_STREAMING, DS_W, 110);
+                                if (env->tex_class_art) SDL_SetTextureBlendMode(env->tex_class_art, SDL_BLENDMODE_BLEND);
+                                SDL_SetHint(SDL_HINT_RENDER_SCALE_QUALITY, "0");
+                            }
+                            if (env->tex_class_art) {
+                                for (int y = 0; y < 110; y++) {
+                                    const uint32_t *src = env->fb_top + (26 + y) * DS_W;
+                                    uint32_t *dst = class_art_buf + y * DS_W;
+                                    uint32_t alpha = (y >= 94) ? (uint32_t)(((110 - y) * 255) / 16) : 255u;
+                                    for (int x = 0; x < DS_W; x++) {
+                                        uint32_t p = src[x];
+                                        if (psz_is_ds_magenta_key(p)) {
+                                            dst[x] = 0x00f2f8feu;
+                                        } else {
+                                            dst[x] = (alpha << 24) | (p & 0x00ffffffu);
+                                        }
+                                    }
+                                }
+                                SDL_UpdateTexture(env->tex_class_art, NULL, class_art_buf, DS_W * (int)sizeof(uint32_t));
+                            }
+                        }
+                    }
                     int fe_mode = psz_draw_single_screen_frontend(env->ren, r_main, env->tex_eng1_alpha,
+                                                                  env->tex_race_art, env->tex_class_art,
                                                                   env->tex_prompts, plat, env->confirm_south, &fe);
                     if (fe_mode == 2 && env->tex_eng1_alpha) {
-                        /* Hybrid frontend screen (e.g. Name Entry keyboard): transparent DS sub-screen below banner */
-                        SDL_Rect r_sub = fit_aspect_rect(ww, wh, DS_W, DS_H);
-                        env->rect_bot = r_sub;
+                        /* Hybrid frontend screen (e.g. Name Entry keyboard):
+                         * On GS 9 Page 2, crop out DS top/bottom grey bars (y=12..165) and frame the keyboard
+                         * cleanly inside a Mock 1 chamfered PSZ window while keeping mouse-touch 1:1! */
                         render_ds_sub_transparent(m->data, env->fb_bot);
                         SDL_UpdateTexture(env->tex_eng1_alpha, NULL, env->fb_bot, DS_W * (int)sizeof(uint32_t));
-                        SDL_RenderCopy(env->ren, env->tex_eng1_alpha, NULL, &r_sub);
+                        if (cur_gs == 9 && fe.page_id == 2) {
+                            const int ky0 = 8, kh = 158;
+                            int avail_top = r_main.y + ((r_main.h >= 620) ? 62 : 48);
+                            int avail_bot = r_main.y + r_main.h - 60;
+                            int avail_h = avail_bot - avail_top;
+                            int avail_w = (r_main.w * 78) / 100;
+                            if (avail_h < 180) avail_h = 180;
+                            int pad_x = 18, pad_top = 44, pad_bot = 14;
+                            int max_kw = avail_w - pad_x * 2;
+                            int max_kh = avail_h - pad_top - pad_bot;
+                            int kw = max_kw;
+                            int kdh = (kw * kh) / DS_W;
+                            if (kdh > max_kh) {
+                                kdh = max_kh;
+                                kw = (kdh * DS_W) / kh;
+                            }
+                            int win_w = kw + pad_x * 2;
+                            int win_h = kdh + pad_top + pad_bot;
+                            int win_x = r_main.x + (r_main.w - win_w) / 2;
+                            int win_y = avail_top + (avail_h - win_h) / 2;
+                            int ktsc = (r_main.h >= 620) ? 2 : 1;
+                            fe_draw_psz_window(env->ren, win_x, win_y, win_w, win_h, ktsc, "ENTER CHARACTER NAME");
+                            SDL_Rect src_kb = { 0, ky0, DS_W, kh };
+                            SDL_Rect dst_kb = { win_x + pad_x, win_y + pad_top, kw, kdh };
+                            SDL_RenderCopy(env->ren, env->tex_eng1_alpha, &src_kb, &dst_kb);
+                            /* Map virtual 256x192 touch bounds so mouse clicks hit exact DS keyboard keys */
+                            env->rect_bot = (SDL_Rect){
+                                dst_kb.x,
+                                dst_kb.y - (ky0 * dst_kb.h) / kh,
+                                dst_kb.w,
+                                (DS_H * dst_kb.h) / kh
+                            };
+                        } else {
+                            SDL_Rect r_sub = fit_aspect_rect(ww, wh, DS_W, DS_H);
+                            env->rect_bot = r_sub;
+                            SDL_RenderCopy(env->ren, env->tex_eng1_alpha, NULL, &r_sub);
+                        }
                     } else if (fe_mode == 1) {
                         env->rect_bot = r_main;
                     } else if (cur_gs >= 0 && cur_gs != 1 && cur_gs != 8 && cur_gs != 12 && cur_gs != 14 && swap_lcd && env->tex_eng1_alpha) {
@@ -2266,8 +2635,42 @@ static void pump_input_and_render(struct w2c_env *env) {
                             SDL_Rect src_rad = { 128, 96, 98, 96 };
                             SDL_Rect dst_rad = { r_main.x + r_main.w - rw - pad, r_main.y + pad, rw, rh };
 
-                            /* Top-left Player Status Card: native HD SVG skin when live stats ready */
-                            if (fe.play_max_hp > 0) {
+                            /* Capture crisp nearest-neighbor 128x58 authentic DS pixel-art Status Card (HP/PP/PB).
+                             * Guard against Engine 1 fade-to-white/black transition frames when opening the Start Menu! */
+                            if ((rd16(m->data, DS_IO_BASE + 0x106cu) & 0x1fu) == 0u) {
+                                static uint32_t hp_card_buf[128 * 58];
+                                int bright_px = 0, dark_px = 0;
+                                for (int cy = 0; cy < 58; cy++) {
+                                    const uint32_t *srow = hud_masked + (2 + cy) * DS_W;
+                                    uint32_t *drow = hp_card_buf + cy * 128;
+                                    for (int cx = 0; cx < 128; cx++) {
+                                        uint32_t p = srow[cx];
+                                        drow[cx] = p;
+                                        if ((p >> 24) > 200u) {
+                                            uint32_t lum = ((p >> 16) & 0xffu) + ((p >> 8) & 0xffu) + (p & 0xffu);
+                                            if (lum > 460u) bright_px++;
+                                            else if (lum < 160u) dark_px++;
+                                        }
+                                    }
+                                }
+                                if (bright_px > 400 && dark_px > 350) {
+                                    if (!env->tex_hud_hp_card) {
+                                        SDL_SetHint(SDL_HINT_RENDER_SCALE_QUALITY, "0");
+                                        env->tex_hud_hp_card = SDL_CreateTexture(env->ren, SDL_PIXELFORMAT_ARGB8888,
+                                                                                 SDL_TEXTUREACCESS_STREAMING, 128, 58);
+                                        if (env->tex_hud_hp_card) {
+                                            SDL_SetTextureBlendMode(env->tex_hud_hp_card, SDL_BLENDMODE_BLEND);
+                                        }
+                                    }
+                                    if (env->tex_hud_hp_card) {
+                                        SDL_UpdateTexture(env->tex_hud_hp_card, NULL, hp_card_buf, 128 * (int)sizeof(uint32_t));
+                                        env->hud_hp_card_ready = 1;
+                                        psz_set_desktop_status_card_tex(env->tex_hud_hp_card);
+                                    }
+                                }
+                            }
+                            /* Top-left Player Status Card: authentic crisp DS pixel-art card (exact same slot in HUD & Start Menu!) */
+                            if (env->hud_hp_card_ready || fe.play_max_hp > 0) {
                                 psz_draw_desktop_status_card(env->ren, r_main, &fe);
                             } else {
                                 SDL_RenderCopy(env->ren, env->tex_eng1_alpha, &src_hp, &dst_hp);
@@ -2276,6 +2679,9 @@ static void pump_input_and_render(struct w2c_env *env) {
                             if (!fm_live.visible) {
                                 /* Top-right Room Radar already carries its authentic mirrored DS metallic frame (#90) */
                                 SDL_RenderCopy(env->ren, env->tex_eng1_alpha, &src_rad, &dst_rad);
+                                if (env->hud_prompts) {
+                                    psz_draw_desktop_radar_badge(env->ren, dst_rad, env->tex_prompts, plat);
+                                }
                             }
                             /* Native Party Member HP Bars (Kai, Sarisa, Ogi, Reve, Co-op allies) */
                             psz_draw_desktop_party_hud(env->ren, r_main, &fe);
@@ -2360,9 +2766,23 @@ static void pump_input_and_render(struct w2c_env *env) {
                                      168, 232, 255, 255, ftxt);
                 }
             }
+            if (env->save_frame_num > 0 && env->frame_count + 1 == (uint64_t)env->save_frame_num && env->ren) {
+                uint8_t *rgb = (uint8_t *)malloc((size_t)ww * (size_t)wh * 3u);
+                if (rgb && SDL_RenderReadPixels(env->ren, NULL, SDL_PIXELFORMAT_RGB24, rgb, ww * 3) == 0) {
+                    FILE *pf = fopen(env->save_frame_path, "wb");
+                    if (pf) {
+                        fprintf(pf, "P6\n%d %d\n255\n", ww, wh);
+                        fwrite(rgb, 1, (size_t)ww * (size_t)wh * 3u, pf);
+                        fclose(pf);
+                        fprintf(stderr, "[host] Saved composited SDL frame %llu (%dx%d) -> %s\n",
+                                (unsigned long long)(env->frame_count + 1), ww, wh, env->save_frame_path);
+                    }
+                }
+                free(rgb);
+            }
             SDL_RenderPresent(env->ren);
         }
-        if (env->save_frame_num > 0 && env->frame_count + 1 == (uint64_t)env->save_frame_num) {
+        if (!env->ren && env->save_frame_num > 0 && env->frame_count + 1 == (uint64_t)env->save_frame_num) {
             FILE *pf = fopen(env->save_frame_path, "wb");
             if (pf) {
                 int bw = env_compute_base_w(env);
@@ -3902,6 +4322,8 @@ int psz_app_main(int argc, char **argv) {
         } else if (strcmp(argv[i], "--headless") == 0 && i + 1 < argc) {
             headless = 1;
             env.headless_frames = atoi(argv[++i]);
+        } else if (strcmp(argv[i], "--max-frames") == 0 && i + 1 < argc) {
+            env.headless_frames = atoi(argv[++i]);
         } else if (strcmp(argv[i], "--data") == 0 && i + 1 < argc) {
             snprintf(cli_data_dir, sizeof(cli_data_dir), "%s", argv[++i]);
         } else if (strcmp(argv[i], "--save-path") == 0 && i + 1 < argc) {
@@ -4327,7 +4749,15 @@ int psz_app_main(int argc, char **argv) {
         }
         psz_audio_shutdown_state();
         if (env.pad) SDL_GameControllerClose(env.pad);
-        if (env.tex_eng0) SDL_DestroyTexture(env.tex_eng0);
+        if (env.tex_hud_hp_card) {
+        psz_set_desktop_status_card_tex(NULL);
+        SDL_DestroyTexture(env.tex_hud_hp_card);
+    }
+    for (int ri = 0; ri < 3; ri++) {
+        if (env.tex_race_art[ri]) SDL_DestroyTexture(env.tex_race_art[ri]);
+    }
+    if (env.tex_class_art) SDL_DestroyTexture(env.tex_class_art);
+    if (env.tex_eng0) SDL_DestroyTexture(env.tex_eng0);
         if (env.tex_eng1) SDL_DestroyTexture(env.tex_eng1);
         if (env.ren) SDL_DestroyRenderer(env.ren);
         if (env.win) SDL_DestroyWindow(env.win);
@@ -4437,6 +4867,14 @@ int psz_app_main(int argc, char **argv) {
         }
     }
     office_free(&g_office.scene);
+    if (env.tex_hud_hp_card) {
+        psz_set_desktop_status_card_tex(NULL);
+        SDL_DestroyTexture(env.tex_hud_hp_card);
+    }
+    for (int ri = 0; ri < 3; ri++) {
+        if (env.tex_race_art[ri]) SDL_DestroyTexture(env.tex_race_art[ri]);
+    }
+    if (env.tex_class_art) SDL_DestroyTexture(env.tex_class_art);
     if (env.tex_eng0) SDL_DestroyTexture(env.tex_eng0);
     if (env.tex_eng1) SDL_DestroyTexture(env.tex_eng1);
     if (env.tex_eng1_alpha) SDL_DestroyTexture(env.tex_eng1_alpha);
