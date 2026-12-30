@@ -1663,6 +1663,48 @@ static void sub_fill_mag_stats(PszSubmenuUiState *out, const u8 *mag, const u8 *
     sub_add_stat(out, "Feed Status", FUN_020a8b1c(mag) ? "Ready" : "Full", FUN_020a8b1c(mag) ? 1 : 0);
 }
 
+extern int   FUN_0208b604(void *, void *);
+extern int   FUN_0208b670(void *, void *);
+extern int   FUN_0208b6b0(void *, void *);
+extern int   FUN_0208b99c(void *, void *);
+extern int   FUN_0208b7d0(void *, void *);
+extern int   FUN_0208b21c(void *, int, int);
+extern void *FUN_02088c7c(void);
+extern int   FUN_020848d0(int, int);
+
+/* Populate exact original DS row item icon (FUN_0208b6b0/670 fortified red or FUN_0208b604 normal)
+ * and left status badge (1 = blue [E] equipped, 2 = red [X] cannot equip/use). */
+static void sub_fill_row_item_icon(PszSubmenuRow *r, const u8 *item, int is_equipped, int check_usable) {
+    if (!r) return;
+    r->icon_bank = 255u;
+    r->icon_spr = 0u;
+    r->status_badge = is_equipped ? 1u : 0u;
+    if (!item) return;
+
+    if (FUN_0208b6b0((void *)0, (void *)item) == 1) {
+        int ic = FUN_0208b670((void *)0, (void *)item);
+        if (ic >= 56 && ic <= 59) {
+            r->icon_bank = 1u;
+            r->icon_spr  = (u8)(ic - 56);
+        }
+    } else {
+        u8 hdr[4];
+        hdr[0] = item[0]; hdr[1] = item[1]; hdr[2] = item[2]; hdr[3] = item[3];
+        int ic = FUN_0208b604((void *)0, hdr);
+        if (ic >= 0x20 && ic <= 0x28) {
+            r->icon_bank = 0u;
+            r->icon_spr  = (u8)(ic - 0x20);
+        }
+    }
+
+    if (!is_equipped && check_usable && FUN_0203a1fc((void *)item) == 0) {
+        void *imgr = FUN_02088c7c();
+        if (!FUN_0208b99c((void *)0, (void *)item) || (imgr && FUN_0208b7d0(imgr, (void *)item) == 0)) {
+            r->status_badge = 2u;
+        }
+    }
+}
+
 static void sub_fill_item_detail(PszSubmenuUiState *out, const u8 *ent, u8 *sm, void *stat_ctx, int cmp_unit_slot) {
     char nbuf[36];
     const char *desc;
@@ -1670,6 +1712,26 @@ static void sub_fill_item_detail(PszSubmenuUiState *out, const u8 *ent, u8 *sm, 
 
     out->detail_valid = 1;
     out->detail_rarity = sub_item_rarity(ent);
+    out->detail_class_mask = 0u;
+    out->detail_player_cls_grp = -1;
+    if (sm && FUN_02087138(sm) != 0) {
+        char *p = (char *)FUN_020870c4(sm);
+        if (p) out->detail_player_cls_grp = FUN_020848d0((s8)p[32], (s8)p[34]);
+        if (ent[0] == 0u && ent[1] != 0x11u) {
+            u8 *wd = (u8 *)FUN_02084568(ent);
+            if (wd) out->detail_class_mask = ((*(const u32 *)wd) >> 20) & 0x7fu;
+        } else if (ent[0] == 1u) {
+            u8 *ad = (u8 *)FUN_020845a8(ent);
+            if (ad) out->detail_class_mask = ((u32)(*(const u16 *)(ad + 14)) >> 2) & 0x7fu;
+        } else if (ent[0] == 3u && ent[1] == 1u) {
+            u32 m = 0u;
+            int ci;
+            for (ci = 0; ci < 7; ci++) {
+                if (FUN_0208b21c((void *)0, (int)ent[2], ci)) m |= (1u << ci);
+            }
+            out->detail_class_mask = m;
+        }
+    }
     nbuf[0] = '\0';
     if (FUN_0209ca8c(nbuf, ent) == 1) {
         sub_copy_clean(out->detail_name, (int)sizeof(out->detail_name), nbuf);
@@ -2033,10 +2095,12 @@ u32 psz_port_query_submenu_ui(void) {
                 r->category = ent[0];
                 s32 bidx = *(s32 *)(ent + 0x10);
                 r->equipped = (u8)sub_bag_idx_equipped(sm, bidx);
+                sub_fill_row_item_icon(r, ent, r->equipped, 0);
                 u32 grind = ((*(const u32 *)(ent + 4)) >> 25) & 0x7fu;
-                int p = 0;
-                if (grind > 0u) { p = sub_app_str(r->right_tag, 16, p, "+"); p = sub_app_int(r->right_tag, 16, p, (s32)grind); }
-                if (r->equipped) { if (p > 0) p = sub_app_str(r->right_tag, 16, p, " "); sub_app_str(r->right_tag, 16, p, "[E]"); }
+                if (grind > 0u) {
+                    int p = sub_app_str(r->right_tag, 16, 0, "+");
+                    sub_app_int(r->right_tag, 16, p, (s32)grind);
+                }
             }
             if (cnt > 0) {
                 u8 *sel_ent = g_ov004_mem + (0x02195f90u - 0x0211e640u) + sel * 0x14;
@@ -2071,20 +2135,19 @@ u32 psz_port_query_submenu_ui(void) {
                 r->category = ent[0];
                 s32 bidx = *(s32 *)(ent + 0x10);
                 r->equipped = (u8)sub_bag_idx_equipped(sm, bidx);
+                sub_fill_row_item_icon(r, ent, r->equipped, 1);
                 if (FUN_02084900(ent) != 0) {
                     int p = sub_app_str(r->right_tag, 16, 0, "x");
                     sub_app_int(r->right_tag, 16, p, (s32)FUN_020849d4(ent));
                 } else if (ent[0] == 0u && ent[1] == 0x11u) {
                     int p = sub_app_str(r->right_tag, 16, 0, "Lv ");
-                    p = sub_app_int(r->right_tag, 16, p, FUN_0208a094(ent));
-                    if (r->equipped) sub_app_str(r->right_tag, 16, p, " [E]");
-                } else {
-                    int p = 0;
-                    if (ent[0] == 0u || ent[0] == 1u) {
-                        u32 grind = ((*(const u32 *)(ent + 4)) >> 25) & 0x7fu;
-                        if (grind > 0u) { p = sub_app_str(r->right_tag, 16, p, "+"); p = sub_app_int(r->right_tag, 16, p, (s32)grind); }
+                    sub_app_int(r->right_tag, 16, p, FUN_0208a094(ent));
+                } else if (ent[0] == 0u || ent[0] == 1u) {
+                    u32 grind = ((*(const u32 *)(ent + 4)) >> 25) & 0x7fu;
+                    if (grind > 0u) {
+                        int p = sub_app_str(r->right_tag, 16, 0, "+");
+                        sub_app_int(r->right_tag, 16, p, (s32)grind);
                     }
-                    if (r->equipped) { if (p > 0) p = sub_app_str(r->right_tag, 16, p, " "); sub_app_str(r->right_tag, 16, p, "[E]"); }
                 }
             }
             if (cnt > 0) {
@@ -2170,6 +2233,7 @@ u32 psz_port_query_submenu_ui(void) {
                     char nb[36]; nb[0] = '\0';
                     if (FUN_0209ca8c(nb, ent) == 1) sub_copy_clean(r->name, 32, nb);
                     r->category = ent[0];
+                    sub_fill_row_item_icon(r, ent, 0, 1);
                     if (ent[0] == 0u && ent[1] == 0x11u) {
                         int p = sub_app_str(r->right_tag, 16, 0, "Lv ");
                         sub_app_int(r->right_tag, 16, p, FUN_0208a094(ent));
@@ -2218,10 +2282,20 @@ u32 psz_port_query_submenu_ui(void) {
                     if (FUN_0209ca8c(nb, ent) == 1) sub_copy_clean(r->name, 32, nb);
                     r->category = ent[0];
                     r->equipped = 1;
+                    sub_fill_row_item_icon(r, ent, 1, 0);
                     sub_copy_clean(r->right_tag, 16, sk);
                 } else {
+                    /* Match retail FUN_overlay_4__0212452c: empty slots still show slot category icon! */
+                    u8 synth[16];
+                    int k;
+                    for (k = 0; k < 16; k++) synth[k] = 0u;
+                    if (kind == 0u)      { synth[0] = 0u; synth[1] = 1u; }
+                    else if (kind == 1u) { synth[0] = 1u; }
+                    else if (kind == 6u) { synth[0] = 0u; synth[1] = 0x11u; }
+                    else                 { synth[0] = 2u; }
                     sub_copy_clean(r->name, 32, "---");
                     sub_copy_clean(r->right_tag, 16, sk);
+                    sub_fill_row_item_icon(r, synth, 0, 0);
                     r->dim = 1;
                 }
             }
@@ -2278,11 +2352,10 @@ u32 psz_port_query_submenu_ui(void) {
                 if (FUN_0209ca8c(nb, ent) == 1) sub_copy_clean(r->name, 32, nb);
                 r->category = ent[0];
                 r->dim = (*(s32 *)(ent + 0x14) == 1) ? 1u : 0u;
+                sub_fill_row_item_icon(r, ent, r->dim, 0);
                 if (FUN_02084900(ent) != 0) {
                     int p = sub_app_str(r->right_tag, 16, 0, "x");
                     sub_app_int(r->right_tag, 16, p, (s32)FUN_020849d4(ent));
-                } else if (r->dim) {
-                    sub_copy_clean(r->right_tag, 16, "[E]");
                 }
             }
             /* Show active Mag's stats + feed preview deltas from hovered item! */
@@ -2321,9 +2394,9 @@ u32 psz_port_query_submenu_ui(void) {
                 char nb[36]; nb[0] = '\0';
                 if (FUN_0209ca8c(nb, ent) == 1) sub_copy_clean(r->name, 32, nb);
                 r->equipped = (*(s32 *)(ent + 0x14) != 0) ? 1u : 0u;
+                sub_fill_row_item_icon(r, ent, r->equipped, 0);
                 int p = sub_app_str(r->right_tag, 16, 0, "Lv ");
-                p = sub_app_int(r->right_tag, 16, p, FUN_0208a094(ent));
-                if (r->equipped) sub_app_str(r->right_tag, 16, p, " [E]");
+                sub_app_int(r->right_tag, 16, p, FUN_0208a094(ent));
             }
             if (cnt > 0) {
                 u8 *sel_mag = mags_base + sel * 0x18;

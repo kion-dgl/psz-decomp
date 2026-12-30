@@ -42,6 +42,8 @@ void psz_vita_log(const char *msg);
 #include "vita_ws.h"
 #include "psz_field_map.h"
 #include "psz_shop_state.h"
+#include "psz_submenu_state.h"
+#include "psz_rom_icons.h"
 
 #define VITA_W      960
 #define VITA_H      544
@@ -118,6 +120,7 @@ static int      g_pso_info_page = 0;
 static PszFrontendUiState g_fe;
 static PszFieldMapState   g_fmap;
 static PszShopUiState     g_shop_ui;
+static PszSubmenuUiState  g_sub_ui;
 
 static uint64_t  g_last_present_us = 0;
 static uint32_t  g_render_us_avg   = 0;
@@ -883,28 +886,36 @@ static void render_vita_scene_gxm(const uint8_t *mem, int scene_mode, uint32_t s
     }
 
     if (scene_mode == PSZ_SCENE_STUDIO_ART) {
-        /* Select Race / Select Class: Icy-blue studio + crisp native GPU 3D art + 2D text at (436, 92, 512, 336) */
+        /* Select Race (panoramic 2D art in overlay) vs Select Class (3D class art inside right showcase card) */
         ensure_studio_bg_tex(slot, 0);
-        uint32_t bd_abgr = rgb555_to_abgr8888(rd16(mem, DS_PAL_BASE));
-        uint8_t br = (uint8_t)(bd_abgr & 0xffu), bg = (uint8_t)((bd_abgr >> 8) & 0xffu), bb = (uint8_t)((bd_abgr >> 16) & 0xffu);
-        render_ds_screen_layers(mem, 0, g_gxm.e0_frt_px[slot], 0x0eu, 1, 0, 4u);
-        for (int i = 0; i < DS_W * DS_H; i++) {
-            uint32_t p = g_gxm.e0_frt_px[slot][i];
-            if (p && psz_is_ds_magenta_key(argb_to_rgba(p))) g_gxm.e0_frt_px[slot][i] = 0u;
-        }
         gxm_begin_frame(0.75f, 0.85f, 0.93f, 1.0f);
         gxm_push_2d_quad(&g_gxm.bg_tex[slot], 0, 0, 0, (float)VITA_W, (float)VITA_H,
                          0.0f, 0.0f, 340.0f / 344.0f, 1.0f, 0xffffffffu);
-        if (!psz_is_ds_magenta_key(argb_to_rgba(bd_abgr))) {
-            fb_fill_rect(NULL, 436, 92, 512, 336, br, bg, bb, 255);
+        if (!(g_fe.gs == 9 && g_fe.page_id == 0 && g_fe.sub_cursor == 0)) {
+            /* Class Select: clip exact 256x110 (y=24..134) artwork into right showcase frame (326, 92, 596, 256) */
+            const int ax = 326, ay = 92, aw = 596, ah = 256;
+            const float sc = (float)aw / 256.0f; /* 2.328125 */
+            const float full_h = 192.0f * sc;
+            const float y0_full = (float)ay - 24.0f * sc;
+            uint32_t bd_abgr = rgb555_to_abgr8888(rd16(mem, DS_PAL_BASE));
+            uint8_t br = (uint8_t)(bd_abgr & 0xffu), bg = (uint8_t)((bd_abgr >> 8) & 0xffu), bb = (uint8_t)((bd_abgr >> 16) & 0xffu);
+            render_ds_screen_layers(mem, 0, g_gxm.e0_frt_px[slot], 0x0eu, 1, 0, 4u);
+            for (int i = 0; i < DS_W * DS_H; i++) {
+                uint32_t p = g_gxm.e0_frt_px[slot][i];
+                if (p && psz_is_ds_magenta_key(argb_to_rgba(p))) g_gxm.e0_frt_px[slot][i] = 0u;
+            }
+            if (!psz_is_ds_magenta_key(argb_to_rgba(bd_abgr))) {
+                fb_fill_rect(NULL, ax, ay, aw, ah, br, bg, bb, 255);
+            } else {
+                fb_fill_rect(NULL, ax, ay, aw, ah, 232, 242, 252, 255);
+            }
+            if (has_3d) {
+                gxm_draw_3d_scene((float)ax + (float)aw * 0.5f, (float)aw * 0.5f * (340.0f / 256.0f),
+                                  y0_full + full_h * 0.5f, -full_h * 0.5f,
+                                  1, (uint32_t)ax, (uint32_t)ay, (uint32_t)(ax + aw - 1), (uint32_t)(ay + ah - 1));
+            }
+            gxm_blit_256(&g_gxm.e0_frt_tex[slot], 1, 0, 24, DS_W, 110, ax, ay, aw, ah);
         }
-        if (has_3d) {
-            /* Map DS 256x192 -> 2x integer (512x384) positioned at (436, 44), clipped to y=24..191 -> (436, 92..427) */
-            gxm_draw_3d_scene(436.0f + 256.0f, 256.0f * (340.0f / 256.0f),
-                              44.0f + 192.0f, -192.0f,
-                              1, 436u, 92u, 436u + 512u - 1u, 92u + 336u - 1u);
-        }
-        gxm_blit_256(&g_gxm.e0_frt_tex[slot], 1, 0, 24, DS_W, DS_H - 24, 436, 92, DS_W * 2, (DS_H - 24) * 2);
         return;
     }
 
@@ -1148,10 +1159,474 @@ static const char *kClassNames[14] = {
     "HUMAR","HUMARL","RAMAR","RAMARL","FOMAR","FOMARL",
     "HUNEWM","HUNEWEARL","FONEWM","FONEWEARL","HUCAST","HUCASEAL","RACAST","RACASEAL"
 };
+static const char *kClassArch[14] = {
+    "MALE HUNTER","FEMALE HUNTER","MALE RANGER","FEMALE RANGER","MALE FORCE","FEMALE FORCE",
+    "MALE HUNTER","FEMALE HUNTER","MALE FORCE","FEMALE FORCE",
+    "MALE HUNTER","FEMALE HUNTER","MALE RANGER","FEMALE RANGER"
+};
 static const char *kRaceNames[3] = { "HUMAN", "CAST", "NEWMAN" };
+static const char *kRaceDsDesc[3] = {
+    "THE ORIGINAL RACE, AND THE MOST NUMEROUS. WELL-BALANCED AND SUITED FOR BEGINNERS.",
+    "ARTIFICIAL LIFE FORMS. CAN USE TRAPS. SUITED FOR INTERMEDIATE PLAYERS.",
+    "A LUNAR RACE SKILLED WITH TECHNIQUES, BUT WITH LOW DEFENSE AND HP. FOR ADVANCED PLAYERS."
+};
+static const char *kClassDsDesc[14] = {
+    "WELL-BALANCED, AND MOST SKILLED WITH STRIKING WEAPONS. CAN USE TECHNIQUES AS WELL.",
+    "LESS POWERFUL THAN THE HUMAR, BUT MORE ACCURATE. WELL-ROUNDED, AND CAN USE TECHNIQUES AS WELL.",
+    "EXCELS AT ACCURATE RANGED ATTACKS. CAN ALSO USE SOME TECHNIQUES.",
+    "SKILLED WITH RANGED WEAPONS, AND HAS HIGH ACCURACY. CAN ALSO USE SOME TECHNIQUES.",
+    "CAN USE ALL TECHNIQUES, TO GREAT EFFECT. MORE ADVANCED FOMARS CAN ALSO USE MELEE ATTACKS.",
+    "UNSUITED FOR MELEE COMBAT, BUT HAS UNRIVALED POWER WITH TECHNIQUES.",
+    "CAN FIGHT AT ANY RANGE, WITH POWERFUL TECHNIQUES AND HIGH EVASION. BUT HP AND ATTACK POWER ARE LOW.",
+    "HAS HIGHER EVASION THAN ANY OTHER CLASS, AND CAN BALANCE MELEE COMBAT AND TECHNIQUES.",
+    "HAS LOW DEFENSE, BUT CAN USE ALL TECHNIQUES WITH EXTREME EFFECTIVENESS.",
+    "UNSUITED TO MELEE COMBAT DUE TO LOW DEFENSE, BUT IS UNRIVALED IN POWER WITH TECHNIQUES.",
+    "A MELEE SPECIALIST WITH THE HIGHEST HP AND ATTACK POWER. CANNOT USE TECHNIQUES.",
+    "WELL-SUITED FOR MELEE COMBAT, WITH TOP-LEVEL ATTACK POWER AND DEFENSE. CANNOT USE TECHNIQUES.",
+    "ACCURATE FROM AFAR, AND BALANCED FOR OFFENSE AND DEFENSE. CANNOT USE TECHNIQUES.",
+    "A RANGED FIGHTER WITH HIGHER ACCURACY THAN ANY OTHER CLASS. CANNOT USE TECHNIQUES."
+};
 static const int   kRaceClasses[3][6] = {
     {0,1,2,3,4,5}, {10,11,12,13,-1,-1}, {6,7,8,9,-1,-1}
 };
+
+static uint8_t *vita_rom_read_file(void *ctx, const char *rel_path, size_t *out_len) {
+    struct w2c_env *env = (struct w2c_env *)ctx;
+    if (out_len) *out_len = 0;
+    if (!env || env->rom_fd < 0 || !rel_path) return NULL;
+    int fid = nds_fnt_find_file_id(env, rel_path);
+    if (fid < 0) return NULL;
+    uint32_t off = 0, len = 0;
+    if (!rom_fid_bounds(env, (uint32_t)fid, &off, &len) || len == 0) return NULL;
+    uint8_t *buf = (uint8_t *)malloc(len);
+    if (!buf) return NULL;
+    int got = vita_rom_read(env, off, buf, len);
+    if (got <= 0) { free(buf); return NULL; }
+    if (out_len) *out_len = (size_t)got;
+    return buf;
+}
+
+static void vita_ensure_menu_icons(void) {
+    if (g_gxm.menu_icons_ready != 0 || !g_gxm.inited) return;
+    int w = 0, h = 0;
+    uint32_t *px = psz_rom_decode_menu_icons(vita_rom_read_file, &g_env, &w, &h);
+    if (px && w == 432 && h == 16) {
+        psz_rom_argb_to_abgr(px, (size_t)(w * h));
+        memcpy(g_gxm.menu_icons_px, px, (size_t)(w * h) * sizeof(uint32_t));
+        g_gxm.menu_icons_ready = 1;
+    } else {
+        g_gxm.menu_icons_ready = -1;
+    }
+    free(px);
+}
+
+static void vita_ensure_act_icons(int bank) {
+    if (bank < 0 || bank > 1 || g_gxm.act_icons_cells[bank] != 0 || !g_gxm.inited) return;
+    int w = 0, h = 0;
+    uint32_t *px = psz_rom_decode_act_icons(vita_rom_read_file, &g_env, bank, &w, &h);
+    if (px && w >= 24 && h == 24) {
+        int cells = w / 24;
+        if (cells > 64) cells = 64;
+        int copy_w = cells * 24;
+        psz_rom_argb_to_abgr(px, (size_t)(w * h));
+        for (int y = 0; y < 24; y++) {
+            memcpy(g_gxm.act_icons_px[bank] + y * 1536, px + y * w, (size_t)copy_w * sizeof(uint32_t));
+        }
+        g_gxm.act_icons_cells[bank] = cells;
+    } else {
+        g_gxm.act_icons_cells[bank] = -1;
+    }
+    free(px);
+}
+
+static void vita_ensure_race_art(void) {
+    if (g_gxm.race_art_ready != 0 || !g_gxm.inited) return;
+    uint32_t *art[3] = { NULL, NULL, NULL };
+    if (psz_rom_decode_race_art(vita_rom_read_file, &g_env, art)) {
+        for (int r = 0; r < 3; r++) {
+            if (!art[r]) continue;
+            psz_rom_argb_to_abgr(art[r], 252u * 116u);
+            for (int y = 0; y < 116; y++) {
+                memcpy(g_gxm.race_art_px[r] + y * 256, art[r] + y * 252, 252u * sizeof(uint32_t));
+            }
+            free(art[r]);
+        }
+        g_gxm.race_art_ready = 1;
+    } else {
+        g_gxm.race_art_ready = -1;
+    }
+}
+
+static void vita_draw_menu_icon(int slot, int dx, int dy, int dw, int dh) {
+    vita_ensure_menu_icons();
+    if (g_gxm.menu_icons_ready <= 0 || slot < 0 || slot >= 27) return;
+    float u0 = (float)(slot * 16) / 432.0f;
+    float u1 = (float)((slot + 1) * 16) / 432.0f;
+    gxm_push_2d_quad(&g_gxm.menu_icons_tex, 1, (float)dx, (float)dy, (float)dw, (float)dh,
+                     u0, 0.0f, u1, 1.0f, 0xffffffffu);
+}
+
+static void vita_draw_act_icon(int bank, int spr, int dx, int dy, int dw, int dh) {
+    if (bank < 0 || bank > 1) return;
+    vita_ensure_act_icons(bank);
+    if (g_gxm.act_icons_cells[bank] <= 0 || spr < 0 || spr >= g_gxm.act_icons_cells[bank]) return;
+    float u0 = (float)(spr * 24) / 1536.0f;
+    float u1 = (float)((spr + 1) * 24) / 1536.0f;
+    gxm_push_2d_quad(&g_gxm.act_icons_tex[bank], 1, (float)dx, (float)dy, (float)dw, (float)dh,
+                     u0, 0.0f, u1, 1.0f, 0xffffffffu);
+}
+
+static int vita_draw_wrapped(uint32_t *fb, int x, int y, int max_w, int sc, int line_h, int max_lines,
+                             uint8_t r, uint8_t g, uint8_t b, uint8_t a, const char *txt) {
+    if (!txt || !txt[0] || max_w < 24) return y;
+    int max_ch = max_w / (6 * sc);
+    if (max_ch < 6) max_ch = 6;
+    if (max_ch > 95) max_ch = 95;
+    const char *p = txt;
+    for (int ln = 0; ln < max_lines && *p; ln++) {
+        while (*p == ' ') p++;
+        if (!*p) break;
+        int len = 0, lsp = -1;
+        while (p[len] && p[len] != '\n' && len < max_ch) {
+            if (p[len] == ' ') lsp = len;
+            len++;
+        }
+        int take = len;
+        if (p[len] && p[len] != '\n' && lsp > 0) take = lsp;
+        char lbuf[96];
+        if (take > 95) take = 95;
+        memcpy(lbuf, p, (size_t)take);
+        lbuf[take] = '\0';
+        fb_draw_text(fb, x, y, sc, r, g, b, a, lbuf);
+        y += line_h;
+        p += take;
+        if (*p == '\n' || *p == ' ') p++;
+    }
+    return y;
+}
+
+static void vita_draw_stepper(uint32_t *fb, int active_step, const char *step1_lbl) {
+    const char *lbls[3] = { step1_lbl, "2. CLASS", "3. CUSTOMIZE" };
+    int pw = 148, ph = 22, sep = 18;
+    int tot_w = pw * 3 + sep * 2;
+    int sx = (VITA_W - tot_w) / 2, sy = 12;
+    fb_fill_rect(fb, sx - 8, sy - 4, tot_w + 16, ph + 8, 196, 222, 244, 232);
+    fb_draw_rect(fb, sx - 8, sy - 4, tot_w + 16, ph + 8, 76, 118, 164, 240);
+    int cx = sx;
+    for (int i = 0; i < 3; i++) {
+        int act = (i == active_step);
+        int done = (i < active_step);
+        if (act) {
+            fb_fill_rect(fb, cx, sy, pw, ph, 242, 168, 28, 248);
+            fb_draw_rect(fb, cx, sy, pw, ph, 196, 112, 12, 255);
+        } else if (done) {
+            fb_fill_rect(fb, cx, sy, pw, ph, 236, 246, 255, 240);
+            fb_draw_rect(fb, cx, sy, pw, ph, 112, 152, 192, 230);
+        } else {
+            fb_fill_rect(fb, cx, sy, pw, ph, 196, 218, 238, 210);
+            fb_draw_rect(fb, cx, sy, pw, ph, 124, 158, 192, 210);
+        }
+        int tw = fb_text_width(lbls[i], 1);
+        fb_draw_text(fb, cx + (pw - tw) / 2, sy + 8, 1,
+                     act ? 22 : (done ? 24 : 72),
+                     act ? 24 : (done ? 52 : 102),
+                     act ? 34 : (done ? 86 : 134), 255, lbls[i]);
+        cx += pw;
+        if (i < 2) {
+            fb_draw_text(fb, cx + 6, sy + 8, 1, 48, 76, 112, 255, ">");
+            cx += sep;
+        }
+    }
+}
+
+static void draw_psz_win(uint32_t *fb, int x, int y, int w, int h, const char *title);
+static void draw_psz_pill(uint32_t *fb, int x, int y, int w, int h, int sel,
+                          const char *left, const char *right, const char *sub);
+static void draw_hint_bar(uint32_t *fb, const char *txt);
+static void draw_pso_status_card(uint32_t *fb, const PszFrontendUiState *fe);
+static const char *hud_sub_label(int hud);
+
+static void render_vita_native_submenu(uint32_t *fb, const PszFrontendUiState *fe, const PszSubmenuUiState *sm) {
+    int hud = fe->hud_id;
+    const char *title = sm->title[0] ? sm->title : hud_sub_label(hud);
+    draw_pso_status_card(fb, fe);
+
+    /* Top-right angled header pill */
+    fb_fill_rect(fb, VITA_W - 248, 12, 236, 32, 38, 70, 118, 242);
+    fb_draw_rect(fb, VITA_W - 248, 12, 236, 32, 198, 226, 252, 240);
+    {
+        int tw = fb_text_width(title, 2);
+        fb_draw_text(fb, VITA_W - 130 - tw / 2, 21, 2, 255, 255, 255, 255, title);
+    }
+
+    if (hud == 12) {
+        /* Save Screen */
+        int sx = 240, sy = 120, sw = 480, sh = 304;
+        draw_psz_win(fb, sx, sy, sw, sh, "SAVE GAME");
+        fb_fill_rect(fb, sx + 12, sy + 46, sw - 24, 88, 244, 250, 255, 242);
+        fb_draw_rect(fb, sx + 12, sy + 46, sw - 24, 88, 138, 174, 208, 235);
+        fb_draw_text(fb, sx + 22, sy + 58, 1, 20, 38, 68, 255, sm->save_meta_1[0] ? sm->save_meta_1 : "CHARACTER DATA");
+        if (sm->save_meta_2[0]) fb_draw_text(fb, sx + 22, sy + 80, 1, 52, 84, 122, 255, sm->save_meta_2);
+        if (sm->save_meta_3[0]) fb_draw_text(fb, sx + 22, sy + 102, 1, 66, 98, 136, 255, sm->save_meta_3);
+        vita_draw_wrapped(fb, sx + 20, sy + 146, sw - 40, 1, 15, 2, 20, 38, 68, 255,
+                          sm->popup_msg[0] ? sm->popup_msg : "WOULD YOU LIKE TO SAVE YOUR GAME?");
+        if (sm->popup_mode == 3) {
+            int nbtn = sm->popup_count > 0 && sm->popup_count <= 2 ? sm->popup_count : 2;
+            for (int pi = 0; pi < nbtn; pi++) {
+                const char *plbl = sm->popup_labels[pi][0] ? sm->popup_labels[pi] : (pi == 0 ? "YES" : "NO");
+                draw_psz_pill(fb, sx + 12, sy + 186 + pi * 50, sw - 24, 42, sm->popup_cursor == pi, plbl, "", "");
+            }
+        }
+        draw_hint_bar(fb, "X: CONFIRM   O: BACK");
+        return;
+    }
+
+    if (hud == 3) {
+        /* Action Palette (HUD[3]): 6-slot Set 1/2 bar + 4-col Action List grid + bottom-right detail card */
+        int lx = 12, ly = 100, lw = 382, lh = 398;
+        draw_psz_win(fb, lx, ly, lw, lh, sm->list_title[0] ? sm->list_title : "ACTION PALETTE");
+        int py = ly + 44;
+        fb_draw_text(fb, lx + 12, py, 1, 34, 68, 114, 255, "SET 1");
+        fb_draw_text(fb, lx + 198, py, 1, 168, 92, 14, 255, "SET 2 (HOLD R)");
+        py += 14;
+        for (int si = 0; si < 6; si++) {
+            int sx = lx + 12 + (si % 3) * 58 + (si >= 3 ? 186 : 0);
+            int is_sel = (si == sm->pal_slot_cur);
+            fb_fill_rect(fb, sx, py, 52, 42, is_sel ? 244 : 238, is_sel ? 174 : 248, is_sel ? 34 : 255, 245);
+            fb_draw_rect(fb, sx, py, 52, 42, is_sel ? 196 : 122, is_sel ? 110 : 160, is_sel ? 10 : 198, 255);
+            if (sm->pal_equipped[si].icon_bank <= 1) {
+                vita_draw_act_icon((int)sm->pal_equipped[si].icon_bank, (int)sm->pal_equipped[si].icon_spr, sx + 14, py + 9, 24, 24);
+            }
+        }
+        py += 54;
+        {
+            char lh_buf[40];
+            int pcnt = sm->pal_list_count > 0 ? sm->pal_list_count : 1;
+            snprintf(lh_buf, sizeof(lh_buf), "ACTION LIST (%d/%d)", sm->pal_list_cur + 1, pcnt);
+            fb_draw_text(fb, lx + 12, py, 1, 34, 68, 114, 255, lh_buf);
+        }
+        py += 16;
+        {
+            int cw = 84, ch = 58, cgx = 6, cgy = 8;
+            int start_idx = (sm->pal_list_scroll > 0 ? sm->pal_list_scroll : 0) * 4;
+            int pcnt = sm->pal_list_count > PSZ_PAL_MAX_LIST ? PSZ_PAL_MAX_LIST : sm->pal_list_count;
+            for (int gi = 0; gi < 16; gi++) {
+                int idx = start_idx + gi;
+                int col = gi & 3, row = gi >> 2;
+                int gx = lx + 14 + col * (cw + cgx);
+                int gy = py + row * (ch + cgy);
+                if (gy + ch > ly + lh - 8) break;
+                int is_sel = (sm->pal_in_list && idx == sm->pal_list_cur);
+                fb_fill_rect(fb, gx, gy, cw, ch, is_sel ? 244 : 238, is_sel ? 174 : 248, is_sel ? 34 : 255, idx < pcnt ? 240 : 120);
+                fb_draw_rect(fb, gx, gy, cw, ch, is_sel ? 196 : 138, is_sel ? 110 : 172, is_sel ? 10 : 206, 240);
+                if (idx < pcnt && sm->pal_list[idx].icon_bank <= 1) {
+                    vita_draw_act_icon((int)sm->pal_list[idx].icon_bank, (int)sm->pal_list[idx].icon_spr,
+                                       gx + (cw - 32) / 2, gy + (ch - 32) / 2, 32, 32);
+                }
+            }
+        }
+
+        /* Bottom-Right Detail Card (replaces 1/4 stats panel) */
+        int dx = 562, dy = 264, dw = 386, dh = 234;
+        draw_psz_win(fb, dx, dy, dw, dh, "ACTION DETAIL");
+        fb_fill_rect(fb, dx + 10, dy + 44, dw - 20, dh - 54, 246, 251, 255, 242);
+        fb_draw_rect(fb, dx + 10, dy + 44, dw - 20, dh - 54, 142, 174, 206, 235);
+        if (sm->pal_detail_icon.icon_bank <= 1) {
+            vita_draw_act_icon((int)sm->pal_detail_icon.icon_bank, (int)sm->pal_detail_icon.icon_spr, dx + 20, dy + 54, 28, 28);
+        }
+        int tx = dx + (sm->pal_detail_icon.icon_bank <= 1 ? 56 : 20);
+        fb_draw_text(fb, tx, dy + 56, 2, 18, 34, 62, 255, sm->detail_name[0] ? sm->detail_name : "---");
+        if (sm->detail_subtitle[0]) fb_draw_text(fb, tx, dy + 74, 1, 66, 94, 126, 255, sm->detail_subtitle);
+        vita_draw_wrapped(fb, dx + 20, dy + 98, dw - 40, 1, 15, 6, 34, 54, 82, 255, sm->detail_desc);
+        draw_hint_bar(fb, sm->pal_in_list
+            ? "D-PAD: ACTION   X: ASSIGN   O: CANCEL"
+            : "LEFT/RIGHT: SLOT   X: CHANGE ACTION   O: BACK");
+        return;
+    }
+
+    /* Standard Native Submenu (Items HUD[4], Equip HUD[5], Mags HUD[6], Techniques HUD[11]) */
+    int lx = 12, ly = 100, lw = 342, lh = 398;
+    draw_psz_win(fb, lx, ly, lw, lh, sm->list_title[0] ? sm->list_title : title);
+    if (sm->bag_cap > 0) {
+        char bb[24];
+        snprintf(bb, sizeof(bb), "%d/%d", sm->bag_used, sm->bag_cap);
+        int bw = fb_text_width(bb, 1);
+        fb_draw_text(fb, lx + lw - 14 - bw, ly + 15, 1, 218, 238, 255, 255, bb);
+    }
+    int cy = ly + 44;
+    if (sm->tab_count > 1) {
+        int tc = sm->tab_count > 4 ? 4 : sm->tab_count;
+        int tw = (lw - 20 - (tc - 1) * 4) / tc;
+        for (int t = 0; t < tc; t++) {
+            int tx = lx + 10 + t * (tw + 4);
+            int act = (t == sm->active_tab);
+            fb_fill_rect(fb, tx, cy, tw, 22, act ? 244 : 236, act ? 174 : 246, act ? 34 : 255, 244);
+            fb_draw_rect(fb, tx, cy, tw, 22, act ? 196 : 138, act ? 110 : 172, act ? 10 : 206, 240);
+            int tlw = fb_text_width(sm->tab_labels[t], 1);
+            fb_draw_text(fb, tx + (tw - tlw) / 2, cy + 8, 1, 20, 32, 54, 255, sm->tab_labels[t]);
+        }
+        cy += 28;
+    }
+
+    int row_h = 34, gap = 4;
+    int vis = (ly + lh - 12 - cy) / (row_h + gap);
+    if (vis < 4) vis = 4;
+    int rel_sel = sm->sel - sm->row_base;
+    int ws = 0;
+    if (sm->row_count > vis) {
+        ws = rel_sel - vis / 2;
+        if (ws < 0) ws = 0;
+        if (ws + vis > sm->row_count) ws = sm->row_count - vis;
+    }
+    if (sm->row_count <= 0) {
+        int ew = fb_text_width("(EMPTY)", 1);
+        fb_draw_text(fb, lx + (lw - ew) / 2, cy + 32, 1, 66, 94, 128, 255, "(EMPTY)");
+    } else {
+        for (int r = 0; r < vis && (ws + r) < sm->row_count; r++) {
+            const PszSubmenuRow *row = &sm->rows[ws + r];
+            int is_sel = (sm->row_base + ws + r) == sm->sel;
+            int ry = cy + r * (row_h + gap);
+            fb_fill_rect(fb, lx + 10, ry, lw - 20, row_h,
+                         is_sel ? 244 : 242, is_sel ? 172 : 248, is_sel ? 30 : 255,
+                         is_sel ? 248 : (row->dim ? 168 : 234));
+            fb_draw_rect(fb, lx + 10, ry, lw - 20, row_h,
+                         is_sel ? 196 : 138, is_sel ? 110 : 172, is_sel ? 10 : 206, 240);
+            int tx = lx + 16;
+            if (row->status_badge == 1 || row->equipped) {
+                vita_draw_menu_icon(13, tx, ry + 9, 16, 16);
+                tx += 18;
+            } else if (row->status_badge == 2) {
+                vita_draw_menu_icon(14, tx, ry + 9, 16, 16);
+                tx += 18;
+            }
+            if (hud == 11) {
+                if (row->icon_bank <= 1) {
+                    vita_draw_act_icon((int)row->icon_bank, (int)row->icon_spr, tx, ry + 6, 22, 22);
+                    tx += 26;
+                }
+            } else {
+                int mslot = (row->icon_bank == 0 && row->icon_spr < 9) ? (int)row->icon_spr
+                          : ((row->icon_bank == 1 && row->icon_spr < 4) ? (9 + (int)row->icon_spr) : -1);
+                if (mslot >= 0) {
+                    vita_draw_menu_icon(mslot, tx, ry + 8, 18, 18);
+                    tx += 22;
+                }
+            }
+            uint8_t ta = (is_sel || !row->dim) ? 255 : 150;
+            fb_draw_text(fb, tx, ry + 13, 1, 20, 34, 58, ta, row->name);
+            if (row->right_tag[0]) {
+                int tw = fb_text_width(row->right_tag, 1);
+                fb_draw_text(fb, lx + lw - 18 - tw, ry + 13, 1,
+                             is_sel ? 66 : 52, is_sel ? 36 : 84, is_sel ? 4 : 122, ta, row->right_tag);
+            }
+        }
+    }
+
+    /* Bottom-Right Detail Card (replaces the 1/4 stats panel in ALL submenus!) */
+    int dx = 548, dy = 238, dw = 400, dh = 260;
+    if (hud == 11) {
+        char thdr[48];
+        if (sm->tech_level > 0) snprintf(thdr, sizeof(thdr), "%s  LV %d", sm->detail_name[0] ? sm->detail_name : "TECH", sm->tech_level);
+        else snprintf(thdr, sizeof(thdr), "%s", sm->detail_name[0] ? sm->detail_name : "TECHNIQUE");
+        draw_psz_win(fb, dx, dy, dw, dh, thdr);
+
+        fb_fill_rect(fb, dx + 10, dy + 44, dw - 20, 96, 246, 251, 255, 242);
+        fb_draw_rect(fb, dx + 10, dy + 44, dw - 20, 96, 142, 174, 206, 235);
+        if (sm->tech_icon_norm.icon_bank <= 1) vita_draw_act_icon((int)sm->tech_icon_norm.icon_bank, (int)sm->tech_icon_norm.icon_spr, dx + 18, dy + 50, 24, 24);
+        fb_draw_text(fb, dx + 48, dy + 58, 1, 20, 36, 66, 255, sm->tech_name_norm[0] ? sm->tech_name_norm : "NORMAL");
+        {
+            char pb[20]; snprintf(pb, sizeof(pb), "PP %d", sm->tech_pp_norm);
+            fb_draw_text(fb, dx + dw - 18 - fb_text_width(pb, 1), dy + 58, 1, 28, 102, 186, 255, pb);
+        }
+        vita_draw_wrapped(fb, dx + 18, dy + 80, dw - 36, 1, 14, 4, 42, 66, 98, 255, sm->tech_desc_norm);
+
+        fb_fill_rect(fb, dx + 10, dy + 148, dw - 20, 100, 252, 248, 236, 242);
+        fb_draw_rect(fb, dx + 10, dy + 148, dw - 20, 100, 204, 154, 72, 235);
+        if (sm->tech_icon_chg.icon_bank <= 1) vita_draw_act_icon((int)sm->tech_icon_chg.icon_bank, (int)sm->tech_icon_chg.icon_spr, dx + 18, dy + 154, 24, 24);
+        fb_draw_text(fb, dx + 48, dy + 162, 1, 122, 64, 8, 255, sm->tech_name_chg[0] ? sm->tech_name_chg : "CHARGED");
+        {
+            char pb[20]; snprintf(pb, sizeof(pb), "PP %d", sm->tech_pp_chg);
+            fb_draw_text(fb, dx + dw - 18 - fb_text_width(pb, 1), dy + 162, 1, 176, 88, 10, 255, pb);
+        }
+        vita_draw_wrapped(fb, dx + 18, dy + 184, dw - 36, 1, 14, 4, 74, 58, 36, 255, sm->tech_desc_chg);
+    } else if (sm->detail_valid && sm->detail_name[0]) {
+        draw_psz_win(fb, dx, dy, dw, dh, sm->detail_name);
+        if (sm->detail_rarity > 0) {
+            int nstars = sm->detail_rarity > 7 ? 7 : sm->detail_rarity;
+            int sx0 = dx + dw - 14 - nstars * 13;
+            int sslot = (sm->detail_rarity >= 6) ? 17 : 15;
+            for (int si = 0; si < nstars; si++) {
+                vita_draw_menu_icon(sslot, sx0 + si * 13, dy + 12, 14, 14);
+            }
+        }
+        fb_fill_rect(fb, dx + 10, dy + 44, dw - 20, dh - 54, 246, 251, 255, 242);
+        fb_draw_rect(fb, dx + 10, dy + 44, dw - 20, dh - 54, 142, 174, 206, 235);
+        int iy = dy + 54;
+        if (sm->detail_subtitle[0]) {
+            fb_draw_text(fb, dx + 18, iy, 1, 66, 94, 128, 255, sm->detail_subtitle);
+            if (sm->detail_class_mask != 0) {
+                int bx = dx + dw - 18 - 7 * 17;
+                for (int ci = 0; ci < 7; ci++) {
+                    int allow = (sm->detail_class_mask & (1u << ci)) != 0;
+                    vita_draw_menu_icon(allow ? (19 + ci) : 18, bx + ci * 17, iy - 5, 16, 16);
+                    if (ci == sm->detail_player_cls_grp) {
+                        vita_draw_menu_icon(26, bx + ci * 17, iy - 5, 16, 16);
+                    }
+                }
+            }
+            iy += 18;
+        }
+        if (sm->detail_desc[0]) {
+            iy = vita_draw_wrapped(fb, dx + 18, iy, dw - 36, 1, 14, 3, 34, 56, 86, 255, sm->detail_desc);
+            iy += 4;
+        }
+        if (sm->stat_count > 0) {
+            fb_fill_rect(fb, dx + 18, iy - 2, dw - 36, 1, 150, 178, 206, 200);
+            iy += 6;
+            for (int s = 0; s < sm->stat_count && s < PSZ_SUB_MAX_STATS; s++) {
+                const PszSubmenuStat *st = &sm->stats[s];
+                fb_draw_text(fb, dx + 18, iy, 1, 60, 88, 120, 255, st->label);
+                int vw = fb_text_width(st->value, 1);
+                if (st->delta > 0)      fb_draw_text(fb, dx + dw - 18 - vw, iy, 1, 20, 132, 62, 255, st->value);
+                else if (st->delta < 0) fb_draw_text(fb, dx + dw - 18 - vw, iy, 1, 204, 38, 38, 255, st->value);
+                else                    fb_draw_text(fb, dx + dw - 18 - vw, iy, 1, 20, 34, 58, 255, st->value);
+                iy += 16;
+            }
+        }
+    }
+
+    /* Submenu Action List (popup_mode == 1) or Drop Quantity (popup_mode == 2) */
+    if (sm->popup_mode == 1 || sm->popup_mode == 2) {
+        int pw = 340;
+        int pcnt = sm->popup_count > 4 ? 4 : sm->popup_count;
+        int ph = (sm->popup_mode == 2) ? 168 : (80 + pcnt * 42 + (sm->popup_msg[0] ? 42 : 0));
+        if (ph < 148) ph = 148;
+        int px = (VITA_W - pw) / 2, py = (VITA_H - ph) / 2;
+        draw_psz_win(fb, px, py, pw, ph, sm->popup_title[0] ? sm->popup_title : "ACTION");
+        int my = py + 48;
+        if (sm->popup_msg[0]) {
+            my = vita_draw_wrapped(fb, px + 16, my, pw - 32, 1, 14, 3, 22, 42, 74, 255, sm->popup_msg);
+            my += 6;
+        }
+        if (sm->popup_mode == 2) {
+            char qb[32];
+            snprintf(qb, sizeof(qb), "<  %d / %d  >", sm->popup_qty, sm->popup_max_qty);
+            fb_fill_rect(fb, px + 24, my + 8, pw - 48, 42, 244, 176, 36, 246);
+            fb_draw_rect(fb, px + 24, my + 8, pw - 48, 42, 196, 110, 10, 255);
+            int qw = fb_text_width(qb, 2);
+            fb_draw_text(fb, px + (pw - qw) / 2, my + 22, 2, 22, 24, 34, 255, qb);
+        } else {
+            for (int pi = 0; pi < pcnt; pi++) {
+                draw_psz_pill(fb, px + 14, my + pi * 40, pw - 28, 34, pi == sm->popup_cursor,
+                              sm->popup_labels[pi], sm->popup_enabled[pi] ? "" : "-", "");
+            }
+        }
+    }
+
+    draw_hint_bar(fb, sm->tab_count > 1
+        ? "UP/DOWN: SELECT   X: ACTION   O: BACK   L/R: TABS"
+        : "UP/DOWN: SELECT   X: SELECT   O: BACK   START: CLOSE");
+}
 
 static void draw_psz_win(uint32_t *fb, int x, int y, int w, int h, const char *title) {
     fb_fill_rect(fb, x + 4, y + 5, w, h, 6, 12, 24, 120);
@@ -1402,40 +1877,64 @@ static void render_vita_overlays(uint32_t *fb, const PszFrontendUiState *fe, uin
 
     if (fe->gs == 3) {
         if (fe->page_id == 0) {
+            /* Scrollable 15-Slot Select File (7 visible rows + vertical scrollbar + 2 side-by-side footer buttons) */
             int spg = (fe->save_page >= 0 && fe->save_page < 5) ? fe->save_page : 0;
-            char sf_hdr[48];
-            snprintf(sf_hdr, sizeof(sf_hdr), "SELECT FILE - PAGE %d / 5", spg + 1);
-            draw_psz_win(fb, 24, 24, 412, 392, sf_hdr);
-            /* 5-page (15-slot) bank bar */
-            for (int pi = 0; pi < 5; pi++) {
-                int tx = 34 + pi * 79;
-                int act = (pi == spg);
-                fb_fill_rect(fb, tx, 64, 75, 18, act ? 42 : 216, act ? 132 : 228, act ? 210 : 242, act ? 245 : 220);
-                fb_draw_rect(fb, tx, 64, 75, 18, act ? 148 : 140, act ? 220 : 168, act ? 255 : 196, 235);
-                char tl[12];
-                snprintf(tl, sizeof(tl), "%d-%d", pi * 3 + 1, pi * 3 + 3);
-                int tw = fb_text_width(tl, 1);
-                fb_draw_text(fb, tx + (75 - tw) / 2, 70, 1,
-                             act ? 255 : 40, act ? 255 : 60, act ? 255 : 90, 255, tl);
-            }
-            for (int i = 0; i < 3; i++) {
-                char l[48], r[24], s[48];
-                int snum = spg * 3 + i + 1;
-                if (fe->slots[i].occupied) {
-                    const char *cn = (fe->slots[i].class_id >= 0 && fe->slots[i].class_id < 14) ? kClassNames[fe->slots[i].class_id] : "HUNTER";
-                    snprintf(l, sizeof(l), "%d. %s", snum, fe->slots[i].name[0] ? fe->slots[i].name : "HUNTER");
-                    snprintf(r, sizeof(r), "LV %d", fe->slots[i].level > 0 ? fe->slots[i].level : 1);
-                    snprintf(s, sizeof(s), "%s  %d MST", cn, fe->slots[i].meseta);
-                    draw_psz_pill(fb, 34, 88 + i * 56, 392, 48, fe->cursor == i, l, r, s);
+            int abs_slot = (fe->cursor >= 0 && fe->cursor < 3) ? (spg * 3 + fe->cursor) : (spg * 3);
+            int vis_slots = 7;
+            int win_start = abs_slot - 3;
+            if (win_start < 0) win_start = 0;
+            if (win_start > 15 - vis_slots) win_start = 15 - vis_slots;
+
+            draw_psz_win(fb, 24, 24, 412, 472, "SELECT FILE");
+            int lx = 34, ly = 70, lw = 380, row_h = 44, gap = 5;
+            for (int vi = 0; vi < vis_slots; vi++) {
+                int si = win_start + vi;
+                int occ = 0, cid = 0, lv = 1, mst = 0;
+                const char *sname = "";
+                if (fe->all_slots_valid) {
+                    occ = fe->all_slots[si].occupied;
+                    cid = fe->all_slots[si].class_id;
+                    lv  = fe->all_slots[si].level > 0 ? fe->all_slots[si].level : 1;
+                    mst = fe->all_slots[si].meseta;
+                    sname = fe->all_slots[si].name;
                 } else {
-                    snprintf(l, sizeof(l), "%d. NEW CHARACTER", snum);
-                    snprintf(s, sizeof(s), "EMPTY SAVE SLOT %d OF 15", snum);
-                    draw_psz_pill(fb, 34, 88 + i * 56, 392, 48, fe->cursor == i, l, "", s);
+                    int local = si - spg * 3;
+                    if (local >= 0 && local < 3) {
+                        occ = fe->slots[local].occupied;
+                        cid = fe->slots[local].class_id;
+                        lv  = fe->slots[local].level > 0 ? fe->slots[local].level : 1;
+                        mst = fe->slots[local].meseta;
+                        sname = fe->slots[local].name;
+                    }
+                }
+                int is_sel = (fe->cursor >= 0 && fe->cursor < 3 && si == abs_slot);
+                int ry = ly + vi * (row_h + gap);
+                char l[48], r[24], s[48];
+                if (occ) {
+                    const char *cn = (cid >= 0 && cid < 14) ? kClassNames[cid] : "HUNTER";
+                    snprintf(l, sizeof(l), "%d. %s", si + 1, (sname && sname[0]) ? sname : "HUNTER");
+                    snprintf(r, sizeof(r), "LV %d", lv);
+                    snprintf(s, sizeof(s), "%s  %d MST", cn, mst);
+                    draw_psz_pill(fb, lx, ry, lw, row_h, is_sel, l, r, s);
+                } else {
+                    snprintf(l, sizeof(l), "%d. NEW CHARACTER", si + 1);
+                    snprintf(s, sizeof(s), "EMPTY SLOT %d OF 15", si + 1);
+                    draw_psz_pill(fb, lx, ry, lw, row_h, is_sel, l, "", s);
                 }
             }
-            draw_psz_pill(fb, 34, 260, 392, 40, fe->cursor == 3, "OPTIONS", "", "");
-            draw_psz_pill(fb, 34, 308, 392, 40, fe->cursor == 4, "RETURN TO TITLE", "", "");
-            draw_hint_bar(fb, "X: SELECT   O: TITLE   L/R: PAGE 1-5");
+            /* Vertical scrollbar track + thumb */
+            int sb_x = lx + lw + 6, sb_y = ly, sb_h = vis_slots * (row_h + gap) - gap;
+            int th_h = (sb_h * vis_slots) / 15;
+            int th_y = sb_y + ((sb_h - th_h) * win_start) / (15 - vis_slots);
+            fb_fill_rect(fb, sb_x, sb_y, 6, sb_h, 148, 178, 210, 150);
+            fb_fill_rect(fb, sb_x, th_y, 6, th_h, 46, 128, 208, 240);
+
+            /* 2 side-by-side footer buttons */
+            int fy = ly + sb_h + 14;
+            int fw = (lw + 12 - 8) / 2;
+            draw_psz_pill(fb, lx, fy, fw, 42, fe->cursor == 3, "OPTIONS", "", "");
+            draw_psz_pill(fb, lx + fw + 8, fy, fw, 42, fe->cursor == 4, "TITLE SCREEN", "", "");
+            draw_hint_bar(fb, "UP/DOWN: SCROLL SLOTS (1-15)   X: SELECT   O: TITLE   L/R: JUMP PAGE");
             return;
         }
         if (fe->page_id == 2) {
@@ -1459,21 +1958,65 @@ static void render_vita_overlays(uint32_t *fb, const PszFrontendUiState *fe, uin
     if (fe->gs == 9) {
         if (fe->page_id == 0) {
             if (fe->sub_cursor == 0) {
-                draw_psz_win(fb, 24, 28, 400, 260, "SELECT RACE");
+                /* Panoramic Race Select: Stepper + 3 Horizontal Race Tabs + Huge ROM Race Art + Verbatim DS Desc */
+                int r_sel = fe->cursor;
+                if (r_sel < 0) r_sel = 0; else if (r_sel > 2) r_sel = 2;
+                vita_draw_stepper(fb, 0, "1. RACE");
+                int wx = 34, wy = 48, ww = 892, wh = 450;
+                draw_psz_win(fb, wx, wy, ww, wh, "SELECT RACE");
+                int tab_w = (ww - 44) / 3;
                 for (int r = 0; r < 3; r++) {
-                    draw_psz_pill(fb, 34, 76 + r * 58, 380, 48, fe->cursor == r, kRaceNames[r], "", "");
+                    char cl[16];
+                    snprintf(cl, sizeof(cl), "%d CLASSES", r == 0 ? 6 : 4);
+                    draw_psz_pill(fb, wx + 14 + r * (tab_w + 8), wy + 46, tab_w, 40, fe->cursor == r, kRaceNames[r], cl, "");
                 }
-                draw_hint_bar(fb, "X: NEXT CLASS   O: FILE SELECT");
+                int ax = wx + 14, ay = wy + 96, aw = ww - 28, ah = 266;
+                fb_fill_rect(fb, ax, ay, aw, ah, 236, 245, 255, 242);
+                fb_draw_rect(fb, ax, ay, aw, ah, 122, 162, 202, 240);
+                vita_ensure_race_art();
+                if (g_gxm.race_art_ready > 0) {
+                    int fit_w = aw - 16, fit_h = (fit_w * 116) / 252;
+                    if (fit_h > ah - 12) { fit_h = ah - 12; fit_w = (fit_h * 252) / 116; }
+                    int ix = ax + (aw - fit_w) / 2, iy = ay + (ah - fit_h) / 2;
+                    gxm_push_2d_quad(&g_gxm.race_art_tex[r_sel], 1, (float)ix, (float)iy, (float)fit_w, (float)fit_h,
+                                     0.0f, 0.0f, 252.0f / 256.0f, 1.0f, 0xffffffffu);
+                }
+                fb_fill_rect(fb, ax, ay + ah + 8, aw, 68, 246, 251, 255, 244);
+                fb_draw_rect(fb, ax, ay + ah + 8, aw, 68, 138, 174, 208, 235);
+                fb_draw_text(fb, ax + 14, ay + ah + 16, 2, 18, 42, 78, 255, kRaceNames[r_sel]);
+                vita_draw_wrapped(fb, ax + 14, ay + ah + 38, aw - 28, 1, 14, 2, 34, 62, 98, 255, kRaceDsDesc[r_sel]);
+                draw_hint_bar(fb, "LEFT/RIGHT: SWITCH RACE   X: NEXT CLASS   O: FILE SELECT");
             } else {
+                /* Static Non-Expanding Class Select: Stepper + Static Left Class List + Right Hardware 3D Art Showcase */
                 int ri = fe->sub_cursor - 1;
                 if (ri < 0) ri = 0; else if (ri > 2) ri = 2;
                 int cnt = (ri == 0) ? 6 : 4;
-                draw_psz_win(fb, 24, 28, 400, 74 + cnt * 52, "SELECT CLASS");
+                int sel_i = fe->cursor;
+                if (sel_i < 0) sel_i = 0; else if (sel_i >= cnt) sel_i = cnt - 1;
+                int sel_cid = kRaceClasses[ri][sel_i];
+                char s1[32];
+                snprintf(s1, sizeof(s1), "1. RACE: %s", kRaceNames[ri]);
+                vita_draw_stepper(fb, 1, s1);
+
+                draw_psz_win(fb, 26, 48, 272, 450, "CHOOSE CLASS");
                 for (int i = 0; i < cnt; i++) {
                     int cid = kRaceClasses[ri][i];
-                    draw_psz_pill(fb, 34, 74 + i * 50, 380, 44, fe->cursor == i, kClassNames[cid], "", "");
+                    draw_psz_pill(fb, 36, 94 + i * 58, 252, 50, fe->cursor == i, kClassNames[cid], "", kClassArch[cid]);
                 }
-                draw_hint_bar(fb, "X: CUSTOMIZE   O: RACE SELECT");
+
+                /* Right Showcase Header + Frame around live 3D art (326, 92, 596, 256) + Verbatim DS Description */
+                int rx = 312, ry = 48, rw = 624, rh = 450;
+                char chdr[64];
+                snprintf(chdr, sizeof(chdr), "%s - %s", kClassNames[sel_cid], kClassArch[sel_cid]);
+                fb_fill_rect(fb, rx, ry, rw, 38, 42, 52, 72, 255);
+                fb_draw_rect(fb, rx, ry, rw, rh, 96, 134, 168, 255);
+                fb_draw_text(fb, rx + 14, ry + 12, 2, 255, 255, 255, 255, chdr);
+                fb_draw_rect(fb, 326, 92, 596, 256, 122, 162, 202, 245);
+                fb_fill_rect(fb, 326, 356, 596, 132, 246, 251, 255, 244);
+                fb_draw_rect(fb, 326, 356, 596, 132, 138, 174, 208, 240);
+                fb_draw_text(fb, 342, 370, 2, 18, 42, 78, 255, kClassNames[sel_cid]);
+                vita_draw_wrapped(fb, 342, 398, 564, 1, 16, 4, 34, 62, 98, 255, kClassDsDesc[sel_cid]);
+                draw_hint_bar(fb, "UP/DOWN: SELECT CLASS   X: CUSTOMIZE   O: RACE SELECT");
             }
             return;
         }
@@ -2018,8 +2561,31 @@ static void render_vita_overlays(uint32_t *fb, const PszFrontendUiState *fe, uin
                              : "X: SELECT   O/START: CLOSE   L/R: INFO   TRI: SETTINGS");
             return;
         }
-        if (fe->hud_id >= 2) {
-            /* PSO L-Shaped Start Menu Submenus: ZERO PiP! Extracted wallpaper-free DS cards */
+        if (fe->hud_id == 7) {
+            /* Death / Incapacitated Revive Dialog (HUD[7]) */
+            draw_pso_status_card(fb, fe);
+            int mw = 440, mh = 192;
+            int mx = (VITA_W - mw) / 2, my = (VITA_H - mh) / 2 - 10;
+            draw_psz_win(fb, mx, my, mw, mh, "INCAPACITATED");
+            fb_fill_rect(fb, mx + 14, my + 48, mw - 28, 76, 246, 251, 255, 242);
+            fb_draw_rect(fb, mx + 14, my + 48, mw - 28, 76, 184, 92, 96, 240);
+            {
+                const char *l1 = "YOUR HP HAS REACHED 0.";
+                const char *l2 = "RETURN TO THE CITY MEDICAL CENTER TO RECOVER.";
+                fb_draw_text(fb, mx + (mw - fb_text_width(l1, 2)) / 2, my + 60, 2, 168, 28, 36, 255, l1);
+                fb_draw_text(fb, mx + (mw - fb_text_width(l2, 1)) / 2, my + 94, 1, 34, 56, 86, 255, l2);
+            }
+            draw_psz_pill(fb, mx + 92, my + 136, mw - 184, 38, 1, "RETURN TO CITY", "", "");
+            draw_hint_bar(fb, "X: RETURN TO CITY");
+            return;
+        }
+        if (g_sub_ui.active && (fe->hud_id == 3 || fe->hud_id == 4 || fe->hud_id == 5 ||
+                                fe->hud_id == 6 || fe->hud_id == 11 || fe->hud_id == 12)) {
+            render_vita_native_submenu(fb, fe, &g_sub_ui);
+            return;
+        }
+        if (fe->hud_id >= 2 && fe->hud_id != 19) {
+            /* Remaining Start Menu Submenus (Quest Info / Quest / Party / Event): Clean L-Frame + extracted DS cards */
             fb_fill_rect(fb, 0, 0, 224, 256, 40, 60, 100, 210);
             fb_fill_rect(fb, 0, 256, VITA_W, VITA_H - 256, 40, 60, 100, 210);
             fb_fill_rect(fb, 224, 0, 2, 256, 100, 150, 210, 185);
@@ -2028,7 +2594,6 @@ static void render_vita_overlays(uint32_t *fb, const PszFrontendUiState *fe, uin
             fb_fill_rect(fb, 10, 104, 204, 30, 50, 75, 120, 236);
             fb_draw_rect(fb, 10, 104, 204, 30, 100, 150, 210, 255);
             fb_draw_text(fb, 20, 112, 2, 232, 238, 248, 255, hud_sub_label(fe->hud_id));
-            if (fe->hud_id != 3) draw_pso_info_panel(fb, fe, 1);
 
             int blits[3][8];
             int nb = get_start_submenu_blits(fe->hud_id, blits);
@@ -2039,8 +2604,8 @@ static void render_vita_overlays(uint32_t *fb, const PszFrontendUiState *fe, uin
             }
             fb_draw_text(fb, 236, VITA_H - 18, 1, 200, 222, 248, 220,
                          g_swap_xo
-                             ? "D-PAD: NAVIGATE   O: SELECT   X: BACK   L/R: DETAIL   START: CLOSE"
-                             : "D-PAD: NAVIGATE   X: SELECT   O: BACK   L/R: DETAIL   START: CLOSE");
+                             ? "D-PAD: NAVIGATE   O: SELECT   X: BACK   START: CLOSE"
+                             : "D-PAD: NAVIGATE   X: SELECT   O: BACK   START: CLOSE");
             return;
         }
         /* Live Field Gameplay (HUD[0]): Official DS Engine B HUD[0] widgets on the corners! */
@@ -2846,7 +3411,9 @@ static void poll_vita_input(struct w2c_env *env) {
                 env->touch_y = (uint16_t)(((vy - dy) * DS_H) / dh);
                 env->touch_down = 1;
             }
-        } else if (g_fe.gs == 1 && g_fe.hud_id >= 3 && g_fe.hud_id != 14 && g_fe.hud_id != 15 && g_fe.hud_id != 16 && g_fe.hud_id != 19) {
+        } else if (g_fe.gs == 1 && g_fe.hud_id >= 3 && g_fe.hud_id != 4 && g_fe.hud_id != 5 &&
+                   g_fe.hud_id != 6 && g_fe.hud_id != 7 && g_fe.hud_id != 11 && g_fe.hud_id != 12 &&
+                   g_fe.hud_id != 14 && g_fe.hud_id != 15 && g_fe.hud_id != 16 && g_fe.hud_id != 19) {
             int blits[3][8];
             int nb = get_start_submenu_blits(g_fe.hud_id, blits);
             for (int i = 0; i < nb; i++) {
@@ -2906,6 +3473,14 @@ static void present_vita_frame_ex(struct w2c_env *env, int is_midpoint) {
             g_shop_ui.active = 0;
             g_shop_ui.view_mode = 0;
         }
+        memset(&g_sub_ui, 0, sizeof(g_sub_ui));
+        if (g_fe.gs == 1 && (g_fe.hud_id == 3 || g_fe.hud_id == 4 || g_fe.hud_id == 5 ||
+                             g_fe.hud_id == 6 || g_fe.hud_id == 11 || g_fe.hud_id == 12)) {
+            u32 sm_ptr = w2c_psz__game_psz_port_query_submenu_ui(env->game);
+            if (sm_ptr && (uint64_t)sm_ptr + sizeof(PszSubmenuUiState) <= m->size) {
+                memcpy(&g_sub_ui, m->data + sm_ptr, sizeof(PszSubmenuUiState));
+            }
+        }
     }
 
     int scene_mode = psz_select_single_scene_mode(1, g_single_swapped != 0u, g_fe.gs, g_fe.page_id);
@@ -2915,11 +3490,14 @@ static void present_vita_frame_ex(struct w2c_env *env, int is_midpoint) {
     uint32_t slot = g_gxm.back_idx;
     uint32_t e1_slot = is_midpoint ? g_last_2d_slot : slot;
     if (!is_midpoint) {
+        int is_native_sub = (g_fe.hud_id == 3 || g_fe.hud_id == 4 || g_fe.hud_id == 5 ||
+                             g_fe.hud_id == 6 || g_fe.hud_id == 7 || g_fe.hud_id == 11 ||
+                             g_fe.hud_id == 12 || g_fe.hud_id == 15 || g_fe.hud_id == 16 || g_fe.hud_id == 19);
         int want_hud0  = (!g_single_swapped && g_fe.gs == 1 && g_fe.hud_id <= 0);
-        int want_sub   = (!g_single_swapped && g_fe.gs == 1 && g_fe.hud_id >= 3 && g_fe.hud_id != 14 && g_fe.hud_id != 15 && g_fe.hud_id != 16 && g_fe.hud_id != 19);
+        int want_sub   = (!g_single_swapped && g_fe.gs == 1 && g_fe.hud_id >= 3 && g_fe.hud_id != 14 && !is_native_sub);
         int want_name  = (!g_single_swapped && g_fe.gs == 9 && g_fe.page_id == 2);
         int need_e1    = (g_single_swapped || want_hud0 || want_sub || want_name ||
-                          (g_fe.gs == 1 && (g_fe.hud_id == 2 || g_fe.hud_id == 14 || g_fe.hud_id == 15 || g_fe.hud_id == 16)));
+                          (g_fe.gs == 1 && (g_fe.hud_id == 2 || g_fe.hud_id == 14)));
         if (need_e1) {
             static uint32_t s_e1_tmp[DS_W * DS_H];
             if (want_name) {

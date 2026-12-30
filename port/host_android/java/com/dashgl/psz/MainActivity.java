@@ -73,14 +73,25 @@ public class MainActivity extends Activity {
     };
     private static final String[] RACE_NAMES = {"Human", "CAST", "Newman"};
     private static final String[] RACE_DESC = {
-            "Well-balanced pioneers adaptable to Hunter, Ranger, or Force.",
-            "Artificial life forms with HP auto-recovery and tactical traps.",
-            "Lunar specialists with PP auto-recovery and high Technique power."
+            "The original race, and the most numerous. Well-balanced and suited for beginners.",
+            "Artificial life forms. Can use traps. Suited for intermediate players.",
+            "A lunar race skilled with techniques, but with low defense and HP. For advanced players."
     };
-    private static final String[] RACE_PERK = {
-            "6 Classes  |  Material Cap: 100  |  Balanced Stats & Techs",
-            "4 Classes  |  Material Cap: 80   |  HP Regen & Traps",
-            "4 Classes  |  Material Cap: 80   |  PP Regen & High EVP/MST"
+    private static final String[] CLASS_DESC = {
+            "Well-balanced, and most skilled with striking weapons. Can use techniques as well.",
+            "Less powerful than the HUmar, but more accurate. Well-rounded, and can use techniques as well.",
+            "Excels at accurate ranged attacks. Can also use some techniques.",
+            "Skilled with ranged weapons, and has high accuracy. Can also use some techniques.",
+            "Can use all techniques, to great effect. More advanced FOmars can also use melee attacks.",
+            "Unsuited for melee combat, but has unrivaled power with techniques.",
+            "Can fight at any range, with powerful techniques and high evasion. But HP and attack power are low.",
+            "Has higher evasion than any other class, and can balance melee combat and techniques.",
+            "Has low defense, but can use all techniques with extreme effectiveness.",
+            "Unsuited to melee combat due to low defense, but is unrivaled in power with techniques.",
+            "A melee specialist with the highest HP and attack power. Cannot use techniques.",
+            "Well-suited for melee combat, with top-level attack power and defense. Cannot use techniques.",
+            "Accurate from afar, and balanced for offense and defense. Cannot use techniques.",
+            "A ranged fighter with higher accuracy than any other class. Cannot use techniques."
     };
     private static final int[][] RACE_CLASSES = {
             {0, 1, 2, 3, 4, 5},
@@ -130,6 +141,12 @@ public class MainActivity extends Activity {
     private native int nativeGetFrontendUi(int[] outInts, byte[] outNames);
     private native int nativeGetFieldMap(int[] outHdr, byte[] outRooms);
     private native int nativeGetShopUi(byte[] outBytes);
+    private native int nativeGetSubmenuUi(byte[] outBytes);
+    private native int nativeGetAllSlots(int[] outInts, byte[] outNames);
+    private native int[] nativeGetMenuIconsArgb();
+    private native int[] nativeGetActIconsArgb(int bank);
+    private native int[] nativeGetRaceArtArgb(int race);
+    private native int nativeCopyClassArtArgb(int[] dstArgb);
     private native int nativeAudioMix(short[] outStereo, int numFrames);
     private native void nativeShutdown();
 
@@ -1059,12 +1076,26 @@ public class MainActivity extends Activity {
 
         private final int[] feInts = new int[96];
         private final byte[] feNames = new byte[464];
+        private final int[] allSlotInts = new int[75];
+        private final byte[] allSlotNames = new byte[240];
+        private volatile boolean hasAllSlots = false;
         private volatile boolean hasFe = false;
         private final int[] fmapHdr = new int[10];
         private final byte[] fmapRooms = new byte[36 * 8];
         private volatile boolean hasFieldMap = false;
         private final byte[] shopBytes = new byte[2984];
         private volatile int shopViewMode = 0;
+        private final byte[] subBytes = new byte[4564];
+        private volatile boolean hasSubmenu = false;
+        private final int[] classArtBuf = new int[DS_W * 110];
+        private final Bitmap classArtBmp = Bitmap.createBitmap(DS_W, 110, Bitmap.Config.ARGB_8888);
+        private volatile boolean hasClassArt = false;
+        private Bitmap menuIconsBmp = null;
+        private boolean menuIconsTried = false;
+        private final Bitmap[] actIconsBmp = new Bitmap[2];
+        private final boolean[] actIconsTried = new boolean[2];
+        private final Bitmap[] raceArtBmp = new Bitmap[3];
+        private final boolean[] raceArtTried = new boolean[3];
 
         private int readLe32(byte[] b, int off) {
             return (b[off] & 0xff) | ((b[off + 1] & 0xff) << 8)
@@ -1266,7 +1297,9 @@ public class MainActivity extends Activity {
                 }
                 return false;
             }
-            if (gs == 1 && hud >= 3 && hud != 15 && hud != 16 && hud != 19 && topRect.width() > 0 && topRect.height() > 0) {
+            if (gs == 1 && hud >= 3 && hud != 4 && hud != 5 && hud != 6 && hud != 7
+                    && hud != 11 && hud != 12 && hud != 15 && hud != 16 && hud != 19
+                    && topRect.width() > 0 && topRect.height() > 0) {
                 float vx = ((x - topRect.left) * VW) / topRect.width();
                 float vy = ((y - topRect.top) * VH) / topRect.height();
                 for (int[] b : getStartSubmenuBlits(hud)) {
@@ -1361,13 +1394,6 @@ public class MainActivity extends Activity {
                         }
                         if (vnLogBtn.contains(vx, vy)) {
                             pulseLoMask = 0; pulseXyMask = (1 << 11); pulseFrames = 5; // Y
-                            return true;
-                        }
-                    }
-                    if (gs == 3 && feInts[1] == 0 && vx >= 40f && vx <= 412f && vy >= 78f && vy <= 108f) {
-                        int pgTab = (int) ((vx - 40f) / 74.4f);
-                        if (pgTab >= 0 && pgTab < 5) {
-                            nativeSetSavePage(pgTab);
                             return true;
                         }
                     }
@@ -1531,6 +1557,426 @@ public class MainActivity extends Activity {
             pText.setColor(col);
             pText.setTextAlign(align);
             c.drawText(s, x, y, pText);
+        }
+
+        private float drawWrappedTxt(Canvas c, String s, float x, float y, float maxW, float sz,
+                                     float lineH, int maxLines, int col) {
+            if (s == null || s.isEmpty()) return y;
+            pText.setTextSize(sz);
+            pText.setColor(col);
+            pText.setTextAlign(Paint.Align.LEFT);
+            int pos = 0, n = s.length(), drawn = 0;
+            while (pos < n && drawn < maxLines) {
+                while (pos < n && s.charAt(pos) == ' ') pos++;
+                if (pos >= n) break;
+                int nl = s.indexOf('\n', pos);
+                int lim = (nl >= 0) ? nl : n;
+                int end = lim;
+                while (end > pos && pText.measureText(s, pos, end) > maxW) {
+                    int sp = s.lastIndexOf(' ', end - 1);
+                    if (sp > pos) end = sp;
+                    else end--;
+                }
+                if (end <= pos) end = Math.min(lim, pos + 1);
+                c.drawText(s.substring(pos, end).trim(), x, y, pText);
+                y += lineH;
+                drawn++;
+                pos = end;
+                if (pos < n && s.charAt(pos) == '\n') pos++;
+            }
+            return y;
+        }
+
+        private Bitmap ensureMenuIconsBmp() {
+            if (!menuIconsTried) {
+                menuIconsTried = true;
+                int[] px = nativeGetMenuIconsArgb();
+                if (px != null && px.length == 432 * 16) {
+                    menuIconsBmp = Bitmap.createBitmap(px, 432, 16, Bitmap.Config.ARGB_8888);
+                }
+            }
+            return menuIconsBmp;
+        }
+
+        private Bitmap ensureActIconsBmp(int bank) {
+            if (bank < 0 || bank > 1) return null;
+            if (!actIconsTried[bank]) {
+                actIconsTried[bank] = true;
+                int[] px = nativeGetActIconsArgb(bank);
+                if (px != null && px.length >= 24 * 24 && (px.length % 24) == 0) {
+                    actIconsBmp[bank] = Bitmap.createBitmap(px, px.length / 24, 24, Bitmap.Config.ARGB_8888);
+                }
+            }
+            return actIconsBmp[bank];
+        }
+
+        private Bitmap ensureRaceArtBmp(int r) {
+            if (r < 0 || r > 2) return null;
+            if (!raceArtTried[r]) {
+                raceArtTried[r] = true;
+                int[] px = nativeGetRaceArtArgb(r);
+                if (px != null && px.length == 252 * 116) {
+                    raceArtBmp[r] = Bitmap.createBitmap(px, 252, 116, Bitmap.Config.ARGB_8888);
+                }
+            }
+            return raceArtBmp[r];
+        }
+
+        private void drawMenuIcon(Canvas c, int slot, float dx, float dy, float dw, float dh) {
+            Bitmap b = ensureMenuIconsBmp();
+            if (b == null || slot < 0 || slot >= 27) return;
+            tmpSrc.set(slot * 16, 0, (slot + 1) * 16, 16);
+            tmpDst.set(dx, dy, dx + dw, dy + dh);
+            c.drawBitmap(b, tmpSrc, tmpDst, crispPaint);
+        }
+
+        private void drawActIcon(Canvas c, int bank, int spr, float dx, float dy, float dw, float dh) {
+            Bitmap b = ensureActIconsBmp(bank);
+            if (b == null || spr < 0 || (spr + 1) * 24 > b.getWidth()) return;
+            tmpSrc.set(spr * 24, 0, (spr + 1) * 24, 24);
+            tmpDst.set(dx, dy, dx + dw, dy + dh);
+            c.drawBitmap(b, tmpSrc, tmpDst, crispPaint);
+        }
+
+        private void drawStepper(Canvas c, int activeStep, String step1Label) {
+            String[] lbls = {step1Label, "2. CLASS", "3. CUSTOMIZE"};
+            float pw = 148f, ph = 24f, sep = 18f;
+            float totW = pw * 3f + sep * 2f;
+            float sx = (VW - totW) * 0.5f, sy = 14f;
+            drawRoundBox(c, sx - 10f, sy - 4f, totW + 20f, ph + 8f, 8f,
+                    Color.argb(226, 206, 228, 246), Color.argb(215, 76, 118, 164), 1.4f);
+            float cx = sx;
+            for (int i = 0; i < 3; i++) {
+                boolean act = (i == activeStep);
+                boolean done = (i < activeStep);
+                int bg = act ? Color.argb(248, 242, 168, 28)
+                        : (done ? Color.argb(236, 232, 244, 255) : Color.argb(200, 196, 218, 238));
+                int br = act ? Color.rgb(196, 112, 12) : Color.rgb(112, 152, 192);
+                int tc = act ? Color.rgb(22, 24, 34) : (done ? Color.rgb(24, 52, 86) : Color.rgb(72, 102, 134));
+                drawRoundBox(c, cx, sy, pw, ph, 6f, bg, br, act ? 1.8f : 1.1f);
+                drawTxt(c, lbls[i], cx + pw * 0.5f, sy + 16.5f, 11.5f, tc, Paint.Align.CENTER);
+                cx += pw;
+                if (i < 2) {
+                    drawTxt(c, ">", cx + sep * 0.5f, sy + 16.5f, 12f, Color.rgb(48, 76, 112), Paint.Align.CENTER);
+                    cx += sep;
+                }
+            }
+        }
+
+        private void drawNativeSubmenu(Canvas c, int hud, String okLbl, String backLbl) {
+            // Icy-blue frosted single-screen submenus (HUD 3, 4, 5, 6, 11, 12):
+            // Left list panel + bottom-right Detail Card replacing the 1/4 stats panel!
+            int tabCnt = Math.max(0, Math.min(4, readLe32(subBytes, 12)));
+            int actTab = readLe32(subBytes, 16);
+            int bagUsed = readLe32(subBytes, 20);
+            int bagCap = readLe32(subBytes, 24);
+            int itemCnt = readLe32(subBytes, 28);
+            int selIdx = readLe32(subBytes, 32);
+            int rowBase = readLe32(subBytes, 36);
+            int rowCnt = Math.max(0, Math.min(48, readLe32(subBytes, 40)));
+            int detValid = readLe32(subBytes, 44);
+            int detRarity = readLe32(subBytes, 48);
+            int statCnt = Math.max(0, Math.min(6, readLe32(subBytes, 52)));
+            int detClsMask = readLe32(subBytes, 56);
+            int detPlyGrp = readLe32(subBytes, 60);
+            int popMode = readLe32(subBytes, 64);
+            int popCur = readLe32(subBytes, 68);
+            int popCnt = Math.max(0, Math.min(4, readLe32(subBytes, 72)));
+            int popQty = readLe32(subBytes, 76);
+            int popMax = readLe32(subBytes, 80);
+
+            String title = readCstr(subBytes, 88, 32);
+            String listTitle = readCstr(subBytes, 120, 32);
+            String detName = readCstr(subBytes, 216, 36);
+            String detSub = readCstr(subBytes, 252, 36);
+            String detDesc = readCstr(subBytes, 288, 144);
+            if (title.isEmpty()) title = hudSubLabel(hud);
+
+            // Top-left status card + top-right angled header badge
+            drawPsoStatusCard(c, 10f, 10f, 208f, 82f);
+            drawRoundBox(c, VW - 252f, 12f, 240f, 34f, 8f,
+                    Color.argb(242, 38, 70, 118), Color.argb(235, 198, 226, 252), 1.8f);
+            drawTxt(c, title.toUpperCase(Locale.US), VW - 132f, 34.5f, 16f, Color.WHITE, Paint.Align.CENTER);
+
+            if (hud == 12) {
+                // Save screen: centered icy-blue confirmation/progress card
+                String sm1 = readCstr(subBytes, 736, 64);
+                String sm2 = readCstr(subBytes, 800, 64);
+                String sm3 = readCstr(subBytes, 864, 64);
+                String pMsg = readCstr(subBytes, 464, 160);
+                float sx = 240f, sy = 122f, sw = 480f, sh = 304f;
+                drawGlassWindow(c, sx, sy, sw, sh, "SAVE GAME");
+                drawRoundBox(c, sx + 14f, sy + 48f, sw - 28f, 92f, 8f,
+                        Color.argb(240, 244, 250, 255), Color.rgb(138, 174, 208), 1.3f);
+                drawTxt(c, sm1.isEmpty() ? "Character Data" : sm1, sx + 26f, sy + 74f, 14.5f, Color.rgb(20, 38, 68), Paint.Align.LEFT);
+                if (!sm2.isEmpty()) drawTxt(c, sm2, sx + 26f, sy + 98f, 12.5f, Color.rgb(52, 84, 122), Paint.Align.LEFT);
+                if (!sm3.isEmpty()) drawTxt(c, sm3, sx + 26f, sy + 120f, 12.5f, Color.rgb(66, 98, 136), Paint.Align.LEFT);
+                drawWrappedTxt(c, pMsg.isEmpty() ? "Would you like to save your game?" : pMsg,
+                        sx + 20f, sy + 162f, sw - 40f, 13.5f, 18f, 2, Color.rgb(20, 38, 68));
+                if (popMode == 3) {
+                    int nBtn = Math.max(2, Math.min(2, popCnt));
+                    for (int pi = 0; pi < nBtn; pi++) {
+                        String plbl = readCstr(subBytes, 624 + pi * 24, 24);
+                        if (plbl.isEmpty()) plbl = (pi == 0) ? "Yes" : "No";
+                        drawGlassPill(c, sx + 14f, sy + 194f + pi * 48f, sw - 28f, 42f, popCur == pi, plbl, "", "");
+                    }
+                }
+                drawHintBar(c, okLbl + ": CONFIRM   ·   " + backLbl + ": BACK");
+                return;
+            }
+
+            if (hud == 3) {
+                // Action Palette (HUD[3]): 6-slot equipped Set 1/Set 2 bar + 4-col scrolling Action List grid + bottom-right detail card
+                int palInList = readLe32(subBytes, 928);
+                int palSlotCur = readLe32(subBytes, 932);
+                int palListCur = readLe32(subBytes, 936);
+                int palListScroll = readLe32(subBytes, 940);
+                int palListCnt = Math.max(0, Math.min(32, readLe32(subBytes, 944)));
+                int detBank = subBytes[948 + 2] & 0xff;
+                int detSpr = subBytes[948 + 3] & 0xff;
+
+                float lx = 12f, ly = 100f, lw = 382f, lh = 398f;
+                drawGlassWindow(c, lx, ly, lw, lh, listTitle.isEmpty() ? "ACTION PALETTE" : listTitle);
+
+                // 6-slot bar (Set 1 & Set 2)
+                float py = ly + 46f;
+                drawTxt(c, "SET 1", lx + 14f, py + 11f, 10.5f, Color.rgb(34, 68, 114), Paint.Align.LEFT);
+                drawTxt(c, "SET 2 (HOLD R)", lx + 14f + 186f, py + 11f, 10.5f, Color.rgb(168, 92, 14), Paint.Align.LEFT);
+                py += 16f;
+                for (int si = 0; si < 6; si++) {
+                    int sb = subBytes[956 + si * 8 + 2] & 0xff;
+                    int ss = subBytes[956 + si * 8 + 3] & 0xff;
+                    float sx = lx + 12f + (si % 3) * 58f + (si >= 3 ? 186f : 0f);
+                    boolean isSel = (si == palSlotCur);
+                    int bg = isSel ? Color.argb(248, 244, 174, 34) : Color.argb(232, 238, 248, 255);
+                    int br = isSel ? Color.rgb(196, 110, 10) : Color.rgb(122, 160, 198);
+                    drawRoundBox(c, sx, py, 52f, 44f, 6f, bg, br, isSel ? 2.2f : 1.2f);
+                    if (sb <= 1) drawActIcon(c, sb, ss, sx + 14f, py + 10f, 24f, 24f);
+                }
+                py += 56f;
+
+                // 4-column Action List icon grid
+                drawTxt(c, "ACTION LIST (" + (palListCur + 1) + "/" + Math.max(1, palListCnt) + ")",
+                        lx + 14f, py + 10f, 11f, Color.rgb(34, 68, 114), Paint.Align.LEFT);
+                py += 18f;
+                float cw = 84f, ch = 58f, cgx = 6f, cgy = 8f;
+                int startIdx = Math.max(0, palListScroll) * 4;
+                for (int gi = 0; gi < 16; gi++) {
+                    int idx = startIdx + gi;
+                    int col = gi & 3, row = gi >> 2;
+                    float gx = lx + 14f + col * (cw + cgx);
+                    float gy = py + row * (ch + cgy);
+                    if (gy + ch > ly + lh - 8f) break;
+                    boolean isSel = (palInList != 0 && idx == palListCur);
+                    int bg = isSel ? Color.argb(248, 244, 174, 34) : Color.argb(idx < palListCnt ? 232 : 120, 238, 248, 255);
+                    int br = isSel ? Color.rgb(196, 110, 10) : Color.rgb(138, 172, 206);
+                    drawRoundBox(c, gx, gy, cw, ch, 7f, bg, br, isSel ? 2.2f : 1.1f);
+                    if (idx < palListCnt) {
+                        int cb = subBytes[1004 + idx * 8 + 2] & 0xff;
+                        int cs = subBytes[1004 + idx * 8 + 3] & 0xff;
+                        if (cb <= 1) drawActIcon(c, cb, cs, gx + (cw - 32f) * 0.5f, gy + (ch - 32f) * 0.5f, 32f, 32f);
+                    }
+                }
+
+                // Bottom-Right Detail Card (replaces 1/4 stats panel)
+                float dx = 562f, dy = 266f, dw = 386f, dh = 232f;
+                drawGlassWindow(c, dx, dy, dw, dh, "ACTION DETAIL");
+                drawRoundBox(c, dx + 12f, dy + 48f, dw - 24f, dh - 60f, 8f,
+                        Color.argb(242, 246, 251, 255), Color.rgb(142, 174, 206), 1.2f);
+                if (detBank <= 1) drawActIcon(c, detBank, detSpr, dx + 22f, dy + 58f, 28f, 28f);
+                drawTxt(c, detName.isEmpty() ? "---" : detName, dx + (detBank <= 1 ? 58f : 22f), dy + 74f, 14.5f, Color.rgb(18, 34, 62), Paint.Align.LEFT);
+                if (!detSub.isEmpty()) drawTxt(c, detSub, dx + (detBank <= 1 ? 58f : 22f), dy + 90f, 11.5f, Color.rgb(66, 94, 126), Paint.Align.LEFT);
+                drawWrappedTxt(c, detDesc, dx + 22f, dy + 118f, dw - 44f, 12.5f, 18f, 5, Color.rgb(34, 54, 82));
+                drawHintBar(c, palInList != 0
+                        ? ("D-PAD: ACTION (" + palListCnt + ")   ·   " + okLbl + ": ASSIGN   ·   " + backLbl + ": CANCEL")
+                        : ("◀▶: SELECT SLOT   ·   " + okLbl + ": CHANGE ACTION   ·   " + backLbl + ": BACK"));
+                return;
+            }
+
+            // Standard Native Submenu List (Items HUD[4], Equip HUD[5], Mags HUD[6], Techs HUD[11])
+            float lx = 12f, ly = 100f, lw = 342f, lh = 398f;
+            String hdr = listTitle.isEmpty() ? title : listTitle;
+            drawGlassWindow(c, lx, ly, lw, lh, hdr);
+            if (bagCap > 0) {
+                String bStr = bagUsed + " / " + bagCap;
+                drawTxt(c, bStr, lx + lw - 18f, ly + 29.5f, 13f, Color.rgb(218, 238, 255), Paint.Align.RIGHT);
+            }
+            float cy = ly + 46f;
+            if (tabCnt > 1) {
+                float tw = (lw - 20f - (tabCnt - 1) * 4f) / tabCnt;
+                for (int t = 0; t < tabCnt; t++) {
+                    float tx = lx + 10f + t * (tw + 4f);
+                    boolean act = (t == actTab);
+                    drawRoundBox(c, tx, cy, tw, 24f, 6f,
+                            act ? Color.argb(248, 244, 174, 34) : Color.argb(226, 236, 246, 255),
+                            act ? Color.rgb(196, 110, 10) : Color.rgb(138, 172, 206), act ? 1.8f : 1.1f);
+                    drawTxt(c, readCstr(subBytes, 152 + t * 16, 16), tx + tw * 0.5f, cy + 16.5f, 11.5f,
+                            Color.rgb(20, 32, 54), Paint.Align.CENTER);
+                }
+                cy += 30f;
+            }
+
+            float rowH = 34f, gap = 4f;
+            int vis = Math.max(4, (int) ((ly + lh - 12f - cy) / (rowH + gap)));
+            int relSel = selIdx - rowBase;
+            int winStart = (rowCnt > vis) ? Math.max(0, Math.min(rowCnt - vis, relSel - vis / 2)) : 0;
+            if (rowCnt == 0) {
+                drawTxt(c, "(Empty)", lx + lw * 0.5f, cy + 40f, 13.5f, Color.rgb(66, 94, 128), Paint.Align.CENTER);
+            } else {
+                for (int r = 0; r < vis && (winStart + r) < rowCnt; r++) {
+                    int ro = 1876 + (winStart + r) * 56;
+                    String rname = readCstr(subBytes, ro, 32);
+                    String rtag = readCstr(subBytes, ro + 32, 16);
+                    boolean isEq = subBytes[ro + 49] != 0;
+                    boolean isDim = subBytes[ro + 50] != 0;
+                    int ibank = subBytes[ro + 52] & 0xff;
+                    int ispr = subBytes[ro + 53] & 0xff;
+                    int badge = subBytes[ro + 54] & 0xff;
+                    boolean isSel = (rowBase + winStart + r) == selIdx;
+                    float ry = cy + r * (rowH + gap);
+
+                    drawRoundBox(c, lx + 10f, ry, lw - 20f, rowH, 7f,
+                            isSel ? Color.argb(248, 244, 172, 30) : Color.argb(isDim ? 172 : 232, 242, 248, 255),
+                            isSel ? Color.rgb(196, 110, 10) : Color.rgb(138, 172, 206), isSel ? 2f : 1.1f);
+
+                    float tx = lx + 16f;
+                    // Status badge ([E] = slot 13, [Ø] = slot 14)
+                    if (badge == 1 || isEq) {
+                        drawMenuIcon(c, 13, tx, ry + 9f, 16f, 16f);
+                        tx += 18f;
+                    } else if (badge == 2) {
+                        drawMenuIcon(c, 14, tx, ry + 9f, 16f, 16f);
+                        tx += 18f;
+                    }
+                    // Row icon: Techniques (hud 11) -> actIconsBmp bank 0/1; Items/Equip/Mags -> menuIconsBmp (bank 0->0..8, bank 1->9..12)
+                    if (hud == 11) {
+                        if (ibank <= 1) {
+                            drawActIcon(c, ibank, ispr, tx, ry + 6f, 22f, 22f);
+                            tx += 26f;
+                        }
+                    } else {
+                        int mSlot = (ibank == 0 && ispr < 9) ? ispr : ((ibank == 1 && ispr < 4) ? (9 + ispr) : -1);
+                        if (mSlot >= 0) {
+                            drawMenuIcon(c, mSlot, tx, ry + 8f, 18f, 18f);
+                            tx += 22f;
+                        }
+                    }
+                    int tcol = isSel ? Color.rgb(22, 24, 34) : (isDim ? Color.argb(145, 36, 52, 76) : Color.rgb(20, 34, 58));
+                    drawTxt(c, rname, tx, ry + 22f, 13f, tcol, Paint.Align.LEFT);
+                    if (!rtag.isEmpty()) {
+                        drawTxt(c, rtag, lx + lw - 18f, ry + 22f, 12f,
+                                isSel ? Color.rgb(66, 36, 4) : Color.rgb(52, 84, 122), Paint.Align.RIGHT);
+                    }
+                }
+            }
+
+            // Bottom-Right Detail Card (replaces the 1/4 stats panel in ALL submenus!)
+            float dx = 548f, dy = 240f, dw = 400f, dh = 258f;
+            if (hud == 11) {
+                int tLv = readLe32(subBytes, 1264);
+                int ppNorm = readLe32(subBytes, 1268);
+                int ppChg = readLe32(subBytes, 1272);
+                int nBank = subBytes[1276 + 2] & 0xff, nSpr = subBytes[1276 + 3] & 0xff;
+                int cBank = subBytes[1284 + 2] & 0xff, cSpr = subBytes[1284 + 3] & 0xff;
+                String nName = readCstr(subBytes, 1292, 32);
+                String cName = readCstr(subBytes, 1324, 32);
+                String nDesc = readCstr(subBytes, 1356, 128);
+                String cDesc = readCstr(subBytes, 1484, 128);
+                drawGlassWindow(c, dx, dy, dw, dh, (detName.isEmpty() ? "TECHNIQUE" : detName) + (tLv > 0 ? ("  LV " + tLv) : ""));
+                drawRoundBox(c, dx + 10f, dy + 46f, dw - 20f, 94f, 7f,
+                        Color.argb(242, 246, 251, 255), Color.rgb(142, 174, 206), 1.2f);
+                if (nBank <= 1) drawActIcon(c, nBank, nSpr, dx + 18f, dy + 54f, 24f, 24f);
+                drawTxt(c, nName.isEmpty() ? "Normal" : nName, dx + 48f, dy + 70f, 13f, Color.rgb(20, 36, 66), Paint.Align.LEFT);
+                drawTxt(c, "PP " + ppNorm, dx + dw - 18f, dy + 70f, 12f, Color.rgb(28, 102, 186), Paint.Align.RIGHT);
+                drawWrappedTxt(c, nDesc, dx + 18f, dy + 94f, dw - 36f, 11.5f, 15.5f, 3, Color.rgb(42, 66, 98));
+
+                drawRoundBox(c, dx + 10f, dy + 148f, dw - 20f, 98f, 7f,
+                        Color.argb(242, 252, 248, 236), Color.rgb(204, 154, 72), 1.2f);
+                if (cBank <= 1) drawActIcon(c, cBank, cSpr, dx + 18f, dy + 156f, 24f, 24f);
+                drawTxt(c, cName.isEmpty() ? "Charged" : cName, dx + 48f, dy + 172f, 13f, Color.rgb(122, 64, 8), Paint.Align.LEFT);
+                drawTxt(c, "PP " + ppChg, dx + dw - 18f, dy + 172f, 12f, Color.rgb(176, 88, 10), Paint.Align.RIGHT);
+                drawWrappedTxt(c, cDesc, dx + 18f, dy + 196f, dw - 36f, 11.5f, 15.5f, 3, Color.rgb(74, 58, 36));
+            } else if (detValid != 0 && !detName.isEmpty()) {
+                drawGlassWindow(c, dx, dy, dw, dh, detName);
+                // Rarity stars (right side of header)
+                if (detRarity > 0) {
+                    int nStars = Math.min(7, detRarity);
+                    float sx0 = dx + dw - 16f - nStars * 13f;
+                    for (int si = 0; si < nStars; si++) {
+                        int starSlot = (detRarity >= 6) ? 17 : 15; // Red 6-7* or Gold
+                        drawMenuIcon(c, starSlot, sx0 + si * 13f, dy + 16f, 14f, 14f);
+                    }
+                }
+                drawRoundBox(c, dx + 10f, dy + 46f, dw - 20f, dh - 56f, 7f,
+                        Color.argb(242, 246, 251, 255), Color.rgb(142, 174, 206), 1.2f);
+                float iy = dy + 64f;
+                if (!detSub.isEmpty()) {
+                    drawTxt(c, detSub, dx + 18f, iy, 12f, Color.rgb(66, 94, 128), Paint.Align.LEFT);
+                    // Class compatibility badges (HH..NF)
+                    if (detClsMask != 0) {
+                        float bx = dx + dw - 18f - 7 * 17f;
+                        for (int ci = 0; ci < 7; ci++) {
+                            boolean allow = ((detClsMask & (1 << ci)) != 0);
+                            drawMenuIcon(c, allow ? (19 + ci) : 18, bx + ci * 17f, iy - 13f, 16f, 16f);
+                            if (ci == detPlyGrp) {
+                                drawMenuIcon(c, 26, bx + ci * 17f, iy - 13f, 16f, 16f);
+                            }
+                        }
+                    }
+                    iy += 18f;
+                }
+                if (!detDesc.isEmpty()) {
+                    iy = drawWrappedTxt(c, detDesc, dx + 18f, iy, dw - 36f, 11.8f, 15.5f, 3, Color.rgb(34, 56, 86));
+                    iy += 4f;
+                }
+                if (statCnt > 0) {
+                    pFill.setColor(Color.argb(180, 150, 178, 206));
+                    c.drawRect(dx + 18f, iy - 6f, dx + dw - 18f, iy - 5f, pFill);
+                    iy += 10f;
+                    for (int s = 0; s < statCnt; s++) {
+                        int so = 1612 + s * 44;
+                        String sk = readCstr(subBytes, so, 16);
+                        String sv = readCstr(subBytes, so + 16, 24);
+                        int sd = readLe32(subBytes, so + 40);
+                        drawTxt(c, sk, dx + 18f, iy, 12f, Color.rgb(60, 88, 120), Paint.Align.LEFT);
+                        int vc = sd > 0 ? Color.rgb(20, 132, 62) : (sd < 0 ? Color.rgb(204, 38, 38) : Color.rgb(20, 34, 58));
+                        drawTxt(c, sv, dx + dw - 18f, iy, 12f, vc, Paint.Align.RIGHT);
+                        iy += 17.5f;
+                    }
+                }
+            }
+
+            // Submenu Action List (popup_mode == 1) or Drop Quantity (popup_mode == 2)
+            if (popMode == 1 || popMode == 2) {
+                String pTitle = readCstr(subBytes, 432, 32);
+                String pMsg = readCstr(subBytes, 464, 160);
+                float pw = 340f;
+                float ph = (popMode == 2) ? 168f : Math.max(150f, 76f + popCnt * 42f + (pMsg.isEmpty() ? 0f : 42f));
+                float px = (VW - pw) * 0.5f, py = (VH - ph) * 0.5f;
+                drawGlassWindow(c, px, py, pw, ph, pTitle.isEmpty() ? "ACTION" : pTitle);
+                float my = py + 52f;
+                if (!pMsg.isEmpty()) {
+                    my = drawWrappedTxt(c, pMsg, px + 18f, my + 12f, pw - 36f, 12.5f, 17f, 3, Color.rgb(22, 42, 74));
+                    my += 6f;
+                }
+                if (popMode == 2) {
+                    drawRoundBox(c, px + 24f, my + 6f, pw - 48f, 44f, 8f,
+                            Color.argb(244, 244, 176, 36), Color.rgb(196, 110, 10), 2f);
+                    drawTxt(c, "◀   " + popQty + " / " + popMax + "   ▶", px + pw * 0.5f, my + 34f, 17f, Color.rgb(22, 24, 34), Paint.Align.CENTER);
+                } else {
+                    for (int pi = 0; pi < popCnt; pi++) {
+                        String plbl = readCstr(subBytes, 624 + pi * 24, 24);
+                        boolean pen = readLe32(subBytes, 720 + pi * 4) != 0;
+                        boolean psel = (pi == popCur);
+                        drawGlassPill(c, px + 14f, my + pi * 40f, pw - 28f, 34f, psel, plbl, pen ? "" : "—", "");
+                    }
+                }
+            }
+
+            String hBar = (tabCnt > 1)
+                    ? ("↑↓: SELECT (" + itemCnt + ")   ·   " + okLbl + ": ACTION   ·   " + backLbl + ": BACK   ·   L/R: TABS")
+                    : ("↑↓: SELECT   ·   " + okLbl + ": SELECT   ·   " + backLbl + ": BACK   ·   START: CLOSE");
+            drawHintBar(c, hBar);
         }
 
         private void drawHintBar(Canvas c, String text) {
@@ -1812,41 +2258,64 @@ public class MainActivity extends Activity {
                         VW * 0.5f, VH - 28f, 11.5f, Color.argb(180, 188, 216, 246), Paint.Align.CENTER);
             } else if (gs == 3) {
                 if (pg == 0) {
+                    // Scrollable 15-Slot Select File (7 visible rows + vertical scrollbar + 2 side-by-side footer buttons)
                     int spg = (feInts[95] >= 0 && feInts[95] < 5) ? feInts[95] : 0;
-                    drawGlassWindow(c, 28f, 36f, 392f, 456f, "SELECT FILE  ·  PAGE " + (spg + 1) + " / 5");
-                    for (int pi = 0; pi < 5; pi++) {
-                        float tx = 40f + pi * 74.4f;
-                        boolean act = (pi == spg);
-                        drawRoundBox(c, tx, 82f, 70f, 22f, 5f,
-                                act ? Color.argb(245, 42, 132, 210) : Color.argb(215, 214, 228, 244),
-                                act ? Color.argb(245, 148, 224, 255) : Color.argb(220, 136, 166, 198), 1.4f);
-                        drawTxt(c, (pi * 3 + 1) + "-" + (pi * 3 + 3), tx + 35f, 97f, 11.5f,
-                                act ? Color.WHITE : Color.rgb(38, 62, 92), Paint.Align.CENTER);
-                    }
                     int cur = feInts[2];
-                    for (int i = 0; i < 3; i++) {
-                        int b = 16 + i * 5;
-                        boolean occ = feInts[b] != 0;
-                        int cid = feInts[b + 1];
-                        int lv = Math.max(1, feInts[b + 2]);
-                        int snum = spg * 3 + i + 1;
-                        String sname = readCstr(feNames, 16 + i * 16, 16);
+                    int absSlot = (cur >= 0 && cur < 3) ? (spg * 3 + cur) : (spg * 3);
+                    drawGlassWindow(c, 24f, 26f, 404f, 472f, "SELECT FILE");
+
+                    int visSlots = 7;
+                    int winStart = Math.max(0, Math.min(15 - visSlots, absSlot - 3));
+                    float listX = 36f, listY = 74f, listW = 368f, rowH = 44f, gap = 5f;
+                    for (int vi = 0; vi < visSlots; vi++) {
+                        int si = winStart + vi;
+                        boolean occ;
+                        int cid, lv;
+                        String sname;
+                        if (hasAllSlots) {
+                            int b = si * 5;
+                            occ = allSlotInts[b] != 0;
+                            cid = allSlotInts[b + 1];
+                            lv = Math.max(1, allSlotInts[b + 2]);
+                            sname = readCstr(allSlotNames, si * 16, 16);
+                        } else {
+                            int local = si - spg * 3;
+                            if (local >= 0 && local < 3) {
+                                int b = 16 + local * 5;
+                                occ = feInts[b] != 0;
+                                cid = feInts[b + 1];
+                                lv = Math.max(1, feInts[b + 2]);
+                                sname = readCstr(feNames, 16 + local * 16, 16);
+                            } else {
+                                occ = false; cid = 0; lv = 1; sname = "";
+                            }
+                        }
                         if (sname.isEmpty()) sname = "HUNTER";
                         String cn = (cid >= 0 && cid < CLASS_NAMES.length) ? CLASS_NAMES[cid] : "Hunter";
                         String cr = (cid >= 0 && cid < CLASS_RACE.length) ? CLASS_RACE[cid] : "Human";
-                        String ca = (cid >= 0 && cid < CLASS_ARCH.length) ? CLASS_ARCH[cid] : "Hunter";
-                        float ry = 112f + i * 64f;
+                        boolean isSel = (cur >= 0 && cur < 3 && si == absSlot);
+                        float ry = listY + vi * (rowH + gap);
                         if (occ) {
-                            drawGlassPill(c, 40f, ry, 368f, 56f, cur == i,
-                                    snum + ". " + sname, "LV " + lv, cn + " (" + cr + " " + ca + ")");
+                            drawGlassPill(c, listX, ry, listW, rowH, isSel,
+                                    (si + 1) + ". " + sname, "LV " + lv, cn + " (" + cr + ")");
                         } else {
-                            drawGlassPill(c, 40f, ry, 368f, 56f, cur == i,
-                                    snum + ". NEW CHARACTER", "", "Empty Save Slot " + snum + " of 15 — Create a new Hunter");
+                            drawGlassPill(c, listX, ry, listW, rowH, isSel,
+                                    (si + 1) + ". NEW CHARACTER", "", "Empty Slot " + (si + 1) + " of 15");
                         }
                     }
-                    drawGlassPill(c, 40f, 308f, 368f, 48f, cur == 3, "OPTIONS / SETTINGS", "", "");
-                    drawGlassPill(c, 40f, 364f, 368f, 48f, cur == 4, "RETURN TO TITLE", "", "");
-                    drawHintBar(c, okLbl + ": SELECT   ·   " + backLbl + ": TITLE   ·   L / R: PAGE 1-5");
+                    // Vertical scrollbar track + thumb
+                    float sbX = listX + listW + 6f, sbY = listY, sbH = visSlots * (rowH + gap) - gap;
+                    drawRoundBox(c, sbX, sbY, 6f, sbH, 3f, Color.argb(140, 148, 178, 210), 0, 0f);
+                    float thumbH = sbH * (visSlots / 15f);
+                    float thumbY = sbY + (sbH - thumbH) * (winStart / (float) (15 - visSlots));
+                    drawRoundBox(c, sbX, thumbY, 6f, thumbH, 3f, Color.rgb(46, 128, 208), 0, 0f);
+
+                    // 2 Side-by-Side Footer Buttons (Options / Return to Title)
+                    float fy = listY + sbH + 14f;
+                    float fw = (listW + 12f - 8f) * 0.5f;
+                    drawGlassPill(c, listX, fy, fw, 44f, cur == 3, "OPTIONS", "", "");
+                    drawGlassPill(c, listX + fw + 8f, fy, fw, 44f, cur == 4, "TITLE SCREEN", "", "");
+                    drawHintBar(c, "↑↓: SCROLL SLOTS (1-15)   ·   " + okLbl + ": SELECT   ·   " + backLbl + ": TITLE   ·   L/R: JUMP PAGE");
                 } else if (pg == 2) {
                     int as = (feInts[5] >= 0 && feInts[5] < 3) ? feInts[5] : 0;
                     int b = 16 + as * 5;
@@ -1889,33 +2358,69 @@ public class MainActivity extends Activity {
                     int sub = feInts[3];
                     int cur = feInts[2];
                     if (sub == 0) {
+                        // Panoramic Race Select: Stepper + 3 Horizontal Tabs + Huge ROM Race Art + Verbatim DS Description
                         int rSel = Math.max(0, Math.min(2, cur));
-                        drawGlassWindow(c, 28f, 44f, 384f, 428f, "CREATE CHARACTER · RACE");
+                        drawStepper(c, 0, "1. RACE");
+                        float wx = 34f, wy = 50f, ww = 892f, wh = 448f;
+                        drawGlassWindow(c, wx, wy, ww, wh, "SELECT RACE");
+                        // Horizontal 3-race selector pills
+                        float tabW = (ww - 44f) / 3f;
                         for (int r = 0; r < 3; r++) {
-                            drawGlassPill(c, 40f, 96f + r * 64f, 360f, 56f, cur == r,
-                                    RACE_NAMES[r], RACE_CLASSES[r].length + " CLASSES", "");
+                            float tx = wx + 14f + r * (tabW + 8f);
+                            drawGlassPill(c, tx, wy + 48f, tabW, 42f, r == rSel,
+                                    RACE_NAMES[r].toUpperCase(Locale.US), RACE_CLASSES[r].length + " CLASSES", "");
                         }
-                        drawRoundBox(c, 40f, 300f, 360f, 150f, 8f,
-                                Color.argb(232, 208, 228, 246), Color.argb(190, 122, 162, 202), 1.4f);
-                        drawTxt(c, RACE_NAMES[rSel].toUpperCase(Locale.US), 52f, 326f, 15f, Color.rgb(18, 42, 78), Paint.Align.LEFT);
-                        drawTxt(c, RACE_DESC[rSel].substring(0, Math.min(44, RACE_DESC[rSel].length())),
-                                52f, 354f, 12.5f, Color.rgb(34, 62, 98), Paint.Align.LEFT);
-                        if (RACE_DESC[rSel].length() > 44) {
-                            drawTxt(c, RACE_DESC[rSel].substring(44).trim(),
-                                    52f, 374f, 12.5f, Color.rgb(34, 62, 98), Paint.Align.LEFT);
+                        // Panoramic Race Artwork Showcase
+                        float ax = wx + 14f, ay = wy + 100f, aw = ww - 28f, ah = 266f;
+                        drawRoundBox(c, ax, ay, aw, ah, 8f,
+                                Color.argb(240, 236, 245, 255), Color.rgb(122, 162, 202), 1.4f);
+                        Bitmap rArt = ensureRaceArtBmp(rSel);
+                        if (rArt != null) {
+                            float fitW = aw - 16f, fitH = fitW * (116f / 252f);
+                            if (fitH > ah - 12f) { fitH = ah - 12f; fitW = fitH * (252f / 116f); }
+                            float ix = ax + (aw - fitW) * 0.5f, iy = ay + (ah - fitH) * 0.5f;
+                            tmpDst.set(ix, iy, ix + fitW, iy + fitH);
+                            c.drawBitmap(rArt, null, tmpDst, bmpPaint);
                         }
-                        drawTxt(c, RACE_PERK[rSel], 52f, 412f, 11.5f, Color.rgb(42, 92, 148), Paint.Align.LEFT);
-                        drawHintBar(c, okLbl + ": NEXT (SELECT CLASS)   ·   " + backLbl + ": FILE SELECT");
+                        // Verbatim DS Race Description Card
+                        drawRoundBox(c, ax, ay + ah + 8f, aw, 64f, 8f,
+                                Color.argb(242, 246, 251, 255), Color.rgb(138, 174, 208), 1.2f);
+                        drawTxt(c, RACE_NAMES[rSel].toUpperCase(Locale.US), ax + 16f, ay + ah + 31f, 15f, Color.rgb(18, 42, 78), Paint.Align.LEFT);
+                        drawWrappedTxt(c, RACE_DESC[rSel], ax + 16f, ay + ah + 52f, aw - 32f, 13f, 17f, 2, Color.rgb(34, 62, 98));
+                        drawHintBar(c, "◀▶ / ↑↓: SWITCH RACE   ·   " + okLbl + ": NEXT (SELECT CLASS)   ·   " + backLbl + ": FILE SELECT");
                     } else {
+                        // Static Non-Expanding Class Select: Stepper + Static Left List + Right Class Art & Verbatim DS Desc
                         int rIdx = Math.max(0, Math.min(2, sub - 1));
                         int[] clist = RACE_CLASSES[rIdx];
-                        drawGlassWindow(c, 28f, 42f, 384f, 446f, "SELECT CLASS · " + RACE_NAMES[rIdx].toUpperCase(Locale.US));
+                        int selIdx = Math.max(0, Math.min(clist.length - 1, cur));
+                        int selCid = clist[selIdx];
+                        drawStepper(c, 1, "1. RACE: " + RACE_NAMES[rIdx].toUpperCase(Locale.US));
+
+                        drawGlassWindow(c, 26f, 50f, 272f, 448f, "CHOOSE CLASS");
                         for (int i = 0; i < clist.length; i++) {
                             int cid = clist[i];
-                            drawGlassPill(c, 40f, 94f + i * 60f, 360f, 52f, cur == i,
-                                    CLASS_NAMES[cid], CLASS_ARCH[cid], "");
+                            drawGlassPill(c, 38f, 98f + i * 58f, 248f, 50f, cur == i,
+                                    CLASS_NAMES[cid], "", CLASS_ARCH[cid]);
                         }
-                        drawHintBar(c, okLbl + ": NEXT (CUSTOMIZE)   ·   " + backLbl + ": RACE SELECT");
+
+                        // Right Class Artwork & Verbatim Description Panel
+                        float rx = 312f, ry = 50f, rw = 622f, rh = 448f;
+                        drawGlassWindow(c, rx, ry, rw, rh, CLASS_NAMES[selCid] + "  ·  " + CLASS_ARCH[selCid]);
+                        float ax = rx + 14f, ay = ry + 48f, aw = rw - 28f, ah = 292f;
+                        drawRoundBox(c, ax, ay, aw, ah, 8f,
+                                Color.argb(242, 238, 246, 255), Color.rgb(122, 162, 202), 1.4f);
+                        if (hasClassArt) {
+                            float fitW = aw - 16f, fitH = fitW * (110f / 256f);
+                            if (fitH > ah - 12f) { fitH = ah - 12f; fitW = fitH * (256f / 110f); }
+                            float ix = ax + (aw - fitW) * 0.5f, iy = ay + (ah - fitH) * 0.5f;
+                            tmpDst.set(ix, iy, ix + fitW, iy + fitH);
+                            c.drawBitmap(classArtBmp, null, tmpDst, bmpPaint);
+                        }
+                        drawRoundBox(c, ax, ay + ah + 10f, aw, 86f, 8f,
+                                Color.argb(244, 246, 251, 255), Color.rgb(138, 174, 208), 1.2f);
+                        drawTxt(c, CLASS_NAMES[selCid], ax + 16f, ay + ah + 34f, 16f, Color.rgb(18, 42, 78), Paint.Align.LEFT);
+                        drawWrappedTxt(c, CLASS_DESC[selCid], ax + 16f, ay + ah + 58f, aw - 32f, 13.5f, 18f, 2, Color.rgb(34, 62, 98));
+                        drawHintBar(c, "↑↓: SELECT CLASS   ·   " + okLbl + ": NEXT (CUSTOMIZE)   ·   " + backLbl + ": RACE SELECT");
                     }
                 } else if (pg == 1) {
                     int cid = feInts[8];
@@ -2655,28 +3160,34 @@ public class MainActivity extends Activity {
                     drawTxt(c, northLbl + ": PORT SETTINGS", smSettingsBtn.centerX(), smSettingsBtn.centerY() + 5f,
                             12.5f, Color.WHITE, Paint.Align.CENTER);
                     drawHintBar(c, "↑↓: NAVIGATE   ·   " + okLbl + ": SELECT   ·   " + backLbl + "/START: CLOSE   ·   L/R: INFO   ·   " + northLbl + ": SETTINGS");
+                } else if (hud == 7) {
+                    // Death / Incapacitated Revive Dialog (HUD[7]) in Single-Screen Mode
+                    drawPsoStatusCard(c, 10f, 10f, 208f, 82f);
+                    float mw = 436f, mh = 188f;
+                    float mx = (VW - mw) * 0.5f, my = (VH - mh) * 0.5f - 10f;
+                    drawGlassWindow(c, mx, my, mw, mh, "INCAPACITATED");
+                    drawRoundBox(c, mx + 14f, my + 50f, mw - 28f, 76f, 8f,
+                            Color.argb(242, 246, 251, 255), Color.rgb(184, 92, 96), 1.4f);
+                    drawTxt(c, "Your HP has reached 0.", mx + mw * 0.5f, my + 80f, 15.5f, Color.rgb(168, 28, 36), Paint.Align.CENTER);
+                    drawTxt(c, "Return to the city medical center to recover.", mx + mw * 0.5f, my + 106f, 13f, Color.rgb(34, 56, 86), Paint.Align.CENTER);
+                    drawGlassPill(c, mx + 98f, my + 136f, mw - 196f, 38f, true, "RETURN TO CITY", "", "");
+                    drawHintBar(c, okLbl + ": RETURN TO CITY");
+                } else if (hasSubmenu && (hud == 3 || hud == 4 || hud == 5 || hud == 6 || hud == 11 || hud == 12)) {
+                    drawNativeSubmenu(c, hud, okLbl, backLbl);
                 } else if (hud != 19) {
-                    // Start Menu Submenus (HUD 3..13, 17..18): PSO L-Frame + Despeckled eng1Alpha cutouts!
+                    // Remaining Start Menu Submenus (Quest Info / Quest / Party / Event): Clean L-Frame + Despeckled eng1Alpha
                     drawPsoLFrame(c);
                     drawPsoStatusCard(c, 10f, 10f, 206f, 82f);
                     drawRoundBox(c, 10f, 102f, 206f, 28f, 6f,
                             Color.argb(235, 28, 76, 138), Color.argb(200, 108, 188, 248), 1.4f);
                     drawTxt(c, hudSubLabel(hud).toUpperCase(Locale.US), 20f, 121f, 14f, Color.WHITE, Paint.Align.LEFT);
 
-                    if (hud != 3) {
-                        int as = feInts[5];
-                        int cid = (as >= 0 && as < 3) ? feInts[16 + as * 5 + 1] : 0;
-                        String pcls = (cid >= 0 && cid < CLASS_NAMES.length) ? CLASS_NAMES[cid] : "Hunter";
-                        drawPsoInfoPanel(c, 696f, 264f, 252f, 238f, pcls);
-                    }
                     for (int[] b : getStartSubmenuBlits(hud)) {
                         tmpSrc.set(b[0], b[1], b[0] + b[2], b[1] + b[3]);
                         tmpDst.set(b[4], b[5], b[4] + b[6], b[5] + b[7]);
                         c.drawBitmap(eng1AlphaBmp, tmpSrc, tmpDst, crispPaint);
                     }
-                    drawHintBar(c, hud == 3
-                            ? ("D-PAD: SELECT SLOT/ACTION   ·   " + okLbl + ": ASSIGN   ·   " + backLbl + ": BACK   ·   START: CLOSE")
-                            : ("D-PAD / TAP: NAVIGATE   ·   " + okLbl + ": SELECT   ·   " + backLbl + ": BACK   ·   START: CLOSE"));
+                    drawHintBar(c, "D-PAD / TAP: NAVIGATE   ·   " + okLbl + ": SELECT   ·   " + backLbl + ": BACK   ·   START: CLOSE");
                 }
             } else if (gs != 14 && swapLcd) {
                 // Fallback transparent DS sub-screen overlay for uncommon screens (e.g. Visual Chat)
@@ -2877,8 +3388,19 @@ public class MainActivity extends Activity {
 
                 boolean okFe = nativeGetFrontendUi(feInts, feNames) != 0;
                 hasFe = okFe;
+                hasAllSlots = (okFe && feInts[0] == 3 && feInts[1] == 0)
+                        && (nativeGetAllSlots(allSlotInts, allSlotNames) != 0);
                 hasFieldMap = (nativeGetFieldMap(fmapHdr, fmapRooms) != 0);
                 shopViewMode = (okFe && (feInts[0] == 1 || feInts[0] == 8)) ? nativeGetShopUi(shopBytes) : 0;
+                hasSubmenu = (okFe && feInts[0] == 1 && (feInts[31] == 3 || feInts[31] == 4 || feInts[31] == 5
+                        || feInts[31] == 6 || feInts[31] == 11 || feInts[31] == 12))
+                        && (nativeGetSubmenuUi(subBytes) != 0);
+                if (okFe && feInts[0] == 9 && feInts[1] == 0 && feInts[3] > 0) {
+                    if (nativeCopyClassArtArgb(classArtBuf) != 0) {
+                        classArtBmp.setPixels(classArtBuf, 0, DS_W, 0, 0, DS_W, 110);
+                        hasClassArt = true;
+                    }
+                }
                 if (okFe) {
                     int prevGs = curGs;
                     curGs = feInts[0];

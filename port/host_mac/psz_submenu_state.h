@@ -28,9 +28,10 @@ typedef struct {
     uint8_t equipped;       /* 1 if currently equipped */
     uint8_t dim;            /* 1 if non-actionable / empty / unlearned */
     uint8_t is_special;     /* 1 for Unequip / special action row */
-    uint8_t icon_bank;      /* Optional original DS icon bank (0/1, 255 = none) */
-    uint8_t icon_spr;       /* Optional original DS icon index */
-    uint8_t pad[2];
+    uint8_t icon_bank;      /* Original DS icon bank: 0=obs_btlcom(32..40), 1=obs_menucom(56..59), 255=none */
+    uint8_t icon_spr;       /* Sprite index inside bank (0..8 for bank 0, 0..3 for bank 1) */
+    uint8_t status_badge;   /* 0=none, 1=blue [E] equipped (obs_menulr 45), 2=red [X] unuseable (obs_menulr 46) */
+    uint8_t pad;
 } PszSubmenuRow;            /* 56 bytes */
 
 typedef struct {
@@ -54,9 +55,11 @@ typedef struct {
     int32_t row_base;       /* First index stored in rows[] */
     int32_t row_count;      /* Valid entries in rows[] (0..PSZ_SUB_MAX_ROWS) */
 
-    int32_t detail_valid;   /* 1 if right detail card should render */
-    int32_t detail_rarity;  /* 0..7 stars */
-    int32_t stat_count;     /* 0..PSZ_SUB_MAX_STATS */
+    int32_t detail_valid;           /* 1 if right detail card should render */
+    int32_t detail_rarity;          /* 0..7 stars */
+    int32_t stat_count;             /* 0..PSZ_SUB_MAX_STATS */
+    uint32_t detail_class_mask;     /* Bit 0..6 = HH,NH,CH,HR,CR,HF,NF equippable (0 = N/A) */
+    int32_t detail_player_cls_grp;  /* 0..6 active player's class group for highlight frame (-1 = none) */
 
     int32_t popup_mode;     /* 0=none, 1=action list, 2=drop qty, 3=save yes/no, 4=save status */
     int32_t popup_cursor;   /* Selected row in popup */

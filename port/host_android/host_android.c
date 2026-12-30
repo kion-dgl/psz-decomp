@@ -25,6 +25,8 @@
 #include "psz_frontend_state.h"
 #include "psz_field_map.h"
 #include "psz_shop_state.h"
+#include "psz_submenu_state.h"
+#include "psz_rom_icons.h"
 
 #define LOG_TAG "PSZ"
 #define LOGI(...) __android_log_print(ANDROID_LOG_INFO,  LOG_TAG, __VA_ARGS__)
@@ -59,6 +61,15 @@ struct w2c_env {
     PszFrontendUiState cur_fe;
     PszFieldMapState   cur_fmap;
     PszShopUiState     cur_shop;
+    PszSubmenuUiState  cur_sub;
+    uint32_t class_art_argb[DS_W * 110];
+    int      class_art_valid;
+    uint32_t *menu_icons_argb;
+    int       menu_icons_w, menu_icons_h;
+    uint32_t *act_icons_argb[2];
+    int       act_icons_w[2], act_icons_h[2];
+    uint32_t *race_art_argb[3];
+    int       race_art_ready;
     uint32_t arm9_ptr;
     int single_mode;
     int single_swapped;
@@ -714,29 +725,22 @@ static void render_ds_eng0_hd(struct w2c_env *env, const uint8_t *mem, uint32_t 
         render_ds_screen_ex(mem, 0, env->tmp_behind, 4u);
         ensure_studio_cache(hd_w, hd_h, 0);
         memcpy(out_hd, g_studio_cache_rgba, (size_t)hd_w * (size_t)hd_h * sizeof(uint32_t));
-        const int src_y0 = 24, src_h = DS_H - src_y0;
-        int box_x0 = (hd_w * 45) / 100, box_x1 = (hd_w * 96) / 100;
-        int box_y0 = (hd_h * 7)  / 100, box_y1 = (hd_h * 87) / 100;
-        int bw_box = box_x1 - box_x0, bh_box = box_y1 - box_y0;
-        if (bw_box > 16 && bh_box > 16) {
-            int aw = bw_box, ah = (aw * src_h) / DS_W;
-            if (ah > bh_box) { ah = bh_box; aw = (ah * DS_W) / src_h; }
-            int ax0 = box_x0 + (bw_box - aw) / 2, ay0 = box_y0 + (bh_box - ah) / 2;
-            uint32_t frame_rgba = argb_to_rgba(0xff5f87acu);
-            for (int dy = -2; dy < ah + 2; dy++) {
-                int hy = ay0 + dy;
-                if (hy < 0 || hy >= hd_h) continue;
-                uint32_t *dst = out_hd + hy * hd_w;
-                for (int dx = -2; dx < aw + 2; dx++) {
-                    int hx = ax0 + dx;
-                    if (hx < 0 || hx >= hd_w) continue;
-                    if (dx < 0 || dx >= aw || dy < 0 || dy >= ah) { dst[hx] = frame_rgba; continue; }
-                    int sx = (dx * DS_W) / aw, sy = src_y0 + (dy * src_h) / ah;
-                    uint32_t p_rgba = env->tmp_behind[sy * DS_W + sx];
-                    if (!psz_is_ds_magenta_key(argb_to_rgba(p_rgba))) dst[hx] = p_rgba;
+        /* Extract clean 256x110 feathered ARGB8888 class art for native Java UI showcase */
+        const int src_y0 = 24, art_h = 110;
+        for (int dy = 0; dy < art_h; dy++) {
+            uint32_t alpha = (dy >= art_h - 14) ? (uint32_t)(((art_h - dy) * 255) / 14) : 255u;
+            const uint32_t *srow = env->tmp_behind + (src_y0 + dy) * DS_W;
+            uint32_t *drow = env->class_art_argb + dy * DS_W;
+            for (int sx = 0; sx < DS_W; sx++) {
+                uint32_t p_argb = argb_to_rgba(srow[sx]);
+                if (psz_is_ds_magenta_key(p_argb)) {
+                    drow[sx] = 0x00f0f6fcu;
+                } else {
+                    drow[sx] = (alpha << 24) | (p_argb & 0x00ffffffu);
                 }
             }
         }
+        env->class_art_valid = 1;
         return;
     }
 
@@ -970,6 +974,15 @@ static void pump_input_and_render(struct w2c_env *env) {
                 memcpy(&env->cur_shop, m->data + sh_ptr, sizeof(env->cur_shop));
             }
         }
+        memset(&env->cur_sub, 0, sizeof(env->cur_sub));
+        if (env->cur_fe.gs == 1 && (env->cur_fe.hud_id == 3 || env->cur_fe.hud_id == 4 ||
+                                    env->cur_fe.hud_id == 5 || env->cur_fe.hud_id == 6 ||
+                                    env->cur_fe.hud_id == 11 || env->cur_fe.hud_id == 12)) {
+            u32 sm_ptr = w2c_psz__game_psz_port_query_submenu_ui(env->game);
+            if (sm_ptr && (size_t)sm_ptr + sizeof(env->cur_sub) <= m->size) {
+                memcpy(&env->cur_sub, m->data + sm_ptr, sizeof(env->cur_sub));
+            }
+        }
     }
     if (env->cur_fe.gs < 0 && env->arm9_ptr && (size_t)env->arm9_ptr + 0x101dfcu <= m->size) {
         uint32_t gsm = rd32(m->data, env->arm9_ptr + 0x101df8u);
@@ -991,12 +1004,15 @@ static void pump_input_and_render(struct w2c_env *env) {
 
     int gs = env->cur_fe.gs;
     int hud_id = env->cur_fe.hud_id;
+    int is_native_sub = (hud_id == 3 || hud_id == 4 || hud_id == 5 || hud_id == 6 ||
+                         hud_id == 7 || hud_id == 11 || hud_id == 12 ||
+                         hud_id == 15 || hud_id == 16 || hud_id == 19);
     int want_hud0_widgets = (env->single_mode && !env->single_swapped &&
                              gs == 1 && hud_id <= 0 && env->vblank_pumped_this_frame == 0);
     int want_start_sub_cards = (env->single_mode && !env->single_swapped &&
-                                gs == 1 && hud_id >= 3 && hud_id != 14 && hud_id != 15 && hud_id != 16 && hud_id != 19);
+                                gs == 1 && hud_id >= 3 && hud_id != 14 && !is_native_sub);
     int need_eng1 = (!env->single_mode || env->single_swapped ||
-                     (gs == 1 && hud_id >= 2) ||
+                     (gs == 1 && hud_id >= 2 && !is_native_sub) ||
                      gs == 4 || gs == 5 || gs == 6 ||
                      (gs == 9 && env->cur_fe.page_id == 2) ||
                      want_hud0_widgets);
@@ -1370,6 +1386,36 @@ u32 w2c_env_psz_host_fps_mode(struct w2c_env *env) {
     return (env && env->fps_mode == 60) ? 60u : 30u;
 }
 
+static uint8_t *and_rom_read_file(void *ctx, const char *rel_path, size_t *out_len) {
+    struct w2c_env *env = (struct w2c_env *)ctx;
+    if (out_len) *out_len = 0;
+    if (!env || !env->rom_buf || !rel_path) return NULL;
+    int fid = nds_fnt_find_file_id(env, rel_path);
+    if (fid < 0) return NULL;
+    uint32_t fs = 0, fsz = 0;
+    if (!rom_fid_bounds(env, (uint32_t)fid, &fs, &fsz) || fsz == 0) return NULL;
+    uint8_t *buf = (uint8_t *)malloc(fsz);
+    if (!buf) return NULL;
+    memcpy(buf, env->rom_buf + fs, fsz);
+    if (out_len) *out_len = fsz;
+    return buf;
+}
+
+static void and_free_rom_art(struct w2c_env *env) {
+    if (!env) return;
+    free(env->menu_icons_argb); env->menu_icons_argb = NULL;
+    env->menu_icons_w = env->menu_icons_h = 0;
+    for (int i = 0; i < 2; i++) {
+        free(env->act_icons_argb[i]); env->act_icons_argb[i] = NULL;
+        env->act_icons_w[i] = env->act_icons_h[i] = 0;
+    }
+    for (int i = 0; i < 3; i++) {
+        free(env->race_art_argb[i]); env->race_art_argb[i] = NULL;
+    }
+    env->race_art_ready = 0;
+    env->class_art_valid = 0;
+}
+
 /* ---- JNI Entry Points ---- */
 JNIEXPORT jint JNICALL
 Java_com_dashgl_psz_MainActivity_nativeInit(JNIEnv *jenv, jobject thiz, jstring jRomPath, jstring jSavePath) {
@@ -1383,6 +1429,7 @@ Java_com_dashgl_psz_MainActivity_nativeInit(JNIEnv *jenv, jobject thiz, jstring 
         free(g_game);
         g_game = NULL;
     }
+    and_free_rom_art(&g_env);
     free(g_env.rom_buf);
     memset(&g_env, 0, sizeof(g_env));
     g_booted = 0;
@@ -1698,6 +1745,89 @@ Java_com_dashgl_psz_MainActivity_nativeGetShopUi(JNIEnv *jenv, jobject thiz, jby
 }
 
 JNIEXPORT jint JNICALL
+Java_com_dashgl_psz_MainActivity_nativeGetSubmenuUi(JNIEnv *jenv, jobject thiz, jbyteArray jOut) {
+    (void)thiz;
+    if (!g_booted || !g_env.cur_sub.active || !jOut) return 0;
+    jsize n = (*jenv)->GetArrayLength(jenv, jOut);
+    if (n < (jsize)sizeof(PszSubmenuUiState)) return 0;
+    (*jenv)->SetByteArrayRegion(jenv, jOut, 0, (jsize)sizeof(PszSubmenuUiState), (const jbyte *)&g_env.cur_sub);
+    return 1;
+}
+
+JNIEXPORT jint JNICALL
+Java_com_dashgl_psz_MainActivity_nativeGetAllSlots(JNIEnv *jenv, jobject thiz, jintArray jOutInts, jbyteArray jOutNames) {
+    (void)thiz;
+    if (!g_booted || !g_env.cur_fe.all_slots_valid || !jOutInts || !jOutNames) return 0;
+    if ((*jenv)->GetArrayLength(jenv, jOutInts) < 75 || (*jenv)->GetArrayLength(jenv, jOutNames) < 240) return 0;
+    jint v[75];
+    jbyte names[240];
+    for (int i = 0; i < 15; i++) {
+        v[i * 5 + 0] = g_env.cur_fe.all_slots[i].occupied;
+        v[i * 5 + 1] = g_env.cur_fe.all_slots[i].class_id;
+        v[i * 5 + 2] = g_env.cur_fe.all_slots[i].level;
+        v[i * 5 + 3] = g_env.cur_fe.all_slots[i].playtime_sec;
+        v[i * 5 + 4] = g_env.cur_fe.all_slots[i].meseta;
+        memcpy(names + i * 16, g_env.cur_fe.all_slots[i].name, 16);
+    }
+    (*jenv)->SetIntArrayRegion(jenv, jOutInts, 0, 75, v);
+    (*jenv)->SetByteArrayRegion(jenv, jOutNames, 0, 240, names);
+    return 1;
+}
+
+JNIEXPORT jintArray JNICALL
+Java_com_dashgl_psz_MainActivity_nativeGetMenuIconsArgb(JNIEnv *jenv, jobject thiz) {
+    (void)thiz;
+    if (!g_booted || !g_env.rom_buf) return NULL;
+    if (!g_env.menu_icons_argb) {
+        g_env.menu_icons_argb = psz_rom_decode_menu_icons(and_rom_read_file, &g_env,
+                                                          &g_env.menu_icons_w, &g_env.menu_icons_h);
+    }
+    if (!g_env.menu_icons_argb || g_env.menu_icons_w <= 0 || g_env.menu_icons_h <= 0) return NULL;
+    jsize len = (jsize)(g_env.menu_icons_w * g_env.menu_icons_h);
+    jintArray arr = (*jenv)->NewIntArray(jenv, len);
+    if (arr) (*jenv)->SetIntArrayRegion(jenv, arr, 0, len, (const jint *)g_env.menu_icons_argb);
+    return arr;
+}
+
+JNIEXPORT jintArray JNICALL
+Java_com_dashgl_psz_MainActivity_nativeGetActIconsArgb(JNIEnv *jenv, jobject thiz, jint bank) {
+    (void)thiz;
+    if (!g_booted || !g_env.rom_buf || bank < 0 || bank > 1) return NULL;
+    if (!g_env.act_icons_argb[bank]) {
+        g_env.act_icons_argb[bank] = psz_rom_decode_act_icons(and_rom_read_file, &g_env, (int)bank,
+                                                              &g_env.act_icons_w[bank], &g_env.act_icons_h[bank]);
+    }
+    if (!g_env.act_icons_argb[bank] || g_env.act_icons_w[bank] <= 0 || g_env.act_icons_h[bank] <= 0) return NULL;
+    jsize len = (jsize)(g_env.act_icons_w[bank] * g_env.act_icons_h[bank]);
+    jintArray arr = (*jenv)->NewIntArray(jenv, len);
+    if (arr) (*jenv)->SetIntArrayRegion(jenv, arr, 0, len, (const jint *)g_env.act_icons_argb[bank]);
+    return arr;
+}
+
+JNIEXPORT jintArray JNICALL
+Java_com_dashgl_psz_MainActivity_nativeGetRaceArtArgb(JNIEnv *jenv, jobject thiz, jint race) {
+    (void)thiz;
+    if (!g_booted || !g_env.rom_buf || race < 0 || race > 2) return NULL;
+    if (!g_env.race_art_ready) {
+        g_env.race_art_ready = psz_rom_decode_race_art(and_rom_read_file, &g_env, g_env.race_art_argb) ? 1 : -1;
+    }
+    if (g_env.race_art_ready <= 0 || !g_env.race_art_argb[race]) return NULL;
+    jsize len = (jsize)(252 * 116);
+    jintArray arr = (*jenv)->NewIntArray(jenv, len);
+    if (arr) (*jenv)->SetIntArrayRegion(jenv, arr, 0, len, (const jint *)g_env.race_art_argb[race]);
+    return arr;
+}
+
+JNIEXPORT jint JNICALL
+Java_com_dashgl_psz_MainActivity_nativeCopyClassArtArgb(JNIEnv *jenv, jobject thiz, jintArray jDst) {
+    (void)thiz;
+    if (!g_booted || !g_env.class_art_valid || !jDst) return 0;
+    if ((*jenv)->GetArrayLength(jenv, jDst) < DS_W * 110) return 0;
+    (*jenv)->SetIntArrayRegion(jenv, jDst, 0, DS_W * 110, (const jint *)g_env.class_art_argb);
+    return 1;
+}
+
+JNIEXPORT jint JNICALL
 Java_com_dashgl_psz_MainActivity_nativeGetFieldMap(JNIEnv *jenv, jobject thiz, jintArray jOutHdr, jbyteArray jOutRooms) {
     (void)thiz;
     if (!g_booted || !jOutHdr || !jOutRooms) return 0;
@@ -1882,6 +2012,7 @@ Java_com_dashgl_psz_MainActivity_nativeShutdown(JNIEnv *jenv, jobject thiz) {
         free(g_game);
         g_game = NULL;
     }
+    and_free_rom_art(&g_env);
     free(g_env.rom_buf);
     g_env.rom_buf = NULL;
 }

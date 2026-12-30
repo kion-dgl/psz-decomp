@@ -80,6 +80,8 @@ const PszGpuOps g_psz_gpu_webgl = {
 #include "psz_frontend_state.h"
 #include "psz_field_map.h"
 #include "psz_shop_state.h"
+#include "psz_submenu_state.h"
+#include "psz_rom_icons.h"
 
 extern void psz_web_scratch_reset(void);
 
@@ -161,6 +163,16 @@ static int      g_studio_gpu_starry = -1;
 static PszFrontendUiState g_web_frontend_ui;
 static PszFieldMapState   g_web_field_map;
 static PszShopUiState     g_web_shop_ui;
+static PszSubmenuUiState  g_web_submenu_ui;
+static uint32_t g_web_class_art_rgba[DS_W * 110];
+static uint32_t *g_web_race_art_rgba[3] = { NULL, NULL, NULL };
+static int       g_web_race_art_loaded = 0;
+static uint32_t *g_web_act_icons_rgba[2] = { NULL, NULL };
+static int       g_web_act_icons_w[2] = { 0, 0 };
+static int       g_web_act_icons_loaded = 0;
+static uint32_t *g_web_menu_icons_rgba = NULL;
+static int       g_web_menu_icons_w = 0;
+static int       g_web_menu_icons_loaded = 0;
 static uint32_t g_web_shop_bg_3d[GX_MAX_W * GX_MAX_H];
 static int      g_web_shop_bg_w = 0, g_web_shop_bg_h = 0;
 
@@ -902,39 +914,18 @@ static void render_ds_eng0_hd(const uint8_t *mem, uint32_t *out_hd, int scale, i
         render_ds_screen_ex(mem, 0, g_tmp_behind, 4u); /* RGBA8888, capped white fade */
         ensure_studio_cache(hd_w, hd_h, 0);
         memcpy(out_hd, g_studio_cache_rgba, (size_t)hd_w * (size_t)hd_h * sizeof(uint32_t));
-        const int src_y0 = 24;
-        const int src_h  = DS_H - src_y0;
-        int box_x0 = (hd_w * 45) / 100;
-        int box_x1 = (hd_w * 96) / 100;
-        int box_y0 = (hd_h * 7) / 100;
-        int box_y1 = (hd_h * 87) / 100;
-        int bw_box = box_x1 - box_x0;
-        int bh_box = box_y1 - box_y0;
-        if (bw_box > 16 && bh_box > 16) {
-            int aw = bw_box;
-            int ah = (aw * src_h) / DS_W;
-            if (ah > bh_box) { ah = bh_box; aw = (ah * DS_W) / src_h; }
-            int ax0 = box_x0 + (bw_box - aw) / 2;
-            int ay0 = box_y0 + (bh_box - ah) / 2;
-            uint32_t frame_rgba = argb_to_rgba(0xff5f87acu);
-            for (int dy = -2; dy < ah + 2; dy++) {
-                int hy = ay0 + dy;
-                if (hy < 0 || hy >= hd_h) continue;
-                uint32_t *dst = out_hd + hy * hd_w;
-                for (int dx = -2; dx < aw + 2; dx++) {
-                    int hx = ax0 + dx;
-                    if (hx < 0 || hx >= hd_w) continue;
-                    if (dx < 0 || dx >= aw || dy < 0 || dy >= ah) {
-                        dst[hx] = frame_rgba;
-                        continue;
-                    }
-                    int sx = (dx * DS_W) / aw;
-                    int sy = src_y0 + (dy * src_h) / ah;
-                    uint32_t p_rgba = g_tmp_behind[sy * DS_W + sx];
-                    uint32_t p_argb = argb_to_rgba(p_rgba);
-                    if (!psz_is_ds_magenta_key(p_argb)) {
-                        dst[hx] = p_rgba;
-                    }
+        /* Extract clean cropped official Class artwork (y=26..135, 256x110 RGBA) with smooth bottom feather */
+        for (int y = 0; y < 110; y++) {
+            const uint32_t *src = g_tmp_behind + (26 + y) * DS_W;
+            uint32_t *dst = g_web_class_art_rgba + y * DS_W;
+            uint32_t alpha = (y >= 94) ? (uint32_t)(((110 - y) * 255) / 16) : 255u;
+            for (int x = 0; x < DS_W; x++) {
+                uint32_t p_rgba = src[x];
+                uint32_t p_argb = argb_to_rgba(p_rgba);
+                if (psz_is_ds_magenta_key(p_argb)) {
+                    dst[x] = 0x00fef8f2u;
+                } else {
+                    dst[x] = (alpha << 24) | (p_rgba & 0x00ffffffu);
                 }
             }
         }
@@ -1301,6 +1292,16 @@ static void pump_input_and_render(struct w2c_env *env) {
         if (sh_ptr && (size_t)sh_ptr + sizeof(g_web_shop_ui) <= m->size) {
             memcpy(&g_web_shop_ui, m->data + sh_ptr, sizeof(g_web_shop_ui));
         }
+        memset(&g_web_submenu_ui, 0, sizeof(g_web_submenu_ui));
+        if (g_web_gamestate == 1) {
+            int hid = g_web_frontend_ui.hud_id;
+            if (hid == 3 || hid == 4 || hid == 5 || hid == 6 || hid == 11 || hid == 12) {
+                u32 sp = w2c_psz__game_psz_port_query_submenu_ui(env->game);
+                if (sp && (size_t)sp + sizeof(g_web_submenu_ui) <= m->size) {
+                    memcpy(&g_web_submenu_ui, m->data + sp, sizeof(g_web_submenu_ui));
+                }
+            }
+        }
     }
     if (g_web_gamestate < 0 && g_web_arm9_ptr && (size_t)g_web_arm9_ptr + 0x101dfcu <= m->size) {
         uint32_t gsm = rd32(m->data, g_web_arm9_ptr + 0x101df8u);
@@ -1328,12 +1329,18 @@ static void pump_input_and_render(struct w2c_env *env) {
     int want_hud0_widgets = (g_web_single_mode && !g_web_single_swapped &&
                              g_web_gamestate == 1 && g_web_frontend_ui.hud_id <= 0 &&
                              env->vblank_pumped_this_frame == 0);
+    int native_sub = (g_web_gamestate == 1 &&
+                      (g_web_frontend_ui.hud_id == 3 || g_web_frontend_ui.hud_id == 4 ||
+                       g_web_frontend_ui.hud_id == 5 || g_web_frontend_ui.hud_id == 6 ||
+                       g_web_frontend_ui.hud_id == 7 || g_web_frontend_ui.hud_id == 11 ||
+                       g_web_frontend_ui.hud_id == 12));
     int want_start_sub_cards = (g_web_single_mode && !g_web_single_swapped &&
                                 g_web_gamestate == 1 && g_web_frontend_ui.hud_id >= 2 &&
+                                !native_sub &&
                                 g_web_frontend_ui.hud_id != 14 && g_web_frontend_ui.hud_id != 15 &&
-                                g_web_frontend_ui.hud_id != 19);
+                                g_web_frontend_ui.hud_id != 16 && g_web_frontend_ui.hud_id != 19);
     int need_eng1 = (!g_web_single_mode || g_web_single_swapped ||
-                     (g_web_gamestate == 1 && g_web_frontend_ui.hud_id >= 2 && g_web_frontend_ui.hud_id != 19) ||
+                     (g_web_gamestate == 1 && g_web_frontend_ui.hud_id >= 2 && !native_sub && g_web_frontend_ui.hud_id != 19) ||
                      g_web_gamestate == 4 || g_web_gamestate == 5 || g_web_gamestate == 6 ||
                      want_hud0_widgets);
     if (need_eng1) {
@@ -1707,8 +1714,94 @@ uint32_t psz_web_frontend_ui_ptr(void) { return (uint32_t)(uintptr_t)&g_web_fron
 __attribute__((export_name("psz_web_field_map_ptr")))
 uint32_t psz_web_field_map_ptr(void) { return (uint32_t)(uintptr_t)&g_web_field_map; }
 
+static uint8_t *psz_web_read_rom_cb(void *ctx, const char *rel, size_t *out_len) {
+    struct w2c_env *env = (struct w2c_env *)ctx;
+    if (out_len) *out_len = 0;
+    if (!env || !rel) return NULL;
+    while (*rel == '/') rel++;
+    int fid = nds_fnt_find_file_id(env, rel);
+    if (fid < 0) return NULL;
+    uint32_t fstart = 0, fsize = 0;
+    if (!rom_fid_bounds(env, (uint32_t)fid, &fstart, &fsize) || fsize == 0) return NULL;
+    uint8_t *buf = (uint8_t *)malloc(fsize);
+    if (!buf) return NULL;
+    js_rom_read(fstart, (uint32_t)(uintptr_t)buf, fsize);
+    if (out_len) *out_len = fsize;
+    return buf;
+}
+
 __attribute__((export_name("psz_web_shop_ui_ptr")))
 uint32_t psz_web_shop_ui_ptr(void) { return (uint32_t)(uintptr_t)&g_web_shop_ui; }
+
+__attribute__((export_name("psz_web_submenu_ui_ptr")))
+uint32_t psz_web_submenu_ui_ptr(void) { return (uint32_t)(uintptr_t)&g_web_submenu_ui; }
+
+__attribute__((export_name("psz_web_class_art_ptr")))
+uint32_t psz_web_class_art_ptr(void) { return (uint32_t)(uintptr_t)g_web_class_art_rgba; }
+
+__attribute__((export_name("psz_web_race_art_ptr")))
+uint32_t psz_web_race_art_ptr(uint32_t r) {
+    if (r >= 3u) return 0u;
+    if (!g_web_race_art_loaded) {
+        g_web_race_art_loaded = 1;
+        if (psz_rom_decode_race_art(psz_web_read_rom_cb, &g_env, g_web_race_art_rgba)) {
+            for (int i = 0; i < 3; i++) {
+                if (g_web_race_art_rgba[i]) psz_rom_argb_to_abgr(g_web_race_art_rgba[i], 252u * 116u);
+            }
+        }
+    }
+    return (uint32_t)(uintptr_t)g_web_race_art_rgba[r];
+}
+
+__attribute__((export_name("psz_web_act_icons_ptr")))
+uint32_t psz_web_act_icons_ptr(uint32_t bank) {
+    if (bank >= 2u) return 0u;
+    if (!g_web_act_icons_loaded) {
+        g_web_act_icons_loaded = 1;
+        for (int b = 0; b < 2; b++) {
+            int sw = 0, sh = 0;
+            uint32_t *px = psz_rom_decode_act_icons(psz_web_read_rom_cb, &g_env, b, &sw, &sh);
+            if (px && sw > 0 && sh > 0) {
+                psz_rom_argb_to_abgr(px, (size_t)sw * (size_t)sh);
+                g_web_act_icons_rgba[b] = px;
+                g_web_act_icons_w[b] = sw;
+            } else {
+                free(px);
+            }
+        }
+    }
+    return (uint32_t)(uintptr_t)g_web_act_icons_rgba[bank];
+}
+
+__attribute__((export_name("psz_web_act_icons_w")))
+uint32_t psz_web_act_icons_w(uint32_t bank) {
+    if (bank >= 2u) return 0u;
+    if (!g_web_act_icons_loaded) (void)psz_web_act_icons_ptr(bank);
+    return (uint32_t)g_web_act_icons_w[bank];
+}
+
+__attribute__((export_name("psz_web_menu_icons_ptr")))
+uint32_t psz_web_menu_icons_ptr(void) {
+    if (!g_web_menu_icons_loaded) {
+        g_web_menu_icons_loaded = 1;
+        int sw = 0, sh = 0;
+        uint32_t *px = psz_rom_decode_menu_icons(psz_web_read_rom_cb, &g_env, &sw, &sh);
+        if (px && sw > 0 && sh > 0) {
+            psz_rom_argb_to_abgr(px, (size_t)sw * (size_t)sh);
+            g_web_menu_icons_rgba = px;
+            g_web_menu_icons_w = sw;
+        } else {
+            free(px);
+        }
+    }
+    return (uint32_t)(uintptr_t)g_web_menu_icons_rgba;
+}
+
+__attribute__((export_name("psz_web_menu_icons_w")))
+uint32_t psz_web_menu_icons_w(void) {
+    if (!g_web_menu_icons_loaded) (void)psz_web_menu_icons_ptr();
+    return (uint32_t)g_web_menu_icons_w;
+}
 
 __attribute__((export_name("psz_web_swap_lcd")))
 uint32_t psz_web_swap_lcd(void) { return g_web_swap_lcd; }
