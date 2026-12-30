@@ -1511,6 +1511,7 @@ static void sub_copy_clean(char *dst, int cap, const char *src) {
     if (!s) { dst[0] = '\0'; return; }
     while (*s && oi < cap - 1) {
         u8 c = *s++;
+        if (c == 1u) break;
         if (c == '\r') continue;
         if (c == '\n') {
             dst[oi++] = ' ';
@@ -1764,6 +1765,80 @@ static int sub_bag_idx_equipped(u8 *sm, s32 bag_idx) {
     return 0;
 }
 
+extern u32   FUN_020afdf4(u32);
+extern u32   FUN_020afe00(u32);
+extern int   FUN_020b7030(void *, int);
+extern void *FUN_02084778(int, int);
+extern void *FUN_0208f068(void);
+extern void *FUN_0208efa8(void *, int, int, int);
+extern void *FUN_02077930(void);
+extern u32   FUN_02077d98(void *);
+extern s32   FUN_overlay_4__021273d4(u8 *, s32);
+extern s32   FUN_overlay_4__0212740c(u8 *, s32);
+
+static void sub_split_first_line(const char *src, char *line1, int cap1, char *rest, int cap2) {
+    int i = 0;
+    if (line1 && cap1 > 0) line1[0] = '\0';
+    if (rest  && cap2 > 0) rest[0]  = '\0';
+    if (!src) return;
+    while (src[i] && src[i] != 1 && src[i] != '\n' && src[i] != '\r') i++;
+    {
+        char tmp[128];
+        int n = (i < 127) ? i : 127;
+        int k;
+        for (k = 0; k < n; k++) tmp[k] = src[k];
+        tmp[n] = '\0';
+        sub_copy_clean(line1, cap1, tmp);
+    }
+    while (src[i] == '\r' || src[i] == '\n') i++;
+    if (src[i] && src[i] != 1) {
+        sub_copy_clean(rest, cap2, src + i);
+    }
+}
+
+static void sub_fill_icon_cell(PszSubIconCell *cell, s32 act_id, int known) {
+    if (!cell) return;
+    cell->act_id = (int16_t)act_id;
+    cell->known  = (uint8_t)(known ? 1 : 0);
+    cell->is_del = (uint8_t)((act_id == 0x2a || act_id == 0x2b) ? 1 : 0);
+    if (known && act_id >= 0 && act_id <= 43) {
+        u32 bank = FUN_020afdf4((u32)act_id);
+        u32 spr  = FUN_020afe00((u32)act_id);
+        cell->icon_bank = (bank <= 1u) ? (uint8_t)bank : 255u;
+        cell->icon_spr  = (uint8_t)spr;
+    } else {
+        cell->icon_bank = 255u;
+        cell->icon_spr  = 0u;
+    }
+}
+
+static const char *sub_tech_spr_label(u16 spr) {
+    switch (spr) {
+    case 6:  return "HP Restore";
+    case 7:  return "Fire";
+    case 8:  return "Ice";
+    case 9:  return "Thunder";
+    case 10: return "Light";
+    case 11: return "Dark";
+    case 12: return "Status Heal";
+    case 13: return "ATP & MST Up";
+    case 14: return "DFP & Resist Up";
+    case 15: return "ATP & MST Down";
+    case 16: return "DFP & Resist Down";
+    default: return "Technique";
+    }
+}
+
+static int sub_count_learned_techs(void *pl, const u8 *tbl, int cnt) {
+    int n = 0, i;
+    if (!pl || !tbl) return 0;
+    for (i = 0; i < cnt; i++) {
+        s32 tidx = *(const s32 *)(tbl + i * 20 + 16);
+        if (FUN_020b7030((u8 *)pl + 0x20, tidx) > 0) n++;
+    }
+    return n;
+}
+
 __attribute__((export_name("psz_port_query_submenu_ui")))
 u32 psz_port_query_submenu_ui(void) {
     PszSubmenuUiState *out = &g_psz_sub_ui;
@@ -1777,13 +1852,154 @@ u32 psz_port_query_submenu_ui(void) {
     int i;
 
     for (i = 0; i < (int)sizeof(*out); i++) ((u8 *)out)[i] = 0;
+    for (i = 0; i < PSZ_SUB_MAX_ROWS; i++) out->rows[i].icon_bank = 255u;
+    for (i = 0; i < 6; i++) out->pal_equipped[i].icon_bank = 255u;
+    for (i = 0; i < PSZ_PAL_MAX_LIST; i++) out->pal_list[i].icon_bank = 255u;
+    out->pal_detail_icon.icon_bank = 255u;
+    out->tech_icon_norm.icon_bank  = 255u;
+    out->tech_icon_chg.icon_bank   = 255u;
+
     if (gs != 1) return (u32)(unsigned long)out;
-    if (hud_id != 4 && hud_id != 5 && hud_id != 6 && hud_id != 12) return (u32)(unsigned long)out;
+    if (hud_id != 3 && hud_id != 4 && hud_id != 5 && hud_id != 6 && hud_id != 11 && hud_id != 12) {
+        return (u32)(unsigned long)out;
+    }
 
     out->hud_id = hud_id;
     if (sm && FUN_02087138(sm) != 0) {
         out->bag_used = (s32)FUN_020b0494(sm + 0x10);
         out->bag_cap  = (s32)*(s16 *)(sm + 0x18);
+    }
+
+    /* ---- HUD[3]: ACTION PALETTE ---- */
+    if (hud_id == 3) {
+        u8 *self = *(u8 **)(g_ov004_mem + (0x02197ed0u - 0x0211e640u));
+        const s32 *tbl;
+        s32 st, total, sel_slot, cur;
+        if (!self) return (u32)(unsigned long)out;
+        tbl = (const s32 *)(*(void **)self);
+        st = *(s32 *)(self + 0x08);
+        if (!tbl || st < 1 || st >= 5) return (u32)(unsigned long)out;
+
+        total = *(s32 *)(self + 0x04);
+        if (total < 0) total = 0;
+        if (total > PSZ_PAL_MAX_LIST) total = PSZ_PAL_MAX_LIST;
+
+        sel_slot = *(s32 *)(self + 0x1c);
+        cur      = *(s32 *)(self + 0x18);
+
+        out->active    = 1;
+        out->sub_state = st;
+        sub_copy_clean(out->title, 32, "Action Palette");
+        sub_copy_clean(out->list_title, 32, "Action List");
+
+        out->pal_in_list     = (sel_slot >= 0) ? 1 : 0;
+        out->pal_slot_cur    = (sel_slot >= 0) ? sel_slot : cur;
+        if (out->pal_slot_cur < 0) out->pal_slot_cur = 0;
+        if (out->pal_slot_cur > 5) out->pal_slot_cur = 5;
+        out->pal_list_cur    = (sel_slot >= 0) ? cur : *(s32 *)(self + 0x28);
+        if (out->pal_list_cur < 0) out->pal_list_cur = 0;
+        if (total > 0 && out->pal_list_cur >= total) out->pal_list_cur = total - 1;
+        out->pal_list_scroll = (sel_slot >= 0) ? *(s32 *)(self + 0x40) : *(s32 *)(self + 0x34);
+        if (out->pal_list_scroll < 0) out->pal_list_scroll = 0;
+        out->pal_list_count  = total;
+
+        for (i = 0; i < 6; i++) {
+            s32 act = *(s32 *)(self + 0x44 + i * 4);
+            if (act != -1 && act != 0x2a && act != 0x2b) {
+                sub_fill_icon_cell(&out->pal_equipped[i], act, 1);
+            } else {
+                sub_fill_icon_cell(&out->pal_equipped[i], -1, 0);
+            }
+        }
+        for (i = 0; i < total; i++) {
+            s32 act = tbl[i * 2];
+            s32 is_tech = tbl[i * 2 + 1];
+            int known = 1;
+            if (is_tech == 1) {
+                s32 tidx = FUN_overlay_4__0212740c(self, act);
+                known = (pl && FUN_020b7030((u8 *)pl + 0x20, tidx) > 0) ? 1 : 0;
+            }
+            sub_fill_icon_cell(&out->pal_list[i], act, known);
+        }
+
+        /* Populate right Detail Card for currently highlighted slot or list action */
+        {
+            s32 hl_act = -1;
+            int hl_known = 0;
+            void *tm = FUN_0208f068();
+            s32 lang = (s32)FUN_02077d98(FUN_02077930());
+            const char *slot_pos = (out->pal_slot_cur % 3 == 0) ? "Left"
+                                 : (out->pal_slot_cur % 3 == 1) ? "Center" : "Right";
+            char sbuf[24];
+            {
+                int sp = sub_app_str(sbuf, 24, 0, (out->pal_slot_cur < 3) ? "Set 1 - " : "Set 2 - ");
+                sub_app_str(sbuf, 24, sp, slot_pos);
+            }
+
+            out->detail_valid = 1;
+            if (out->pal_in_list) {
+                if (out->pal_list_cur >= 0 && out->pal_list_cur < total) {
+                    hl_act   = out->pal_list[out->pal_list_cur].act_id;
+                    hl_known = out->pal_list[out->pal_list_cur].known;
+                    out->pal_detail_icon = out->pal_list[out->pal_list_cur];
+                }
+            } else {
+                hl_act   = out->pal_equipped[out->pal_slot_cur].act_id;
+                hl_known = out->pal_equipped[out->pal_slot_cur].known;
+                out->pal_detail_icon = out->pal_equipped[out->pal_slot_cur];
+            }
+
+            if (hl_act == -1) {
+                sub_copy_clean(out->detail_name, 36, "Empty Slot");
+                sub_copy_clean(out->detail_subtitle, 36, sbuf);
+                sub_copy_clean(out->detail_desc, 144,
+                               "No action assigned to this slot. Press Select to choose an action.");
+            } else if (!hl_known) {
+                const char *unk = tm ? (const char *)FUN_0208efa8(tm, lang, 3, 1) : (const char *)0;
+                sub_copy_clean(out->detail_name, 36, "Unlearned Technique");
+                sub_copy_clean(out->detail_subtitle, 36, "Technique");
+                sub_copy_clean(out->detail_desc, 144,
+                               (unk && unk[0]) ? unk : "You have not learned this technique yet.");
+            } else {
+                s32 txt_id = FUN_overlay_4__021273d4(self, hl_act);
+                const char *raw = tm ? (const char *)FUN_0208efa8(tm, lang, 1, txt_id) : (const char *)0;
+                s32 tidx = FUN_overlay_4__0212740c(self, hl_act);
+                if (raw && raw[0]) {
+                    sub_split_first_line(raw, out->detail_name, 36, out->detail_desc, 144);
+                } else {
+                    sub_copy_clean(out->detail_name, 36, "Action");
+                }
+                if (tidx >= 0) {
+                    s32 lv = pl ? FUN_020b7030((u8 *)pl + 0x20, tidx) : 0;
+                    sub_copy_clean(out->detail_subtitle, 36, "Technique");
+                    if (lv > 0) {
+                        u8 *trow = (u8 *)FUN_02084778(tidx, lv);
+                        char lbuf[16]; int lp = sub_app_str(lbuf, 16, 0, "Lv ");
+                        sub_app_int(lbuf, 16, lp, lv);
+                        sub_add_stat(out, "Technique Lv", lbuf, 0);
+                        if (trow) {
+                            char p1[16], p2[16];
+                            sub_app_int(p1, 16, 0, (s32)trow[1]);
+                            sub_app_int(p2, 16, 0, (s32)trow[7]);
+                            sub_add_stat(out, "PP Use", p1, 0);
+                            sub_add_stat(out, "Charged PP", p2, 0);
+                        }
+                    }
+                } else if (hl_act == 1 || hl_act == 2 || hl_act == 4) {
+                    sub_copy_clean(out->detail_subtitle, 36, "Basic Action");
+                } else if (hl_act >= 27 && hl_act <= 37) {
+                    sub_copy_clean(out->detail_subtitle, 36, "Consumable Item");
+                } else if (hl_act >= 38 && hl_act <= 41) {
+                    sub_copy_clean(out->detail_subtitle, 36, "CAST Trap");
+                } else if (hl_act == 42 || hl_act == 43) {
+                    sub_copy_clean(out->detail_subtitle, 36, "Palette Utility");
+                } else {
+                    sub_copy_clean(out->detail_subtitle, 36, "Action");
+                }
+            }
+            sub_add_stat(out, out->pal_in_list ? "Editing Slot" : "Palette Slot", sbuf, 0);
+        }
+        return (u32)(unsigned long)out;
     }
 
     /* ---- HUD[4]: ITEMS ---- */
@@ -2132,6 +2348,162 @@ u32 psz_port_query_submenu_ui(void) {
                 out->popup_enabled[0] = FUN_020a8b1c(self) ? 1 : 0;
                 sub_copy_clean(out->popup_labels[1], 24, (*(s32 *)(self + 0x14) == 1) ? "Unequip" : "Equip");
                 out->popup_enabled[1] = 1;
+            }
+        }
+        return (u32)(unsigned long)out;
+    }
+
+    /* ---- HUD[11]: TECHNIQUES ---- */
+    if (hud_id == 11) {
+        s32 *self = *(s32 **)(g_ov004_mem + (0x02197f08u - 0x0211e640u));
+        s32 st;
+        int cls = 0;
+        void *tm = FUN_0208f068();
+        s32 lang = (s32)FUN_02077d98(FUN_02077930());
+        const u32 *atk_counts = (const u32 *)(g_ov004_mem + (0x0212df68u - 0x0211e640u));
+        void **atk_ptrs       = (void **)(g_ov004_mem + (0x0212ea38u - 0x0211e640u));
+        const u32 *sup_counts = (const u32 *)(g_ov004_mem + (0x0212df50u - 0x0211e640u));
+        void **sup_ptrs       = (void **)(g_ov004_mem + (0x0212ea2cu - 0x0211e640u));
+        const u8 *heal_tbl    = g_ov004_mem + (0x0212dfb4u - 0x0211e640u);
+
+        if (!self) return (u32)(unsigned long)out;
+        st = self[2];
+        if (st < 1 || st > 4) return (u32)(unsigned long)out;
+
+        if (sm && FUN_02087138(sm) != 0) {
+            u8 *slot = (u8 *)FUN_020870c4(sm);
+            if (slot) cls = (int)(s8)slot[0x22];
+        }
+        if (cls < 0 || cls > 2) cls = 0;
+
+        out->active    = 1;
+        out->sub_state = st;
+        sub_copy_clean(out->title, 32, "Techniques");
+
+        if (st == 1) {
+            /* Category select: Attack, Healing, Support */
+            static const char *const kCatNames[3] = { "Attack", "Healing", "Support" };
+            const u8 *ctbls[3];
+            int ccnts[3];
+            ctbls[0] = (const u8 *)atk_ptrs[cls]; ccnts[0] = (int)atk_counts[cls];
+            ctbls[1] = heal_tbl;                  ccnts[1] = 2;
+            ctbls[2] = (const u8 *)sup_ptrs[cls]; ccnts[2] = (int)sup_counts[cls];
+
+            sub_copy_clean(out->list_title, 32, "Techniques");
+            out->item_count = 3;
+            out->row_count  = 3;
+            out->sel        = self[4];
+            if (out->sel < 0) out->sel = 0;
+            if (out->sel > 2) out->sel = 2;
+
+            for (i = 0; i < 3; i++) {
+                int learned = sub_count_learned_techs(pl, ctbls[i], ccnts[i]);
+                PszSubmenuRow *r = &out->rows[i];
+                int rp = 0;
+                sub_copy_clean(r->name, 32, kCatNames[i]);
+                rp = sub_app_int(r->right_tag, 16, rp, learned);
+                rp = sub_app_str(r->right_tag, 16, rp, " / ");
+                sub_app_int(r->right_tag, 16, rp, ccnts[i]);
+                r->dim = 0;
+                r->icon_bank = 255u;
+            }
+
+            out->detail_valid = 1;
+            out->tech_mode    = 0;
+            sub_copy_clean(out->detail_name, 36, kCatNames[out->sel]);
+            sub_copy_clean(out->detail_subtitle, 36, "Tap vs. Hold Charge");
+            if (tm) {
+                const char *h0 = (const char *)FUN_0208efa8(tm, lang, 5, 0);
+                const char *h1 = (const char *)FUN_0208efa8(tm, lang, 5, 1);
+                sub_copy_clean(out->tech_desc_norm, 128, h0 ? h0 : "Normal Technique.");
+                sub_copy_clean(out->tech_desc_chg,  128, h1 ? h1 : "Charged Technique.");
+            }
+        } else {
+            /* Technique list for Attack (2), Healing (3), or Support (4) */
+            const u8 *tbl = (const u8 *)0;
+            int cnt = 0;
+            if (st == 2) {
+                sub_copy_clean(out->list_title, 32, "Attack");
+                tbl = (const u8 *)atk_ptrs[cls];
+                cnt = (int)atk_counts[cls];
+            } else if (st == 3) {
+                sub_copy_clean(out->list_title, 32, "Healing");
+                tbl = heal_tbl;
+                cnt = 2;
+            } else {
+                sub_copy_clean(out->list_title, 32, "Support");
+                tbl = (const u8 *)sup_ptrs[cls];
+                cnt = (int)sup_counts[cls];
+            }
+            if (cnt < 0) cnt = 0;
+            if (cnt > PSZ_SUB_MAX_ROWS) cnt = PSZ_SUB_MAX_ROWS;
+
+            out->item_count = cnt;
+            out->row_count  = cnt;
+            out->sel        = self[5];
+            if (out->sel < 0) out->sel = 0;
+            if (cnt > 0 && out->sel >= cnt) out->sel = cnt - 1;
+
+            for (i = 0; i < cnt && tbl; i++) {
+                const u8 *ent = tbl + i * 20;
+                u16 spr    = *(const u16 *)(ent + 0);
+                u16 act_id = *(const u16 *)(ent + 12);
+                s32 tidx   = *(const s32 *)(ent + 16);
+                s32 lv     = pl ? FUN_020b7030((u8 *)pl + 0x20, tidx) : 0;
+                PszSubmenuRow *r = &out->rows[i];
+                sub_copy_clean(r->name, 32, sub_tech_spr_label(spr));
+                if (lv > 0) {
+                    int rp = sub_app_str(r->right_tag, 16, 0, "Lv ");
+                    sub_app_int(r->right_tag, 16, rp, lv);
+                    r->dim = 0;
+                    r->icon_bank = (uint8_t)FUN_020afdf4((u32)act_id);
+                    r->icon_spr  = (uint8_t)FUN_020afe00((u32)act_id);
+                } else {
+                    sub_copy_clean(r->right_tag, 16, "--");
+                    r->dim = 1;
+                    r->icon_bank = 255u;
+                }
+            }
+
+            if (tbl && cnt > 0 && out->sel >= 0 && out->sel < cnt) {
+                const u8 *ent = tbl + out->sel * 20;
+                u16 spr     = *(const u16 *)(ent + 0);
+                u32 desc_id = *(const u32 *)(ent + 4);
+                u32 name_id = *(const u32 *)(ent + 8);
+                u16 act_id  = *(const u16 *)(ent + 12);
+                s32 tidx    = *(const s32 *)(ent + 16);
+                s32 lv      = pl ? FUN_020b7030((u8 *)pl + 0x20, tidx) : 0;
+
+                out->detail_valid = 1;
+                sub_copy_clean(out->detail_name, 36, sub_tech_spr_label(spr));
+                sub_copy_clean(out->detail_subtitle, 36, out->list_title);
+
+                if (lv > 0) {
+                    u8 *trow = (u8 *)FUN_02084778(tidx, lv);
+                    out->tech_mode    = 1;
+                    out->tech_level   = lv;
+                    out->tech_pp_norm = trow ? (s32)trow[1] : 0;
+                    out->tech_pp_chg  = trow ? (s32)trow[7] : 0;
+                    sub_fill_icon_cell(&out->tech_icon_norm, (s32)act_id, 1);
+                    sub_fill_icon_cell(&out->tech_icon_chg,  (s32)act_id + 1, 1);
+                    if (tm) {
+                        const char *n0 = (const char *)FUN_0208efa8(tm, lang, 5, (int)name_id);
+                        const char *n1 = (const char *)FUN_0208efa8(tm, lang, 5, (int)name_id + 1);
+                        const char *d0 = (const char *)FUN_0208efa8(tm, lang, 5, (int)desc_id);
+                        const char *d1 = (const char *)FUN_0208efa8(tm, lang, 5, (int)desc_id + 1);
+                        sub_copy_clean(out->tech_name_norm, 32,  n0 ? n0 : "");
+                        sub_copy_clean(out->tech_name_chg,  32,  n1 ? n1 : "");
+                        sub_copy_clean(out->tech_desc_norm, 128, d0 ? d0 : "");
+                        sub_copy_clean(out->tech_desc_chg,  128, d1 ? d1 : "");
+                    }
+                } else {
+                    const char *ul = tm ? (const char *)FUN_0208efa8(tm, lang, 5, 24) : (const char *)0;
+                    out->tech_mode = 2;
+                    sub_copy_clean(out->tech_desc_norm, 128,
+                                   (ul && ul[0]) ? ul : "You have not learned this technique.");
+                    sub_copy_clean(out->tech_desc_chg,  128,
+                                   (ul && ul[0]) ? ul : "You have not learned this technique.");
+                }
             }
         }
         return (u32)(unsigned long)out;

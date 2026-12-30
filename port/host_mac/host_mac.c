@@ -163,6 +163,8 @@ struct w2c_env {
     SDL_Texture *tex_race_art[3]; /* Runtime ROM-loaded official Race group art (0=Human, 1=CAST, 2=Newman) */
     SDL_Texture *tex_class_art;   /* Live cropped official DS Class art (256x112, zero DS text) */
     int race_art_loaded;
+    SDL_Texture *tex_act_icons[2]; /* Runtime ROM-loaded original DS 24x24 Action/Technique icons (obs_btlap2a/b) */
+    int act_icons_loaded;
     SDL_Texture *tex_prompts[4][8]; /* CC0 PlayStation/Xbox/Switch/Keyboard button prompt icons */
     SDL_GameController *pad;
     SDL_AudioDeviceID audio_dev;
@@ -1903,6 +1905,109 @@ static void psz_ensure_race_art_textures(struct w2c_env *env) {
     free(img_buf);
 }
 
+/* Dynamically decode original DS 24x24 Action & Technique pixel-art icons from the user's ROM
+ * (sprite/mainmenu/obs_btlcom.NCLR + sprite/actplt/obs_btlap2a.NCGR + obs_btlap2b.NCGR). */
+static void psz_ensure_act_icon_textures(struct w2c_env *env) {
+    if (!env || !env->ren || env->act_icons_loaded) return;
+    env->act_icons_loaded = 1;
+
+    size_t nclr_raw_len = 0, nclr_len = 0;
+    uint8_t *nclr_raw = psz_host_read_rom_file(env, "sprite/mainmenu/obs_btlcom.NCLR", &nclr_raw_len);
+    if (!nclr_raw) return;
+    uint8_t *nclr = NULL;
+    if (nclr_raw_len >= 16 && memcmp(nclr_raw, "ZPR", 3) == 0) {
+        nclr = psz_zpr_decompress(nclr_raw, nclr_raw_len, &nclr_len);
+        free(nclr_raw);
+    } else {
+        nclr = nclr_raw;
+        nclr_len = nclr_raw_len;
+    }
+    if (!nclr || nclr_len < 40) { free(nclr); return; }
+
+    /* Locate TTLP palette section inside NCLR */
+    size_t ttlp = 0;
+    for (size_t i = 0; i + 24 <= nclr_len; i++) {
+        if (memcmp(nclr + i, "TTLP", 4) == 0) { ttlp = i; break; }
+    }
+    if (!ttlp) { free(nclr); return; }
+    uint32_t pltt_sz  = rd32(nclr, ttlp + 16);
+    uint32_t pltt_off = rd32(nclr, ttlp + 20);
+    size_t pal_start = ttlp + 8 + (size_t)pltt_off;
+    if (pal_start + pltt_sz > nclr_len) { free(nclr); return; }
+
+    uint32_t pal[256];
+    memset(pal, 0, sizeof(pal));
+    size_t ncols = pltt_sz / 2;
+    if (ncols > 256) ncols = 256;
+    for (size_t i = 0; i < ncols; i++) {
+        uint16_t c15 = rd16(nclr, pal_start + i * 2);
+        pal[i] = (i == 0) ? 0x00000000u : rgb555_to_argb8888(c15);
+    }
+    free(nclr);
+
+    static const char *const kBanks[2] = {
+        "sprite/actplt/obs_btlap2a.NCGR",
+        "sprite/actplt/obs_btlap2b.NCGR"
+    };
+    SDL_SetHint(SDL_HINT_RENDER_SCALE_QUALITY, "0");
+    for (int b = 0; b < 2; b++) {
+        size_t raw_len = 0, ncgr_len = 0;
+        uint8_t *raw = psz_host_read_rom_file(env, kBanks[b], &raw_len);
+        if (!raw) continue;
+        uint8_t *ncgr = NULL;
+        if (raw_len >= 16 && memcmp(raw, "ZPR", 3) == 0) {
+            ncgr = psz_zpr_decompress(raw, raw_len, &ncgr_len);
+            free(raw);
+        } else {
+            ncgr = raw;
+            ncgr_len = raw_len;
+        }
+        if (!ncgr || ncgr_len < 40) { free(ncgr); continue; }
+
+        size_t rahc = 0;
+        for (size_t i = 0; i + 32 <= ncgr_len; i++) {
+            if (memcmp(ncgr + i, "RAHC", 4) == 0) { rahc = i; break; }
+        }
+        if (!rahc) { free(ncgr); continue; }
+        uint32_t tile_sz  = rd32(ncgr, rahc + 24);
+        uint32_t tile_off = rd32(ncgr, rahc + 28);
+        size_t tstart = rahc + 8 + (size_t)tile_off;
+        if (tstart + tile_sz > ncgr_len || tile_sz < 1024u) { free(ncgr); continue; }
+
+        int ncells = (int)(tile_sz / 1024u);
+        int strip_w = ncells * 24;
+        uint32_t *rgba = (uint32_t *)calloc((size_t)strip_w * 24u, sizeof(uint32_t));
+        if (rgba) {
+            const uint8_t *tiles = ncgr + tstart;
+            for (int ci = 0; ci < ncells; ci++) {
+                const uint8_t *cell = tiles + (size_t)ci * 1024u;
+                /* Each 32x32 8bpp cell is 4x4 8x8 tiles; all 44 icons live centered in the top-left 3x3 tiles (24x24) */
+                for (int tyi = 0; tyi < 3; tyi++) {
+                    for (int txi = 0; txi < 3; txi++) {
+                        const uint8_t *tile = cell + (size_t)(tyi * 4 + txi) * 64u;
+                        for (int py = 0; py < 8; py++) {
+                            int dy = tyi * 8 + py;
+                            uint32_t *dst_row = rgba + (size_t)dy * (size_t)strip_w + (size_t)(ci * 24 + txi * 8);
+                            for (int px = 0; px < 8; px++) {
+                                uint8_t cidx = tile[py * 8 + px];
+                                dst_row[px] = (cidx == 0) ? 0x00000000u : pal[cidx];
+                            }
+                        }
+                    }
+                }
+            }
+            env->tex_act_icons[b] = SDL_CreateTexture(env->ren, SDL_PIXELFORMAT_ARGB8888,
+                                                      SDL_TEXTUREACCESS_STATIC, strip_w, 24);
+            if (env->tex_act_icons[b]) {
+                SDL_SetTextureBlendMode(env->tex_act_icons[b], SDL_BLENDMODE_BLEND);
+                SDL_UpdateTexture(env->tex_act_icons[b], NULL, rgba, strip_w * (int)sizeof(uint32_t));
+            }
+            free(rgba);
+        }
+        free(ncgr);
+    }
+}
+
 static void pump_input_and_render(struct w2c_env *env) {
     wasm_rt_memory_t *m = w2c_psz__game_memory(env->game);
     uint16_t keyinput = 0x03ffu; /* Active-low DS buttons bits 0..9 */
@@ -2422,8 +2527,11 @@ static void pump_input_and_render(struct w2c_env *env) {
                         PszHintItem hi = { ok_btn, fe.item_count > 0 ? "CONFIRM" : "NEXT" };
                         fe_draw_hint_bar(env->ren, r_main, env->tex_prompts, plat, &hi, 1);
                     }
-                } else if (cur_gs == 1 && (fe.hud_id == 4 || fe.hud_id == 5 || fe.hud_id == 6 || fe.hud_id == 12) && env->game) {
-                    /* Native Mock 2 Single-Screen UI for Items (4), Equip (5), Mags (6), and Save (12) */
+                } else if (cur_gs == 1 && (fe.hud_id == 3 || fe.hud_id == 4 || fe.hud_id == 5 || fe.hud_id == 6 || fe.hud_id == 11 || fe.hud_id == 12) && env->game) {
+                    /* Native Mock 2 Single-Screen UI for Action Palette (3), Items (4), Equip (5), Mags (6), Techniques (11), and Save (12) */
+                    if (fe.hud_id == 3 || fe.hud_id == 11) {
+                        psz_ensure_act_icon_textures(env);
+                    }
                     PszSubmenuUiState sub_ui;
                     memset(&sub_ui, 0, sizeof(sub_ui));
                     u32 sp = w2c_psz__game_psz_port_query_submenu_ui(env->game);
@@ -2431,7 +2539,7 @@ static void pump_input_and_render(struct w2c_env *env) {
                         memcpy(&sub_ui, m->data + sp, sizeof(sub_ui));
                     }
                     if (sub_ui.active) {
-                        psz_draw_desktop_native_submenu(env->ren, r_main, env->tex_prompts, plat,
+                        psz_draw_desktop_native_submenu(env->ren, r_main, env->tex_prompts, env->tex_act_icons, plat,
                                                         env->confirm_south, &fe, &sub_ui, env->pso_info_page,
                                                         env->res_scale, env->fps_mode, psz_gpu_active_tag());
                     } else {
@@ -4756,6 +4864,9 @@ int psz_app_main(int argc, char **argv) {
     for (int ri = 0; ri < 3; ri++) {
         if (env.tex_race_art[ri]) SDL_DestroyTexture(env.tex_race_art[ri]);
     }
+    for (int ai = 0; ai < 2; ai++) {
+        if (env.tex_act_icons[ai]) SDL_DestroyTexture(env.tex_act_icons[ai]);
+    }
     if (env.tex_class_art) SDL_DestroyTexture(env.tex_class_art);
     if (env.tex_eng0) SDL_DestroyTexture(env.tex_eng0);
         if (env.tex_eng1) SDL_DestroyTexture(env.tex_eng1);
@@ -4873,6 +4984,9 @@ int psz_app_main(int argc, char **argv) {
     }
     for (int ri = 0; ri < 3; ri++) {
         if (env.tex_race_art[ri]) SDL_DestroyTexture(env.tex_race_art[ri]);
+    }
+    for (int ai = 0; ai < 2; ai++) {
+        if (env.tex_act_icons[ai]) SDL_DestroyTexture(env.tex_act_icons[ai]);
     }
     if (env.tex_class_art) SDL_DestroyTexture(env.tex_class_art);
     if (env.tex_eng0) SDL_DestroyTexture(env.tex_eng0);
