@@ -835,8 +835,24 @@
     padding: 1px 4px; font-size: 10px; color: var(--text);
   }
 </style>
+<style>
+#fieldDialog { background:#081723;color:#d6f6ff;border:1px solid #438798;border-radius:16px;width:min(94vw,960px);margin:auto;padding:16px;font:15px system-ui }
+#fieldDialog::backdrop { background:#030912ed }
+#fieldCanvas { display:block;width:100%;max-height:69vh;object-fit:contain;background:radial-gradient(ellipse,#102f42,#07141e);margin:12px 0 }
+#fieldDialog button { padding:7px 12px;background:#153947;border:1px solid #438798;color:white;border-radius:6px;cursor:pointer }
+</style>
 </head>
 <body>
+<dialog id="fieldDialog" aria-label="Field mesh preview">
+  <strong>Field mesh preview</strong> &nbsp; <span id="fieldInfo"></span>
+  <canvas id="fieldCanvas" width="960" height="560"></canvas>
+  <button id="fieldSample">New sample</button>
+  <button id="fieldLive">Game snapshot</button>
+  <button id="fieldExit">Close</button>
+  <a hidden id="fieldWalk" target="_blank" rel="noopener" style="color:#bcf6ce;font-weight:bold">Walk in 3D</a>
+  <a hidden id="fieldStudies" href="joins/atlas/results.html" target="_blank" rel="noopener" style="color:#94efce">Blender room studies ↗</a>
+  &nbsp; WASD / arrows to walk · F4 to toggle · Preview only
+</dialog>
 <div class="app">
   <header>
     <div class="brand">
@@ -853,6 +869,7 @@
       <button id="btnSwap" title="Toggle Sub-Screen Map / Menu Overlay (Tab)">Map/Menu</button>
       <button id="btnHud" title="Toggle Single-Screen CC0 Button Prompts HUD (H)">HUD: ON</button>
       <button id="btnFull" title="Fullscreen (F11)">Fullscreen</button>
+      <button id="fieldBoost" style="display:none;color:#78ffd3" title="In Dairon City, unlock Free Field and boost this character. Changes disappear on reload.">Unlock fields + Lv. 100</button>
       <button id="btnExportSav" title="Download psz_save.sav">Export .sav</button>
       <button id="btnImportSav" title="Load psz_save.sav">Import .sav</button>
       <button id="btnClearRom" style="display:none" title="Remove cached ROM from IndexedDB">Forget ROM</button>
@@ -962,12 +979,19 @@
 (() => {
   const SAVE_PRIMARY = 65536;
   const SAVE_SIZE = 196608; // 64 KiB retail primary (Slots 1-3) + 128 KiB extended (Slots 4-15)
+  const fieldTest = new URLSearchParams(location.search).get("fieldTest") === "1";
   const SAVE_KEY = "psz_web_save_v1";
   const SAVE_EXT_KEY = "psz_web_save_ext_v1";
   const DB_NAME = "psz_web_db";
   const DB_STORE = "roms";
 
   const $ = (id) => document.getElementById(id);
+  if (fieldTest) {
+    $("fieldBoost").style.display = "";
+    $("buildBadge").textContent = "Test save · resets on reload";
+    $("btnExportSav").style.display = "none";
+    document.title = "Free Field test · Temporary save";
+  }
   const dropZone = $("dropZone");
   const dropOverlay = $("dropOverlay");
   const stage = $("stage");
@@ -1445,6 +1469,7 @@
 
   function flushSaveToStorage() {
     saveDirtyTimer = null;
+    if (fieldTest) return;
     try {
       let s = "";
       for (let i = 0; i < SAVE_PRIMARY; i += 0x8000) {
@@ -1543,6 +1568,202 @@
 
   // Input state
   const keysDown = new Set();
+  // F4 snapshots the field. The preview never writes to game or save memory.
+  const fieldDialog = $("fieldDialog");
+  const steps = [[0,-1],[1,0],[0,1],[-1,0]];
+  const fieldKeys = new Set();
+  function fieldSnapshot() {
+    const ptr = wasmInst?.exports.psz_web_field_snapshot?.();
+    if (!ptr) return null;
+    const data = new DataView(wasmInst.exports.memory.buffer, ptr);
+    const rooms = Array.from({length:data.getUint8(0)}, (_, i) => {
+      const p = 2 + 52*i;
+      return {
+        areaKey:Array.from({length:5},(_,k)=>data.getInt32(p+k*4,true)),
+        x:data.getInt8(p+46), y:data.getInt8(p+47),
+        links:steps.map((_,d) => data.getInt8(p+24+d)),
+        rotation:data.getInt32(p+36,true)
+      };
+    });
+    return {rooms, current:data.getUint8(1)};
+  }
+
+  function sampleField() {
+    const rooms = [{x:0,y:0,links:[-1,-1,-1,-1]}];
+    while (rooms.length < 12) {
+      const options = [];
+      rooms.forEach((room,i) => steps.forEach(([dx,dy],d) => {
+        const x = room.x+dx, y = room.y+dy;
+        if (Math.abs(x)<=3 && Math.abs(y)<=3 && !rooms.some(r => r.x===x && r.y===y))
+          options.push({x,y,i,d});
+      }));
+      const {x,y,i,d} = options[Math.floor(Math.random()*options.length)];
+      const links = [-1,-1,-1,-1];
+      links[(d+2)%4] = i;
+      rooms[i].links[d] = rooms.length;
+      rooms.push({x,y,links});
+    }
+    return {rooms,current:0};
+  }
+
+  // Unit tiles share vertices across all room and corridor boundaries.
+  // Grid slots are already world-aligned. Only local art needs rotation.
+  function buildFieldMesh({rooms,current}) {
+    const cells = new Set(), vertices = [], indices = [], boundary = [];
+    const ids = new Map(), visited = new Set(), queue = [current];
+    const key = (x,y) => x + "," + y;
+    function vertex(x,y) {
+      const k = key(x,y);
+      if (!ids.has(k)) {
+        ids.set(k,vertices.length);
+        vertices.push([x,y]);
+      }
+      return ids.get(k);
+    }
+    function rect(x,y,w,h) {
+      for (let i=x;i<x+w;i++) for (let j=y;j<y+h;j++) cells.add(key(i,j));
+    }
+    if (new Set(rooms.map(r=>key(r.x,r.y))).size !== rooms.length)
+      throw Error("Overlapping room coordinates");
+    while (queue.length) {
+      const i = queue.pop();
+      if (visited.has(i)) continue;
+      visited.add(i);
+      const room = rooms[i], x = room.x*12, y = room.y*12;
+      rect(x-4,y-4,8,8);
+      room.links.forEach((j,d) => {
+        if (j<0) return;
+        const [dx,dy] = steps[d], other = rooms[j];
+        if (!other || other.links[(d+2)%4]!==i ||
+            other.x!==room.x+dx || other.y!==room.y+dy)
+          throw Error("Inconsistent connection at room "+i);
+        if (i<j) rect(x+6*dx-2,y+6*dy-2,4,4);
+        queue.push(j);
+      });
+    }
+    if (visited.size!==rooms.length) throw Error("Disconnected field");
+    for (const cell of cells) {
+      const [x,y] = cell.split(",").map(Number);
+      const v = [vertex(x,y),vertex(x+1,y),vertex(x+1,y+1),vertex(x,y+1)];
+      indices.push(v[0],v[1],v[2],v[0],v[2],v[3]);
+      steps.forEach(([dx,dy],d) => {
+        if (!cells.has(key(x+dx,y+dy))) boundary.push([v[d],v[(d+1)%4]]);
+      });
+    }
+    const inside = (x,y) => cells.has(key(Math.floor(x),Math.floor(y)));
+    return {vertices,indices,boundary,inside};
+  }
+
+  let fieldFrame;
+  function showField(sample) {
+    cancelAnimationFrame(fieldFrame);
+    keysDown.clear();
+    fieldKeys.clear();
+    const canvas = $("fieldCanvas"), ctx = canvas.getContext("2d");
+    const info = $("fieldInfo");
+    ctx.clearRect(0,0,960,560);
+    if (!fieldDialog.open) {
+      fieldDialog.showModal();
+      // Local study renders are optional and live outside the game build.
+      const studies = $("fieldStudies");
+      if (studies.hidden && /^https?:$/.test(location.protocol)) {
+        fetch(studies.href, { method: "HEAD" })
+          .then(response => { studies.hidden = !response.ok; })
+          .catch(() => {});
+      }
+    }
+    const walk = $("fieldWalk");
+    walk.hidden = true;
+    walk.removeAttribute("href");
+    let field, mesh;
+    try {
+      field = sample ? sampleField() : fieldSnapshot();
+      if (!field) throw Error("Enter a generated field and press F4, or try a sample.");
+      mesh = buildFieldMesh(field);
+      // The 2D demo has synthetic rooms. Its 3D link opens a real seed instead.
+      const half = field.rooms[0]?.areaKey?.[1];
+      const arca = !sample && (half===0 || half===2) && field.rooms.every(r=>r.areaKey[0]===6 && r.areaKey[1]===half);
+      const arcaStage = half===0 ? "06a" : "06b";
+      if (sample || arca || field.rooms.every(r=>r.areaKey[0]===1 && r.areaKey[1]===0)) {
+        const hash = sample ? "" : "#"+encodeURIComponent(JSON.stringify({
+          current:field.current,
+          records:field.rooms.map(r=>[r.areaKey,r.rotation,r.links])
+        }));
+        walk.textContent = sample ? "3D Valley sample ↗" : "Walk snapshot ↗";
+        const target = (arca ? "valley/?stage="+arcaStage : "valley/")+hash;
+        walk.href = target;
+        if (/^https?:$/.test(location.protocol)) {
+          fetch(arca ? "valley/"+arcaStage+".json" : "valley/terrain.json",{method:"HEAD"}).then(r=>{
+            if (r.ok && walk.href.endsWith(target)) walk.hidden=false;
+          }).catch(()=>{});
+        }
+      }
+    } catch (error) {
+      info.textContent = error.message;
+      return;
+    }
+    const {rooms,current} = field, {vertices,indices,boundary,inside} = mesh;
+    const xs = vertices.map(v=>v[0]), ys = vertices.map(v=>v[1]);
+    const cx = (Math.min(...xs)+Math.max(...xs))/2, cy = (Math.min(...ys)+Math.max(...ys))/2;
+    const scale = Math.min(900/(Math.max(...xs)-Math.min(...xs)),500/(Math.max(...ys)-Math.min(...ys)));
+    const pos = [12*rooms[current].x,12*rooms[current].y];
+    const project = (x,y) => [480+(x-cx)*scale,274+(y-cy)*scale];
+    const points = vertices.map(v=>project(...v));
+    const floor = new Path2D(), rim = new Path2D();
+    for (let i=0;i<indices.length;i+=3) {
+      floor.moveTo(...points[indices[i]]);
+      floor.lineTo(...points[indices[i+1]]);
+      floor.lineTo(...points[indices[i+2]]);
+      floor.closePath();
+    }
+    for (const [a,b] of boundary) {
+      rim.moveTo(...points[a]); rim.lineTo(...points[b]);
+    }
+    let then = performance.now();
+    function frame(now) {
+      if (!fieldDialog.open) return;
+      const held = (a,b) => Number(fieldKeys.has(a)||fieldKeys.has(b));
+      const dx = held("ArrowRight","KeyD")-held("ArrowLeft","KeyA");
+      const dy = held("ArrowDown","KeyS")-held("ArrowUp","KeyW");
+      const distance = Math.min(0.05,(now-then)/1000)*10/Math.max(1,Math.hypot(dx,dy));
+      then = now;
+      for (const axis of [0,1]) {
+        const next = pos.slice();
+        next[axis] += (axis ? dy : dx)*distance;
+        if ([-.6,.6].every(x=>[-.6,.6].every(y=>inside(next[0]+x,next[1]+y)))) pos[axis]=next[axis];
+      }
+      ctx.clearRect(0,0,960,560);
+      ctx.fillStyle="#183d50"; ctx.fill(floor);
+      ctx.strokeStyle="#68cdcb"; ctx.lineWidth=2; ctx.stroke(rim);
+      ctx.textAlign="center"; ctx.font="bold 13px monospace"; ctx.fillStyle="#c1e8ec";
+      rooms.forEach((r,i)=>ctx.fillText(i,...project(12*r.x,12*r.y-1.6)));
+      const room = rooms.findIndex(r=>Math.abs(12*r.x-pos[0])<4 && Math.abs(12*r.y-pos[1])<4);
+      ctx.beginPath(); ctx.arc(...project(...pos),Math.max(4,scale*.55),0,2*Math.PI);
+      ctx.fillStyle="#ffca63"; ctx.fill();
+      info.textContent = (sample?"Sample":"Game snapshot")+" · "+rooms.length+" rooms · "+
+        (room<0?"Passage":"Room "+room)+" · "+indices.length/3+" triangles";
+      fieldFrame = requestAnimationFrame(frame);
+    }
+    fieldFrame = requestAnimationFrame(frame);
+  }
+  $("fieldSample").onclick = ()=>showField(true);
+  $("fieldLive").onclick = ()=>showField(false);
+  $("fieldExit").onclick = ()=>fieldDialog.close();
+  fieldDialog.onclose = ()=>{ cancelAnimationFrame(fieldFrame); fieldKeys.clear(); };
+  window.addEventListener("blur",()=>fieldKeys.clear());
+  window.addEventListener("keydown",e=>{
+    if (e.code==="F4") {
+      e.preventDefault(); e.stopImmediatePropagation();
+      if (!e.repeat) fieldDialog.open ? fieldDialog.close() : showField(false);
+    } else if (fieldDialog.open) {
+      e.stopImmediatePropagation();
+      if (/^(Arrow|Key[WASD])/.test(e.code)) { e.preventDefault(); fieldKeys.add(e.code); }
+    }
+  },true);
+  window.addEventListener("keyup",e=>fieldKeys.delete(e.code));
+  const fieldParams = new URLSearchParams(location.search);
+  if (fieldParams.get("field") === "demo" || fieldParams.get("demo") === "field") showField(true);
+
   let touchX = 0, touchY = 0, touchDown = 0, touchLatched = false, pointerHeld = false;
 
   function updateTouchFromPointer(e) {
@@ -1967,6 +2188,7 @@
       netEvQueue.length = 0;
     }
     function netConnect(path, role) {
+      if (fieldTest) return -1;
       netDisconnect();
       const gen = netGen;
       netRole = role;
@@ -2061,7 +2283,10 @@
         try {
           const cv = document.createElement("canvas");
           cv.width = 16; cv.height = 16;
-          const opts = { alpha: false, antialias: false, depth: false, stencil: false, preserveDrawingBuffer: false, powerPreference: "high-performance" };
+          // The optional solo corridor pass uses the offscreen canvas to
+          // transfer transparent character frames without GPU readback.
+          const stride = urlParams.get("arca") === "1";
+          const opts = { alpha: stride, antialias: false, depth: stride, stencil: false, preserveDrawingBuffer: false, powerPreference: "high-performance" };
           let gl = cv.getContext("webgl2", opts);
           let isGL2 = !!gl;
           if (!gl) gl = cv.getContext("webgl", opts) || cv.getContext("experimental-webgl", opts);
@@ -2410,6 +2635,10 @@
           gl.activeTexture(gl.TEXTURE0);
 
           const dv = new DataView(wasmMem.buffer, batchesPtr >>> 0, batchCnt * 12);
+          if (arca?.recording) {
+            try { arca.record(gl, this, w, h, vbytes, dv, batchCnt); }
+            catch (error) { disableArca(error); }
+          }
           let curPass = -1, curDw = -1, curTex = null;
           for (let bi = 0; bi < batchCnt; bi++) {
             const off = bi * 12;
@@ -2670,6 +2899,10 @@
       const rc = wasmInst.exports.psz_web_init(romBytes.length);
       if (rc === 1 && wasmInst.exports.psz_web_set_camera_opts) {
         wasmInst.exports.psz_web_set_camera_opts(camAutoFollow ? 1 : 0, camRstickSens);
+      }
+      if (rc === 1 && fieldTest && urlParams.get("nativeField") === "1" && !urlParams.has("arca")) {
+        wasmInst.exports.psz_web_native_field(1);
+        appendLog("[Field] Native corridor experiment enabled for this temporary solo save.");
       }
       if (rc === 1) syncWebControlOpts();
       if (rc !== 1) {
@@ -3480,8 +3713,195 @@
       ctx.restore();
     }
 
-    function drawFieldMapOverlay(ctx, w, h, fm, radarCanvas) {
+    // Arca uses an 84-unit pitch. Transform the native actor back to field
+    // coordinates so rebasing the camera and collision grid cannot move the pin.
+    function arcaMapState(expanded) {
+      const api = wasmInst?.exports;
+      const ptr = api?.psz_web_arca_map?.();
+      if (!ptr) return null;
+      const [x,z,yaw,link,doors] = new Int32Array(api.memory.buffer, ptr, 5);
+      const distance = (link >> 6) / 256;
+      if (!expanded && distance < 19) return null;
+      const field = fieldSnapshot();
+      if (!field) return null;
+      const {rooms, current} = field;
+      const here = rooms[current];
+      const turn = here.rotation & 3;
+      const [dx,dz] = [[x,z],[-z,x],[-x,-z],[z,-x]][turn];
+      const local = steps.findIndex(([u,v]) => u === ((link >> 1) & 3)-1 && v === ((link >> 3) & 3)-1);
+      const next = local < 0 ? -1 : here.links[(local+turn)&3];
+      return {rooms, current, next, doors, distance,
+        x: here.x + dx / (4096*84), y: here.y + dz / (4096*84),
+        angle: Math.PI + turn*Math.PI/2 - yaw*Math.PI/32768,
+        trim: here.areaKey[1] === 2 ? "#75fbd4" : "#ffd182"};
+    }
+
+    // Expand towards newly revealed branches gradually. Keep the two
+    // current chambers stationary during the origin change inside the hall.
+    let mapBounds;
+    function drawArcaMap(ctx, w, h, state, fm) {
+      const {rooms, current, next, trim} = state;
+      const compact = !fm;
+      const known = new Map();
+      if (fm) for (const mark of fm.rooms) {
+        const id = rooms.findIndex(r => r.x === mark.col && r.y === mark.row);
+        if (id >= 0) known.set(id, mark);
+      }
+      known.set(current, {...known.get(current), doors:state.doors});
+      const visible = new Set(known.keys());
+      const edges = [];
+      for (const [id, mark] of known) {
+        const a = rooms[id];
+        a.links.forEach((j,d) => {
+          if (!rooms[j] || (compact && j !== next)) return;
+          const b = rooms[j];
+          if (b.links[(d+2)&3] !== id) return;
+          if (known.has(j) && (j === current || (id !== current && id > j))) return;
+          visible.add(j);
+          const status = (mark.doors >> (2*d)) & 3;
+          edges.push({a,b,d,status,active:id===current && j===next,
+            warp:!id || !j || a.areaKey[2]===5 || b.areaKey[2]===5});
+        });
+      }
+      const cells = [...visible].map(i => rooms[i]);
+      const xs = cells.map(r => r.x), ys = cells.map(r => r.y);
+      const target = [Math.min(...xs), Math.max(...xs), Math.min(...ys), Math.max(...ys)];
+      if (!compact) {
+        const now = performance.now();
+        const old = mapBounds;
+        if (old && now-old.time < 200 && old.w === w && old.h === h) {
+          const ease = 1 - Math.exp(-(now-old.time)/105);
+          for (let i=0; i<4; i++) target[i] = old.rect[i] + ease*(target[i]-old.rect[i]);
+        }
+        mapBounds = {time:now, w, h, rect:target};
+      }
+      const [left,right,top,bottom] = target;
+      const size = compact ? 92 : Math.min(86, w*.54/(right-left+1), h*.62/(bottom-top+1));
+      const width = compact ? 144 : Math.max(Math.min(318,w*.7), (right-left+1)*size+24);
+      const height = compact ? 141 : (bottom-top+1)*size + 66;
+      const px = compact ? w-width-12 : (w-width)/2;
+      const py = compact ? 10 : (h-height)/2;
+      const ox = px+width/2-size*(compact ? state.x : (left+right)/2);
+      const oy = py+height/2-size*(compact ? state.y : (top+bottom)/2);
+      const X = r => ox+size*r.x, Y = r => oy+size*r.y;
+      ctx.save();
+      ctx.textAlign="center";
+      ctx.textBaseline="middle";
+      if (compact) {
+        // The native off-map pin can extend into the bezel. Redraw
+        // the frame so there is exactly one marker during traversal.
+        ctx.beginPath();
+        ctx.roundRect(px+3,py+2,width-6,height-4,15);
+        ctx.fillStyle="#91aecf";
+        ctx.fill();
+        ctx.lineWidth=2;
+        ctx.strokeStyle="#ebfaff";
+        ctx.stroke();
+        ctx.beginPath();
+        ctx.roundRect(px+8,py+7,width-16,height-14,11);
+        ctx.fillStyle="#384964";
+        ctx.fill();
+        ctx.beginPath();
+        ctx.roundRect(px+11,py+10,width-22,height-21,9);
+        ctx.clip();
+      }
+      ctx.fillStyle = compact ? "#101f36" : "#0c1932ed";
+      ctx.fillRect(px,py,width,height);
+      if (!compact) {
+        ctx.strokeStyle="#77b8e7";
+        ctx.strokeRect(px+.5,py+.5,width-1,height-1);
+        ctx.fillStyle="#18355b";
+        ctx.fillRect(px+1,py+1,width-2,25);
+        ctx.font="bold 12px monospace";
+        ctx.fillStyle=trim;
+        const title = {4:"MAKARA RUINS",6:"ARCA PLANT",7:"DARK SHRINE"}[rooms[current].areaKey[0]];
+        ctx.fillText(title+"  /  "+(rooms[current].areaKey[1]===2?"B":"A"),px+width/2,py+14);
+        ctx.textAlign="right";
+        ctx.font="bold 10px monospace";
+        ctx.fillStyle="#a7c7e0";
+        ctx.fillText("N ↑", px+width-10,py+14);
+        ctx.textAlign="center";
+        for (const [i,[label,color]] of [["OPEN",trim],["LOCK","#ff7381"],["KEY","#ffdb51"],["WARP","#7ddcff"]].entries()) {
+          ctx.fillStyle=color;
+          ctx.fillText(label,px+width*(i+.5)/4,py+height-15);
+        }
+      }
+      if (!compact) {
+        ctx.beginPath();
+        ctx.rect(px+2,py+26,width-4,height-52);
+        ctx.clip();
+      }
+      const radius = size*.27, lane = Math.max(5,size*.125);
+      const line = (a,b,width,color) => {
+        ctx.beginPath(); ctx.moveTo(X(a),Y(a)); ctx.lineTo(X(b),Y(b));
+        ctx.lineWidth=width; ctx.strokeStyle=color; ctx.stroke();
+      };
+      for (const {a,b,warp,active} of edges) {
+        if (warp) {
+          ctx.setLineDash([3,4]); line(a,b,2,"#7ddcff"); ctx.setLineDash([]);
+        } else {
+          line(a,b,lane+3,active ? trim : "#7da6c1");
+          line(a,b,lane,active ? "#456480" : "#233f5f");
+        }
+      }
+      for (const id of visible) {
+        const r=rooms[id], mark=known.get(id);
+        const lit=id===current || id===next;
+        ctx.beginPath();
+        const cut = radius*.68;
+        for (const [dx,dy] of [[-cut,-radius],[cut,-radius],[radius,-cut],[radius,cut],
+                               [cut,radius],[-cut,radius],[-radius,cut],[-radius,-cut]]) {
+          ctx.lineTo(X(r)+dx,Y(r)+dy);
+        }
+        ctx.closePath();
+        ctx.fillStyle=lit?"#416989":mark?"#234669":"#142844";
+        ctx.fill();
+        ctx.lineWidth=lit?2:1.4;
+        ctx.strokeStyle=lit?trim:mark?"#94cdeb":"#527899";
+        ctx.stroke();
+      }
+      for (const {a,b,d,status,warp,active} of edges) {
+        if (warp) continue;
+        const [u,v]=steps[d];
+        const inset=(radius-2)/size;
+        const near={x:a.x+u*inset,y:a.y+v*inset};
+        const far={x:b.x-u*inset,y:b.y-v*inset};
+        line(near,far,lane,active?"#456480":"#233f5f");
+        if (active) {
+          const x=(X(a)+X(b))/2, y=(Y(a)+Y(b))/2;
+          ctx.fillStyle=trim;
+          ctx.fillRect(x-(u?1:lane/2),y-(v?1:lane/2),u?2:lane,v?2:lane);
+        }
+        if (status>=2 || active || a===rooms[current]) {
+          ctx.fillStyle=status===2?"#ff5266":status===3?"#ffdb51":trim;
+          const dw=u?3:lane+2, dh=v?3:lane+2;
+          for (const end of [near,far]) ctx.fillRect(X(end)-dw/2,Y(end)-dh/2,dw,dh);
+        }
+      }
+      for (const [id,mark] of known) {
+        const r=rooms[id];
+        if (mark.flags & 0x7e) {
+          ctx.fillStyle=mark.flags&32?"#66ffb2":mark.flags&8?"#ff874a":"#91edff";
+          ctx.font="bold 11px monospace";
+          ctx.fillText(mark.flags&32?"+":mark.flags&24?"↑→↓←"[mark.arrow_dir]:mark.flags&64?"!":"◆",X(r),Y(r)-radius*.53);
+        }
+        for(let p=1;p<4;p++) if(mark.party_mask & (1<<p)) {
+          ctx.fillStyle=["","#ff78b8","#ffe45e","#5cff8d"][p];
+          ctx.fillRect(X(r)+(p-2)*6-2,Y(r)+radius*.55,4,4);
+        }
+      }
+      ctx.translate(X(state),Y(state));
+      ctx.rotate(state.angle);
+      ctx.beginPath(); ctx.moveTo(0,-9); ctx.lineTo(6,7); ctx.lineTo(0,4); ctx.lineTo(-6,7); ctx.closePath();
+      ctx.lineWidth=3; ctx.strokeStyle="#08132c"; ctx.stroke();
+      ctx.fillStyle="#fff"; ctx.fill();
+      ctx.restore();
+    }
+
+    function drawFieldMapOverlay(ctx, w, h, fm, radarCanvas, arcaState) {
       if (!fm || !fm.visible) return;
+      const connected = fm.is_grid && (arcaState ?? arcaMapState(true));
+      if (connected) return drawArcaMap(ctx, w, h, connected, fm);
       const pad = Math.max(8, Math.floor((w * 12) / 960));
       const hdrH = Math.max(20, Math.floor((h * 24) / 544));
       const ftrH = Math.max(16, Math.floor((h * 18) / 544));
@@ -3660,8 +4080,10 @@
       // Top-Left: Official PSZ HP/PP/Lv/PB notched bezel (128x58 @ 2x -> 256x116)
       hudCtx.drawImage(hudSrcCanvas, 0, 2, 128, 58, 12, 10, 256, 116);
       // Top-Right: Compact Live Minimap Radar (hidden when SELECT Map Overlay is expanded!)
-      if (!fm || !fm.visible) {
-        hudCtx.drawImage(hudSrcCanvas, 128, 96, 98, 96, 960 - 144 - 12, 10, 144, 141);
+      const crossing = arcaMapState(!!fm);
+      if (!fm || !fm.visible || (fm.is_grid && crossing)) {
+        if (crossing && crossing.distance >= 19 && crossing.next > 0) drawArcaMap(hudCtx, 960, 544, crossing, null);
+        else hudCtx.drawImage(hudSrcCanvas, 128, 96, 98, 96, 960 - 144 - 12, 10, 144, 141);
       }
       // Bottom-Right: Official PSZ 3-Slot Octagonal Action Palette + R tab (128x58 @ 2x -> 256x116)
       hudCtx.drawImage(hudSrcCanvas, 128, 2, 128, 58, 960 - 256 - 12, 544 - 116 - 12, 256, 116);
@@ -3670,7 +4092,7 @@
       // Native Target / Enemy / Dropped Item / Object / NPC Info HUD (never sliced from VRAM!)
       drawTargetHudWeb(hudCtx, fe);
       // Adapted SELECT Map Overlay (Zone Radar in City/Boss; Area Grid + Live Room Radar in Dungeons)
-      if (fm) drawFieldMapOverlay(hudCtx, 960, 544, fm, hudSrcCanvas);
+      if (fm) drawFieldMapOverlay(hudCtx, 960, 544, fm, hudSrcCanvas, crossing);
     }
     function blitStartSubmenuCanvas(hudId) {
       hudSrcCtx.putImageData(eng1AlphaImg, 0, 0);
@@ -4867,22 +5289,62 @@
     let fpsFrames = 0;
     let fpsT0 = lastTs;
 
+    // Optional single-player Arca crossings. The normal game step owns
+    // door permissions, destination selection and the room load.
+    if (fieldTest) {
+      const boost = $("fieldBoost");
+      boost.onclick = () => {
+        const level = running && netRole === 0 && wasmInst.exports.psz_web_field_boost();
+        boost.textContent = level ? "Free Field ✓ · Lv. " + level + " · HP/PP ∞" : "Enter city, then click again";
+        if (level) appendLog("[Free Field] Temporary character boosted. Reopen Free Field at the Guild.");
+      };
+    }
+    let arca = null;
+    function disableArca(error) {
+      arca?.reset();
+      arca = null;
+      appendLog("[Arca] Continuing with normal transitions: " + error.message);
+    }
+    if (urlParams.get("arca") === "1") {
+      import("./valley/arca-crossing.js")
+        .then(mod => mod.arcaCrossing(topCtx, wasmInst.exports))
+        .then(controller => { arca = controller; appendLog("[Arca] Door corridors ready"); })
+        .catch(disableArca);
+    }
+
     function rafLoop(ts) {
+      if (fieldDialog.open && running) { lastTs=ts; requestAnimationFrame(rafLoop); return; }
       if (!running) return;
       try {
         const dt = Math.min(ts - lastTs, 100);
         lastTs = ts;
+        let fieldInput;
+        if (arca?.active) {
+          try {
+            if (netRole !== 0 || singleSwapped || inGameOptions || lastFeSnap?.hud_id > 0) arca.reset();
+            else {
+              fieldInput = arca.control(sampleInputs(), dt);
+              if (!fieldInput) {
+                arca.draw(dt);
+                acc = 0;
+                requestAnimationFrame(rafLoop);
+                return;
+              }
+            }
+          } catch (error) { disableArca(error); }
+        }
         acc += dt;
 
         if (pendingMidFrame && acc >= VBLANK_MS - 0.5) {
           acc -= VBLANK_MS;
           pendingMidFrame = false;
-          presentScreen(false);
+          if (!arca?.committing) presentScreen(false);
           fpsFrames++;
         } else if (!pendingMidFrame && acc >= (fpsMode === 60 && stepVblanks === 2 ? VBLANK_MS : stepVblanks * VBLANK_MS) - 0.5) {
           const stepCost = (fpsMode === 60 && stepVblanks === 2) ? VBLANK_MS : stepVblanks * VBLANK_MS;
           acc -= stepCost;
-          const [klo, kxy, alx, aly, arx, extraBtns] = sampleInputs();
+          const stepInput = fieldInput || sampleInputs();
+          const [klo, kxy, alx, aly, arx, extraBtns] = stepInput;
           if (wasmInst.exports.psz_web_set_analog) {
             wasmInst.exports.psz_web_set_analog(alx, aly, arx);
           }
@@ -4903,6 +5365,12 @@
             running = false;
             return;
           }
+          if (arca) {
+            try {
+              if (netRole === 0 && !singleSwapped && !inGameOptions && !(lastFeSnap?.hud_id > 0)) arca.observe(fieldSnapshot(), stepInput, lastFeSnap?.slots?.[lastFeSnap.active_slot]?.class_id);
+              else arca.reset();
+            } catch (error) { disableArca(error); }
+          }
           // Fast-forward GS 14 boot logos straight to Title Screen when Skip Intro is enabled
           if (skipIntro && !skipIntroDone && wasmInst.exports.psz_web_gamestate() === 14) {
             for (let sk = 0; sk < 18 && wasmInst.exports.psz_web_gamestate() === 14; sk++) {
@@ -4910,7 +5378,7 @@
               if (!wasmInst.exports.psz_web_step_frame(skLo, skXy, 0, 0, 0)) { running = false; return; }
             }
             if (wasmInst.exports.psz_web_gamestate() !== 14) skipIntroDone = true;
-            presentScreen(false);
+            if (!arca?.committing) presentScreen(false);
             fpsFrames++;
           } else {
             // Clamp pacing to 1..2 VBlanks: synchronous overlay loads (e.g. GS9 Race/Class)
@@ -4918,13 +5386,16 @@
             // exceeded maxAcc (4*16.67ms) and froze rafLoop until a random browser stall.
             stepVblanks = Math.max(1, Math.min(2, vblanks));
             if (fpsMode === 60 && vblanks === 2) {
-              presentScreen(true);
+              if (!arca?.committing) presentScreen(true);
               pendingMidFrame = true;
             } else {
-              presentScreen(false);
+              if (!arca?.committing) presentScreen(false);
             }
             fpsFrames++;
           }
+        }
+        if (arca?.visible && (arca.active || !inGameOptions)) {
+          try { arca.draw(dt); } catch (error) { disableArca(error); }
         }
         const maxAcc = VBLANK_MS * 4;
         if (acc > maxAcc) acc = maxAcc;

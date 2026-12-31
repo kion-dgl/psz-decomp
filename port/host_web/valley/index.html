@@ -1,0 +1,207 @@
+<!doctype html>
+<html lang="en">
+  <meta charset="utf-8" /><meta
+    name="viewport"
+    content="width=device-width,initial-scale=1,maximum-scale=1,user-scalable=no"
+  />
+  <title>PSZ · Field walk</title>
+  <style>
+    * {
+      box-sizing: border-box;
+      user-select: none;
+    }
+    body {
+      margin: 0;
+      overflow: hidden;
+      background: #132129;
+      color: #fff;
+      font: 14px system-ui;
+      touch-action: none;
+    }
+    #game {
+      display: block;
+      width: 100vw;
+      height: 100dvh;
+      cursor: grab;
+    }
+    #game:active {
+      cursor: grabbing;
+    }
+    header,
+    footer,
+    #radar,
+    #pad,
+    #turns {
+      position: fixed;
+      z-index: 1;
+    }
+    header,
+    footer {
+      left: 20px;
+      display: flex;
+      gap: 8px;
+      flex-wrap: wrap;
+      align-items: center;
+    }
+    header {
+      top: 20px;
+      max-width: calc(100% - 220px);
+    }
+    footer {
+      bottom: 20px;
+    }
+    .panel,
+    button,
+    a {
+      background: #102326e8;
+      color: #fff;
+      border: 1px solid #c9f9da44;
+      box-shadow: 0 4px 18px #17232122;
+      border-radius: 12px;
+      backdrop-filter: blur(8px);
+    }
+    .panel {
+      padding: 12px 16px;
+    }
+    small {
+      letter-spacing: 0.16em;
+      font-size: 10px;
+      font-weight: 700;
+      color: #a7efce;
+    }
+
+    #status {
+      color: #d6e6df;
+      font-size: 13px;
+      font-variant-numeric: tabular-nums;
+    }
+    button,
+    a {
+      padding: 11px 14px;
+      font: 600 13px system-ui;
+      text-decoration: none;
+      cursor: pointer;
+    }
+    button:hover,
+    a:hover,
+    button:active {
+      background: #30635b;
+    }
+    #new {
+      background: #bcf6ce;
+      color: #17352e;
+    }
+    #radar {
+      right: 20px;
+      top: 20px;
+      padding: 7px;
+      width: 176px;
+      height: 176px;
+    }
+    #hint {
+      font-size: 13px;
+    }
+    #pad,
+    #turns {
+      display: none;
+    }
+    #error {
+      position: absolute;
+      top: 45%;
+      left: 10%;
+      max-width: 80%;
+      white-space: pre-wrap;
+    }
+    @media (pointer: coarse), (max-width: 760px) {
+      header {
+        top: 10px;
+        left: 10px;
+        max-width: calc(100% - 126px);
+      }
+
+      .panel {
+        padding: 9px;
+      }
+      #radar {
+        width: 106px;
+        height: 106px;
+        top: 10px;
+        right: 10px;
+      }
+      footer {
+        top: 117px;
+        bottom: auto;
+        left: 10px;
+        gap: 4px;
+      }
+      button,
+      a {
+        padding: 8px;
+        font-size: 12px;
+      }
+      #hint {
+        display: none;
+      }
+      #pad,
+      #turns {
+        display: grid;
+        bottom: 18px;
+        gap: 4px;
+        grid-template-columns: repeat(3, 44px);
+        left: 14px;
+      }
+      #turns {
+        left: auto;
+        right: 14px;
+        grid-template-columns: repeat(2, 44px);
+      }
+      #pad button,
+      #turns button {
+        height: 46px;
+        font-size: 21px;
+      }
+    }
+    #stage {
+      display: block;
+      width: 100%;
+      max-width: 300px;
+      background: #142d31;
+      color: #fff;
+      font: 600 17px system-ui;
+      border: 0;
+      border-radius: 5px;
+      margin: 4px 0;
+      cursor: pointer;
+    }
+    #stage option {
+      font-size: 15px;
+    }
+    @media (max-width: 760px) {
+      #stage {
+        font-size: 14px;
+        max-width: calc(100vw - 168px);
+      }
+    }
+  </style>
+  <canvas id="game"></canvas>
+  <header>
+    <div class="panel">
+      <small id="area">01 A　/　FIELD WALK</small>
+      <select id="stage" aria-label="Stage"></select>
+      <div id="status">Assembling terrain…</div>
+    </div>
+  </header>
+  <canvas id="radar" class="panel" width="360" height="360"></canvas>
+  <footer>
+    <button id="new">New field ↻</button><button id="reset">Spawn</button
+    ><a href="../joins/atlas/results.html" target="_blank" rel="noopener">Studies ↗</a>
+    <div id="hint" class="panel">WASD move　·　Drag / ← → turn　·　Shift run　·　Scroll zoom</div>
+  </footer>
+  <div id="pad">
+    <i></i><button data-key="KeyW">↑</button><i></i><button data-key="KeyA">←</button
+    ><button data-key="KeyS">↓</button><button data-key="KeyD">→</button>
+  </div>
+  <div id="turns"><button data-key="ArrowLeft">↶</button><button data-key="ArrowRight">↷</button></div>
+  <div id="error" hidden class="panel"></div>
+  <script type="module" src="main.js"></script>
+</html>

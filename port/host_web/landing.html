@@ -1,0 +1,177 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>PSZ · Field prototypes</title>
+<script>
+  // Existing launcher bookmarks, including ?demo=field and relay settings.
+  if (location.search) location.replace('launcher.html' + location.search + location.hash)
+</script>
+<style>
+*{box-sizing:border-box}
+body{margin:auto;max-width:1100px;padding:28px 24px 52px;background:#0b161b;color:#f6f7ed;font:16px/1.45 system-ui,sans-serif}
+header,.row{display:flex;align-items:center;gap:12px;flex-wrap:wrap}
+header{justify-content:space-between;margin-bottom:24px}
+strong,small{letter-spacing:.14em;text-transform:uppercase;font:700 12px ui-monospace,monospace;color:#9ceac7}
+a{color:inherit;text-decoration:none}
+header a{font-size:14px;color:#d0e3e5}
+a:hover{color:#a4f6ce}a:focus-visible{outline:3px solid #ffdb8a;outline-offset:3px}
+.hero{display:flex;align-items:center;min-height:330px;padding:36px;border-radius:18px;overflow:hidden;background:linear-gradient(90deg,#071419f5,#071419bd 32%,transparent 68%),url(valley/lake-bend.jpg) center/cover,url(joins/atlas/01a/sa1-S_tb3-W_fit_horizon.jpg) center/cover,#263d40}
+h1{font-size:clamp(34px,5vw,54px);line-height:1.02;letter-spacing:-.05em;margin:12px 0 16px}
+p{margin:0 0 24px;max-width:32ch;color:#e3ede7}
+.play{display:inline-block;background:#a5f2cc;color:#10261e;padding:12px 18px;border-radius:9px;font-weight:700}
+.play:hover{color:#10261e;background:white}
+#crossings{font-size:14px;margin:16px 0 0 auto;color:#a5f2cc}
+@media(max-width:540px){#crossings{margin:-14px 0 16px}}
+h2{font-size:20px;letter-spacing:-.02em;margin:28px 0 12px}
+.grid{display:grid;grid-template-columns:repeat(4,minmax(0,1fr));gap:10px}
+.grid a{border:1px solid #2b4247;background:#12242a;padding:16px;border-radius:12px;font-weight:600}
+.grid a:hover{background:#193338;border-color:#6bc3a3}
+.grid a:after{content:' →';color:#9ceac7}
+.grid span{display:block;color:#a0bfc2;font-size:13px;font-weight:400;margin-bottom:5px}
+@media(max-width:850px){.grid{grid-template-columns:repeat(2,minmax(0,1fr))}.hero{padding:24px}}
+@media(max-width:540px){body{padding:18px 14px}.hero{align-items:end;min-height:350px;background-image:linear-gradient(0deg,#071419 2%,#071419cc 42%,transparent 95%),url(valley/lake-bend.jpg),url(joins/atlas/01a/sa1-S_tb3-W_fit_horizon.jpg)}header{margin-bottom:16px}.grid a{padding:12px;font-size:14px}.grid span{font-size:12px}p{font-size:14px}.row{gap:16px}}
+.stages{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,224px),1fr));gap:10px}
+.stages article{background:#12242a;border:1px solid #2b4247;border-radius:12px;padding:13px}
+.stages h3{margin:0 0 10px;font-size:16px}
+.stages a{display:inline-block;text-align:center;width:48%;padding:8px;border-radius:7px;background:#20393c;color:#abedcf;font-weight:600}
+.stages a:hover{background:#335853}
+#curated article{border:1px solid #2b4247;border-radius:12px;overflow:hidden;background:#12242a;min-width:0}
+#curated a{display:block;border:0;border-radius:0}
+#curated img{display:block;width:100%;aspect-ratio:16/9;object-fit:cover}
+#curated a:first-child{padding:0 0 14px}
+#curated a:first-child span{margin:14px 12px 3px}
+#curated b{margin-left:12px}
+#curated a.film{padding:12px;color:#abedcf;border-top:1px solid #2b4247;font-size:14px}
+#curated a.film:after{content:''}
+#curated a:focus-visible{outline-offset:-3px}
+@media(max-width:380px){#curated{grid-template-columns:1fr}}
+.native {padding:22px;border:1px solid #345153;background:#102126;border-radius:16px;margin-bottom:24px}
+.native h2{margin:0 0 14px}
+.native p{max-width:88ch;margin:16px 0 0;line-height:1.55}
+.native p:last-child{color:#b1c9c3;font-size:14px}
+.native .row a:not(.play){padding:10px 14px;border:1px solid #50736c;border-radius:9px}
+.native details{margin:16px 0;color:#b1c9c3}
+.native summary{cursor:pointer;color:#9ceac7}
+.native table{margin-top:14px;width:min(100%,520px);border-collapse:collapse;font-variant-numeric:tabular-nums}
+.native :is(td,th){text-align:right;padding:6px;border-bottom:1px solid #345153}
+.native :is(td,th):first-child{text-align:left}
+</style>
+</head>
+<body>
+<header><strong>PSZ / Field lab</strong><nav class="row"><a href="launcher.html">Game launcher ↗</a><a href="launcher.html?demo=field">2D preview ↗</a></nav></header>
+<section class="native" aria-label="Native field experiment">
+<h2>Connected fields · In-game corridors</h2>
+<div class="row">
+<a class="play" href="launcher.html?nativeField=1&amp;fieldTest=1">Play connected fields ↗</a>
+<a hidden id="watch-makara-A" href="valley/makara-A.mp4">▶ Makara Ruins A</a>
+<a hidden id="watch-makara-B" href="valley/makara-B.mp4">▶ Makara Ruins B</a>
+<a hidden id="watch-shrine-A" href="valley/shrine-A.mp4">▶ Dark Shrine A</a>
+<a hidden id="watch-shrine-B" href="valley/shrine-B.mp4">▶ Dark Shrine B</a>
+</div>
+<div class="row"><strong>Arca Plant</strong>
+<a hidden id="watch-overview" href="valley/overview.mp4">▶ A · Area map</a>
+<a hidden id="watch-overviewB" href="valley/overviewB.mp4">▶ B · Area map</a>
+<a hidden id="watch-native-A" href="valley/native-A.mp4?v=gallery">▶ A · Crossing</a>
+<a hidden id="watch-native-B" href="valley/native-B.mp4">▶ B · Cross the hall</a>
+<a hidden id="watch-combat" href="valley/combat.mp4?v=map">▶ A · HUD and combat</a>
+<a hidden id="watch-return" href="valley/return.mp4?v=gallery">▶ A · Double back</a>
+</div>
+<p>Experimental solo build with a temporary save. In Dairon City, click <strong>Unlock fields + Lv. 100</strong> and choose Makara Ruins, Dark Shrine or Arca Plant in Free Field at the Hunters Guild. The starting area loads room 1 normally. Approach an unlocked door to walk through.</p>
+<p>Press <strong>Right Shift</strong> or <strong>Select</strong> for the area map. Solid paths are corridors. A dotted line marks the warp back to the starting area.</p>
+<details><summary>How the doorways line up</summary>
+<p>Each half has 36 exits across 17 room models after excluding the starting room. The counts below show how many exits are centered and have a clear six-unit path from the spawn line to the door trigger. This measures clearance for a straight, centered corridor. The playable build also supports offset stairs in Makara and narrower doors in Dark Shrine.</p>
+<table><thead><tr><th>Field</th><th>A</th><th>B</th></tr></thead><tbody>
+<tr><td>Gurhacia Valley</td><td>0</td><td>0</td></tr>
+<tr><td>Ozette Wetlands</td><td>2</td><td>0</td></tr>
+<tr><td>Rioh Snowfield</td><td>1</td><td>1</td></tr>
+<tr><td>Makara Ruins</td><td>9</td><td>27</td></tr>
+<tr><td>Oblivion City Paru</td><td>15</td><td>0</td></tr>
+<tr><td>Arca Plant</td><td>36</td><td>36</td></tr>
+<tr><td>Dark Shrine</td><td>35</td><td>35</td></tr>
+</tbody></table>
+<p>Dark Shrine’s TC3 west exit narrows to 5.72 units on both sides. Shrine corridors use a 5.66-unit walkable width. These counts only measure floor clearance. The clips show sample routes in each half. Other layouts still need in-game checks.</p></details>
+<p>The clips show the game’s top screen at 30 fps with scripted inputs. The test harness clears the first encounter automatically. The combat clip leaves the next encounter live.</p>
+</section>
+<main>
+<section class="hero"><div>
+<small>Gurhacia Valley　/　01 A</small>
+<h1>Lake Bend</h1>
+<p>Follow the lakeshore through five rooms to the warp pad. Move with WASD or touch.</p>
+<div class="row">
+<a class="play" href="valley/?level=shore">Play Lake Bend　→</a>
+<a id="walkthrough" hidden href="valley/lake-bend.mp4">Watch flythrough ↗</a>
+</div>
+</div></section>
+<h2>Curated levels</h2>
+<p>Choose a level to play or watch a flythrough.</p>
+<div class="grid" id="curated"></div>
+<script type="module">
+import { levels } from './valley/curated.js'
+const films = new Set('LOCAL_FILMS'.trim().split(' '))
+for (const level of levels) {
+  const card = document.createElement('article')
+  const name = level.id === 'shore' ? 'lake-bend' : level.id
+  const link = document.createElement('a')
+  link.href = 'valley/?level=' + level.id
+  const label = document.createElement('span')
+  label.textContent = level.stage.toUpperCase() + ' · ' + level.rooms.length + ' rooms'
+  const title = document.createElement('b')
+  title.textContent = level.name
+  link.setAttribute('aria-label', 'Play ' + level.name)
+  link.append(label, title)
+  card.append(link)
+  if (films.has(name)) {
+    const image = document.createElement('img')
+    image.alt = ''
+    image.src = 'valley/' + name + '.jpg'
+    link.prepend(image)
+    const video = document.createElement('a')
+    video.className = 'film'
+    video.href = 'valley/' + name + '.mp4'
+    video.textContent = '▶  Watch flythrough'
+    video.setAttribute('aria-label', 'Watch ' + level.name + ' flythrough')
+    card.append(video)
+  }
+  document.getElementById('curated').append(card)
+}
+</script>
+<h2>Free Field test</h2>
+<p><a href="launcher.html?fieldTest=1">Play with cheats and native graphics ↗</a></p>
+<p>Test saves reset on reload.</p>
+<h2>Earlier Three.js studies</h2>
+<p><a href="launcher.html?arca=1&amp;fieldTest=1">Open the earlier hallway overlay for comparison ↗</a></p>
+<div class="row"><a href="valley/?stage=06a&amp;seed=2183">Arca A entrance →</a><a href="valley/?stage=06b&amp;seed=2183">Arca B entrance →</a>
+<a href="valley/?stage=06b&amp;seed=2183&amp;room=1&amp;to=2">Walk through the junction →</a></div>
+<h2>Generated stages</h2>
+<div class="stages">
+<article><h3>Gurhacia Valley</h3><a href="valley/?stage=01a&amp;seed=28621" aria-label="Gurhacia Valley A">01A →</a> <a href="valley/?stage=01b&amp;seed=28621" aria-label="Gurhacia Valley B">01B →</a></article>
+<article><h3>Ozette Wetlands</h3><a href="valley/?stage=02a&amp;seed=28621" aria-label="Ozette Wetlands A">02A →</a> <a href="valley/?stage=02b&amp;seed=28621" aria-label="Ozette Wetlands B">02B →</a></article>
+<article><h3>Rioh Snowfield</h3><a href="valley/?stage=03a&amp;seed=28621" aria-label="Rioh Snowfield A">03A →</a> <a href="valley/?stage=03b&amp;seed=28621" aria-label="Rioh Snowfield B">03B →</a></article>
+<article><h3>Makara Ruins</h3><a href="valley/?stage=04a&amp;seed=28621" aria-label="Makara Ruins A">04A →</a> <a href="valley/?stage=04b&amp;seed=28621" aria-label="Makara Ruins B">04B →</a></article>
+<article><h3>Oblivion City Paru</h3><a href="valley/?stage=05a&amp;seed=28621" aria-label="Oblivion City Paru A">05A →</a> <a href="valley/?stage=05b&amp;seed=28621" aria-label="Oblivion City Paru B">05B →</a></article>
+<article><h3>Arca Plant</h3><a href="valley/?stage=06a&amp;seed=28621" aria-label="Arca Plant A">06A →</a> <a href="valley/?stage=06b&amp;seed=28621" aria-label="Arca Plant B">06B →</a></article>
+<article><h3>Dark Shrine</h3><a href="valley/?stage=07a&amp;seed=28621" aria-label="Dark Shrine A">07A →</a> <a href="valley/?stage=07b&amp;seed=28621" aria-label="Dark Shrine B">07B →</a></article>
+</div>
+<div class="row"><h2>Valley A crossings</h2>
+<a hidden id="crossings" href="valley/lake-crossings.jpg">Lake Bend in both directions ↗</a>
+</div>
+<div class="grid">
+<a href="valley/?seed=28621"><span>SA1 → TB3</span>Water to water</a>
+<a href="valley/?seed=1337&amp;room=1&amp;to=2"><span>LB3 → LC1</span>Water to land</a>
+<a href="valley/?seed=1337&amp;room=2&amp;to=3"><span>LC1 → LC2</span>Land to land</a>
+<a href="valley/?seed=1337&amp;room=3&amp;to=4"><span>LC2 → TB3</span>Land to water</a>
+</div>
+<h2>Blender studies</h2>
+<div class="grid">
+<a href="joins/atlas/"><span>Rendered pairs</span>Exit atlas</a>
+<a href="joins/atlas/compare.html"><span>Stage variants</span>Compare A/B</a>
+<a href="joins/atlas/neighbors.html"><span>Room matching</span>Find neighbors</a>
+<a href="joins/atlas/results.html"><span>By stage</span>Test results</a>
+<a href="joins/atlas/fields.html"><span>Textured cutaways</span>Assembled fields</a>
+<a href="joins/atlas/layouts.html"><span>Before and after</span>Layout diagrams</a>
+<a href="joins/atlas/report.html"><span>Overlap fixes</span>Placement trials</a>
+<a href="joins/"><span>Early experiments</span>Hand-fitted joins</a>
+</div>
+</main></body></html>

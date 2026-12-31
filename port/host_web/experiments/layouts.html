@@ -1,0 +1,101 @@
+<!doctype html>
+<html lang="en"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Field layouts · PSZ</title>
+<style>
+:root{color-scheme:dark}*{box-sizing:border-box}body{margin:auto;max-width:1250px;background:#0c1719;color:#eff5eb;font:15px/1.5 system-ui;padding:clamp(12px,3vw,32px)}
+a,small{color:#a2ebca}small{font:700 12px monospace;letter-spacing:.1em}h1{font-size:clamp(26px,4vw,38px);letter-spacing:-.04em;margin:10px 0 4px}
+p{margin:4px 0 12px;color:#bed1ce}
+header,nav,section{display:flex;flex-wrap:wrap;gap:9px;align-items:center;justify-content:space-between}
+header{border-bottom:1px solid #384f4b;padding-bottom:12px}select,button{border-radius:8px;background:#1b3032;color:inherit;font:inherit;padding:8px 10px;border:1px solid #47635d;cursor:pointer;max-width:100%}
+button:hover,select:hover{border-color:#a2ebca}
+main{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:12px;margin:16px 0}
+article{background:#122628;border:1px solid #334948;border-radius:10px;padding:12px}
+svg{display:block;width:100%;aspect-ratio:1.28}
+h2{font-size:17px;margin:4px}#label{font:15px monospace;color:#ffddaa;margin:14px 0}
+#links{justify-content:flex-start;margin:14px 0}#links a{font:13px monospace;padding:5px;border:1px solid #344846;border-radius:5px}
+@media(max-width:700px){main{grid-template-columns:1fr}select,button{font-size:14px}}
+</style>
+<header><small>PSZ / FIELD LAYOUTS</small><a href="fields.html">Assembled fields</a><a href="./">Exit atlas</a></header>
+<h1>When paths cross</h1>
+<p>926 of 14,336 generated layouts had intersecting walkable floors. Compare the same field before and after a spacing adjustment. Both drawings use the same scale.</p>
+<nav><section><select id="region" aria-label="Stage"></select><select id="filter" aria-label="Adjustment type"><option value="all">All examples</option><option value="gap">Spacing only</option><option value="swap">Trial room swap</option></select></section>
+<section><button id="prev">←</button><select id="choices" aria-label="Seed"></select><button id="next">→</button></section></nav>
+<div id="label"></div>
+<main>
+<article><h2 style="color:#ff9183">Original placement</h2><svg id="before"></svg></article>
+<article><h2 style="color:#a2ebca">Adjusted placement</h2><svg id="after"></svg></article>
+</main>
+<p id="summary"></p><p>Red rooms overlap. Gold strips show extra path length. Each number identifies the same room index in both views. Choose a link below to inspect its original pair in Blender renders.</p>
+<section id="links"></section>
+<p>These are simplified collision outlines. The test counts intersections larger than 0.05 square units, assuming one floor level, after trimming at ±28. It excludes gaps, water and camera faces. It does not check walls, enemies or gate behavior. Stages 06 and 07 had no overlaps in this sample.</p>
+<script>
+const $=id=>document.getElementById(id);
+let db,list;
+function path(code,r,x,y){
+ return db.shapes[code].map(ring=>'M'+ring.map(p=>p.join(',')).join('L')+'Z').join('');
+}
+function plot(row){
+ const all=[...row.before,...row.after];
+ const xs=all.map(v=>v[2]),ys=all.map(v=>v[3]);
+ const x=Math.min(...xs)-38,y=Math.min(...ys)-38;
+ const w=Math.max(...xs)-x+38,h=Math.max(...ys)-y+38;
+ const bad=new Set(row.clashes.flatMap(c=>c.slice(0,2)));
+ for(const id of ['before','after']){
+  const svg=$(id);
+  svg.setAttribute('viewBox',[x,y,w,h].join(' '));
+  let html='';
+  if(id==='after')for(const [u,v,a,b] of row.bridges)
+    html+='<path d="M'+u+','+v+'L'+a+','+b+'" stroke="#ffd37e" stroke-width="6"/>';
+  row[id].forEach(([code,r,u,v],i)=>{
+   const color=id==='before'&&bad.has(i)?'#ff806c':i===row.swap?'#ffd37e':'#74d8c0';
+   html+='<path fill-rule="evenodd" stroke="'+color+'" fill="'+color+'" fill-opacity=".47" transform="translate('+u+' '+v+') rotate('+90*r+')" d="'+path(code,r,u,v)+'"><title>'+i+' · '+code+'</title></path>';
+  });
+  row[id].forEach(([code,r,u,v],i)=>{
+   html+='<text x="'+u+'" y="'+v+'" text-anchor="middle" dominant-baseline="central" font-size="'+Math.max(9,w/38,h/31)+'" font-weight="700" fill="white" stroke="#122628" stroke-width="2.5" paint-order="stroke">'+i+'</text>';
+  });
+  svg.innerHTML=html;
+ }
+}
+function show(){
+ const r=list[$('choices').selectedIndex];
+ $('prev').disabled=$('next').disabled=!r;
+ document.querySelector('main').hidden=!r;
+ document.querySelector('main').style.display=r?'grid':'none';
+ $('links').replaceChildren();
+ if(!r){$('label').textContent='No layouts in this filter.';$('summary').textContent='';return}
+ plot(r);
+ $('label').textContent=r.stage.toUpperCase()+' · '+(r.multi?'Multiplayer':'Solo')+' · Seed '+r.seed+' · '+($('choices').selectedIndex+1)+' / '+list.length;
+ const pieces=r.changes.map(([i,j,d])=>'#'+i+'–'+j+' +'+d);
+ const swap=r.swap===undefined?'Same room choices and rotations.':'Trial swap at #'+r.swap+' from '+r.before[r.swap][0]+' to '+r.after[r.swap][0]+'.';
+ $('summary').textContent=swap+' '+(pieces.length?pieces.join(' · ')+' units.':'No extra length needed.')+' No remaining floor intersections above threshold.';
+
+ for(let i=0;i<r.before.length;i++){
+  const [code,rot,x,y]=r.before[i];
+  for(const [j,d] of r.edges[i]){
+   const [other,turn]=r.before[j];
+   const exits=[code.slice(-3)+'-'+'NESW'[(4+d-rot)%4],other.slice(-3)+'-'+'NESW'[(6+d-turn)%4]].sort();
+   const a=document.createElement('a');
+   a.href='./?stage='+r.stage+'&pair='+exits.join('_');a.textContent=i+'–'+j+' '+exits.join(' / ');$('links').append(a);
+  }
+ }
+ history.replaceState(null,'','?stage='+r.stage+'&seed='+r.seed+'&mode='+(r.multi?'multi':'solo'));
+}
+function update(){
+ list=db.cases.filter(r=>($('region').value==='all'||r.stage===$('region').value)&&
+   ($('filter').value==='all'||(r.swap===undefined?'gap':'swap')===$('filter').value));
+ $('choices').replaceChildren(...list.map((r,i)=>new Option(r.stage.toUpperCase()+' · '+r.seed+' '+(r.multi?'M':'S'),i)));
+}
+(async()=>{
+ db=await(await fetch('layouts.json')).json();
+ $('region').add(new Option('All stages','all'));
+ for(const [s,g] of Object.entries(db.groups))if(g['0'])$('region').add(new Option(s.toUpperCase()+' · '+g['0']+' overlaps',s));
+ $('region').onchange=$('filter').onchange=()=>{update();show()};
+ $('choices').onchange=show;
+ for(const [id,d] of [['prev',-1],['next',1]])$(id).onclick=()=>{$('choices').selectedIndex=($('choices').selectedIndex+d+list.length)%list.length;show()};
+ update();
+ const q=new URLSearchParams(location.search);
+ const i=list.findIndex(r=>r.stage===q.get('stage')&&r.seed===+q.get('seed')&&r.multi===(q.get('mode')==='multi'));
+ if(i>=0)$('choices').selectedIndex=i;
+ show()
+})();
+</script></html>

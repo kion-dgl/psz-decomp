@@ -1,0 +1,69 @@
+<!doctype html>
+<html lang="en">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Field study results</title>
+<style>
+:root{color-scheme:dark}body{max-width:1150px;margin:3vw auto;padding:0 16px;font:16px/1.5 system-ui;background:#10191c;color:#e3edea}
+a{color:#96efce;text-underline-offset:3px}nav{display:flex;gap:22px;flex-wrap:wrap}
+h1{font-size:clamp(27px,4vw,42px);margin-bottom:4px}p{max-width:82ch;color:#b6c9cb}
+table{font-variant-numeric:tabular-nums;border-collapse:collapse;width:100%;font-size:15px}
+th,td{text-align:right;white-space:nowrap;padding:8px 11px}
+th:first-child,td:first-child{text-align:left;position:sticky;left:0;background:#172427}
+th{background:#172427}tr:nth-child(odd){background:#142125}tr:nth-child(even){border-bottom:1px solid #3a5353}
+tfoot{font-weight:700;color:#fff}.warn{color:#f6ce88}
+</style>
+<nav><a href="./">Exit atlas</a><a href="neighbors.html">Find neighbors</a><a href="compare.html">Compare A/B</a><a href="report.html">Placement trials</a><a href="fields.html">Assembled fields</a></nav>
+<h1>Where the joins need work</h1>
+<p id="total"></p>
+<p>Each row counts distinct exit pairs found in generated layouts. Select a stage for a side-by-side comparison. Select a count to inspect a frequent example of that problem.</p>
+<div style="overflow:auto">
+<table>
+<thead><tr><th>Stage</th><th>Pairs</th><th>Links</th><th>Direct</th><th>Extended</th><th>Fitted</th><th>Outer terrain</th></tr></thead>
+<tbody></tbody><tfoot></tfoot>
+</table>
+</div>
+<p>Direct, Extended and Fitted count center checks with missing deck samples or a step above 0.12 units. Plank gaps in NR6 can trigger this test even when the collision floor is continuous.</p>
+<p>Outer terrain counts fitted joins with at least eight mismatches or 26 unknowns among 52 probes. It can overlap with the center count. A match here cannot confirm that water, foliage, walls or sky look continuous.</p>
+<h2>Visual checks</h2>
+<ul>
+<li><a href="./?stage=01a&pair=sa1-S_tb3-W&shot=lake_wide">Valley shoreline</a> · Switch between Wide, Banks wide and Lake wide.</li>
+<li><a href="compare.html?area=02&view=wide&method=inlet&pair=sa1-S_tb3-W">Ozette inlets</a> · Inspect the timber supports and vegetation in both halves.</li>
+<li><a href="./?stage=04a&pair=sa1-S_tb3-W&shot=fit_shared">Makara skyline</a> · Toggle Horizon and Shared sky to check the upper edge.</li>
+<li><a href="./?stage=05a&pair=sa1-S_tb3-W&shot=fit_lower">Paru backdrop</a> · Compare the lower corners and distant trees.</li>
+</ul>
+<script type="module">
+const {cases,names}=await (await fetch('cases.json')).json()
+const used=cases.filter(c=>c.uses>0).sort((a,b)=>b.uses-a.uses)
+const fmt=n=>n.toLocaleString('en-US')
+const count=rows=>rows.reduce((n,c)=>n+c.uses,0)
+document.querySelector('#total').textContent=fmt(count(used))+' generated links included '+fmt(used.length)+' of the '+fmt(cases.length)+' candidate pairs in the atlas. Repeated links count once per occurrence.'
+function add(stage,rows){
+ const tr=document.querySelector(stage?'tbody':'tfoot').insertRow()
+ const area=stage.slice(0,2)
+ const first=tr.insertCell()
+ if(stage){
+   const a=document.createElement('a')
+   a.textContent=stage.toUpperCase()+' · '+names[area]
+   a.href='compare.html?area='+area+'&method=fit'
+   first.append(a)
+ }else first.textContent='All generated'
+ tr.insertCell().textContent=fmt(rows.length)
+ tr.insertCell().textContent=fmt(count(rows))
+ for(const method of ['lip','extend','fit','outer']){
+   const hits=rows.filter(c=>method==='outer'?c.fit.terrain>=8||c.fit.unknown>=26:c[method].check.missing||c[method].check.step>.12)
+   const cell=tr.insertCell()
+   if(!hits.length||!stage){cell.textContent=fmt(hits.length);continue}
+   const c=hits[0],a=document.createElement('a')
+   const shot=method==='outer'?'fit':method
+   a.href='./?stage='+stage+'&pair='+c.a+'_'+c.b+'&shot='+shot+'_trail'
+   a.textContent=fmt(hits.length)
+   a.title=c.a+' ↔ '+c.b+' · '+c.uses+' occurrences'
+   if(method==='fit')a.className='warn'
+   cell.append(a)
+ }
+}
+for(const stage of [...new Set(used.map(c=>c.stage))].sort())add(stage,used.filter(c=>c.stage===stage))
+add('',used)
+</script>
+</html>

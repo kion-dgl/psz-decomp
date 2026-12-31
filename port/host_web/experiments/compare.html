@@ -1,0 +1,79 @@
+<!doctype html>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Field studies • A and B</title>
+<style>
+body{color:#e8f2ed;background:#10161b;max-width:1450px;margin:4vw auto;padding:0 3vw;font:16px/1.45 system-ui}
+a,strong{color:#83e9c4} h1{font-size:clamp(24px,4vw,48px);margin:.3em 0}
+nav,section{display:flex;gap:12px;flex-wrap:wrap} article{flex:1 1 420px}
+select,button{font:inherit;color:inherit;background:#1d2831;padding:9px;border:1px solid #415461;border-radius:6px;max-width:100%}
+img{display:block;width:100%;aspect-ratio:16/9;background:#18222a} p{color:#afc2ce;max-width:80ch}
+</style>
+<a href="./">← All joins</a>
+<h1>Same exits, two stage variants</h1>
+<nav>
+<select id="area" aria-label="Area"></select>
+<select id="method" aria-label="Method"><option value="fit">Fitted</option><option value="extend">Extended</option><option value="lip">Direct</option><option value="inlet">Inlet</option></select>
+<select id="view" aria-label="Camera"><option>trail</option><option>wide</option><option>walk</option><option>reverse</option><option>horizon</option></select>
+<select id="sort" aria-label="Order"><option value="delta">Largest terrain difference</option><option value="uses">Most generated</option><option value="worst">Most terrain breaks</option></select>
+</nav>
+<p id="summary"></p>
+<nav><button id="back">←</button><select id="pair" aria-label="Exit pair"></select><button id="next">→</button></nav>
+<section></section>
+<p>Each side uses its own room model. The terrain count flags probes where only one room has ground or the height changes by more than half a unit. Unknown means neither side returned a surface. Center checks sample the rendered floor geometry. A low count can still hide texture or skyline breaks.</p>
+<script type="module">
+const get=id=>document.getElementById(id)
+const [area,method,view,order,pair]=['area','method','view','sort','pair'].map(get)
+const read=async file=>(await fetch(file+'.json',{cache:'no-store'})).json()
+const [{cases,names},files]=await Promise.all([read('cases'),read('inventory')])
+const available=new Set(files)
+const params=new URLSearchParams(location.search)
+for(let i=1;i<=7;i++) area.add(new Option(names['0'+i],'0'+i))
+for(const input of [area,method,view,order]) {
+  if([...input.options].some(o=>o.value===params.get(input.id))) input.value=params.get(input.id)
+  input.onchange=()=>refresh(pair.value)
+}
+const key=c=>c.a+'_'+c.b
+const path=c=>c.stage+'/'+key(c)+'_'+method.value+'_'+view.value
+let pairs
+function refresh(wanted){
+  method.querySelector('[value=inlet]').disabled=area.value!=='02'
+  if(area.value!=='02' && method.value==='inlet') method.value='fit'
+  for(const o of view.options) o.disabled=['reverse','horizon'].includes(o.value)&&method.value!=='fit'
+  if(view.selectedOptions[0].disabled) view.value='walk'
+  const rows=cases.filter(c=>c.stage.startsWith(area.value)&&available.has(path(c)))
+  const others=new Map(rows.filter(c=>c.stage.endsWith('b')).map(c=>[key(c),c]))
+  const terrain=c=>c[method.value]?.terrain
+  function score([a,b]){
+    if(order.value==='uses'||method.value==='inlet') return a.uses+b.uses
+    if(order.value==='worst') return Math.max(terrain(a),terrain(b))
+    return Math.abs(terrain(a)-terrain(b))
+  }
+  order.disabled=method.value==='inlet'
+  pairs=rows.filter(c=>c.stage.endsWith('a')&&others.has(key(c)))
+    .map(c=>[c,others.get(key(c))]).sort((a,b)=>score(b)-score(a))
+  pair.replaceChildren(...pairs.map(([c],i)=>new Option((i+1)+' · '+c.a+' ↔ '+c.b,key(c))))
+  if(pairs.some(([c])=>key(c)===wanted)) pair.value=wanted
+  get('summary').textContent=pairs.length+' matching comparisons available for this camera and method.'
+  show()
+}
+function show(){
+  const section=document.querySelector('section')
+  section.replaceChildren()
+  if(pair.selectedIndex<0) return
+  history.replaceState(null,'','?'+new URLSearchParams([area,method,view,order,pair].map(el=>[el.id,el.value])))
+  for(const c of pairs[pair.selectedIndex]){
+    const card=document.createElement('article')
+    const m=c[method.value]
+    const notes=m ? m.terrain+' terrain breaks · '+m.unknown+' unknown · center '+(m.check.missing||m.check.step>.12?'flagged':'clear') : 'Inlet · visual review only'
+    card.innerHTML='<h2>'+c.stage.toUpperCase()+' · '+c.uses+' generated links</h2><a href="./?stage='+c.stage+'&pair='+key(c)+'&shot='+method.value+'_'+view.value+'"><img alt="'+path(c)+'" src="'+path(c)+'.jpg"></a><p>'+notes+'</p>'
+    section.append(card)
+  }
+}
+pair.onchange=show
+for(const [id,step] of [['back',-1],['next',1]]) get(id).onclick=()=>{
+  if(pairs.length) pair.selectedIndex=(pair.selectedIndex+step+pairs.length)%pairs.length
+  show()
+}
+refresh(params.get('pair')||'sa1-S_tb3-W')
+</script>

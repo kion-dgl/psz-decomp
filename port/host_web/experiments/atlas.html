@@ -1,0 +1,151 @@
+<!doctype html>
+<html lang="en">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Field atlas · PSZ</title>
+<style>
+:root{color-scheme:dark;--ink:#eff5eb;--dim:#aec2bf;--sea:#a2ebca;--bg:#0c1719;--line:#364a48}
+*{box-sizing:border-box} body{margin:auto;max-width:1250px;padding:clamp(12px,3vw,32px);background:var(--bg);color:var(--ink);font:15px/1.5 system-ui}
+a,small{color:var(--sea)}small{font:bold 12px monospace;letter-spacing:.11em} h1,h2,p{margin:.35em 0}h1{font-size:clamp(24px,4vw,38px);letter-spacing:-.04em}p,label,summary{color:var(--dim)}
+header,nav,section{display:flex;align-items:center;gap:8px;flex-wrap:wrap;justify-content:space-between}header{border-bottom:1px solid var(--line);padding-bottom:12px}nav{margin:14px 0 10px}button,select,input{font:inherit;color:inherit;background:#1b3032;border:1px solid var(--line);padding:7px 10px;border-radius:7px;max-width:100%;cursor:pointer}
+select{color:var(--ink)}input{width:118px;cursor:text}button[aria-pressed=true]{background:var(--sea);color:var(--bg)}
+button:disabled{opacity:.4;cursor:default}button:hover{border-color:var(--sea)}[hidden]{display:none!important}
+#stats{font:14px monospace;color:var(--sea)}article{display:grid;grid-template-columns:minmax(0,1fr) 310px;gap:18px;margin-top:12px}
+aside{background:#142729;padding:16px;border-radius:10px}img{display:block;width:100%;border-radius:9px}figure{margin:0;background:#192a2a;border-radius:9px;display:grid;place-items:center;aspect-ratio:16/9}
+h2{font-size:22px}#shots{margin-top:10px;justify-content:flex-start}#grid{display:grid;grid-template-columns:repeat(auto-fill,minmax(min(165px,44%),1fr));gap:10px;margin:14px 0}
+#grid button{padding:5px;text-align:left;font-size:13px}#grid img{aspect-ratio:16/9;border-radius:4px;margin-bottom:5px}
+#grid span{display:block;padding:0 4px} #facts{white-space:pre-line;font:14px/1.65 monospace;margin:12px 0;color:var(--ink)}
+details{border-block:1px solid var(--line);padding:10px 0;margin:16px 0}summary{cursor:pointer}#tag{color:#f6d69a}
+@media(max-width:820px){article{grid-template-columns:1fr}aside{padding:12px}#facts{margin:6px 0;font-size:13px}nav,section{gap:6px;justify-content:flex-start}button,select,input{font-size:14px}h2{font-size:18px}}
+</style>
+<header><small>PSZ / BLENDER &nbsp; 02</small><a href="neighbors.html">Find neighbors</a><a href="results.html">Results</a><a href="compare.html">Compare A/B</a><a href="report.html">Placement trials</a><a href="fields.html">Assembled fields</a><a href="layouts.html">Whole fields</a><a href="../">Hand-fitted joins</a><span id="stats">Loading studies…</span></header>
+<h1>Field atlas</h1>
+<p>Compare the same two local exits across stages. Choose A or B to compare the same exits in either half. The game and its generator are unchanged.</p>
+<nav>
+<section><select id="stage" aria-label="Stage"></select><button id="a">A</button><button id="b">B</button></section>
+<section><button id="prev">← Previous</button><button id="next">Next →</button></section>
+</nav>
+<article>
+<div><figure><span id="waiting">Waiting for a render</span><img id="hero" hidden alt="Selected field join"></figure>
+<section id="shots"></section></div>
+<aside><small id="scene"></small><h2 id="join"></h2><p id="tag"></p><div id="facts"></div><p id="reason"></p><p id="source"></p></aside>
+</article>
+<details><summary>How to read the measurements</summary>
+<p>Exit letters are local to each asset, before rotation. “Extended” doubles the last three units before each waypoint. “Direct” cuts at the original collision lip. Both are automatic experiments. “Fitted” searches 25 cut combinations (24–28 units on both sides), then adjusts the seam height by up to 0.15 units per side. Heights taper to the original within four source units. The hand-fitted shoreline is a separate study.</p>
+<p>At the center seam we sample 15 positions across 3.5 units within ±0.4 of floor height. A missing surface or more than 0.12 units of height difference flags the floor. On each flank we sample 26 positions, 5–30 units from center. Missing terrain on just one side or a difference over 0.5 units counts as a mismatch. Eight mismatches or 26 positions with no terrain on either side flags the surroundings. Material comparisons use exported names.</p>
+<p>The second floor check uses 70 fresh positions on the clipped Blender geometry, 0.02 units inside each edge, with the selected lift applied numerically. The filters for floor, terrain and materials refer to the extended baseline. Sample frequency counts individual links in independently generated field halves, including repeats. A and B used the same starting seeds per mode. The 15 capture replays are separate.</p>
+<p>These tests cannot detect every wall, alpha cutout, UV discontinuity or conflict between distant rooms. Low measured error is not proof of a playable join. The atlas includes repeats and hypothetical combinations, excluding pairs of two terminal rooms. Only observed links are verified against the local field captures. NR codes are special room models from stage 00. They appear only where sampled.</p>
+</details>
+<section><section><select id="filter" aria-label="Filter cases"><option value="all">All rendered</option><option value="observed">Captured links</option><option value="sampled">Seeded links</option><option value="special">Special rooms</option><option value="fixed">Improved floor</option><option value="bank">Valley banks</option><option value="inlet">Ozette inlets</option><option value="remaining">Remaining gaps</option><option value="floor">Check floor</option><option value="surroundings">Check terrain</option><option value="materials">Check materials</option><option value="low">Low measured error</option></select>
+<input id="search" aria-label="Find a room" placeholder="Room code"></section>
+<section><span id="count"></span><button id="back">‹</button><button id="more">›</button></section></section>
+<div id="grid"></div>
+<a href="cases.json" download>Download all pair measurements (JSON)</a>
+<script>
+const $=id=>document.getElementById(id), params=new URLSearchParams(location.search);
+let stage=params.get('stage')||'01a', pair=params.get('pair')||'sa1-S_tb3-W', shot=params.get('shot')||'extend_trail';
+let page=0, data, sky={}, files=new Set(), list=[], index=new Map();
+const buttons={extend_trail:'Extended',lip_trail:'Direct',fit_trail:'Fitted',extend_walk:'Walk',lip_walk:'Direct walk',fit_walk:'Fitted walk',extend_wide:'Wide',lip_wide:'Direct wide',fit_wide:'Fitted wide',fit_reverse:'Return walk',fit_horizon:'Horizon',fit_shared:'Shared sky',fit_lower:'Lower edge',inlet_wide:'Inlet wide',inlet_walk:'Inlet walk',inlet_trail:'Inlet',bank_wide:'Banks wide',bank_walk:'Banks walk',bank_trail:'Banks',lake_wide:'Lake wide',lake_walk:'Lake walk',lake_trail:'Lake'};
+const reasons={floor:'Check the path for gaps or height changes.',surroundings:'Inspect the land, water and walls outside the path.',materials:'Check for changes in the surface or texture.',low:'Low measured error. Check the image for visible seams.'};
+const key=c=>c.a+'_'+c.b, base=c=>c.stage+'/'+key(c)+'_', has=(c,s)=>files.has(base(c)+s);
+function select(c,scroll=false){
+ pair=key(c);show();if(scroll)document.querySelector('nav').scrollIntoView()
+}
+function show(){
+ const c=index.get(stage+'/'+pair);
+ if(!c){
+   pair='sa1-S_tb3-W';
+   show();return;
+ }
+ $('stage').value=stage.slice(0,2);
+ for(const v of ['a','b']) $(v).setAttribute('aria-pressed',stage.endsWith(v));
+ $('scene').textContent=stage.toUpperCase()+' / '+data.names[stage.slice(0,2)];
+ $('join').textContent=[c.a,c.b].join(' ↔ ').toUpperCase();
+ $('source').textContent=(c.observed.length?'Captured · ':'')+(c.uses?c.uses+' seeded occurrences':'Not seen in seed sweep');
+ $('source').title=c.observed.join(', ');
+ const available=Object.keys(buttons).filter(s=>has(c,s));
+ if(!available.includes(shot))shot=available[0]||'extend_trail';
+ $('shots').replaceChildren();
+ for(const [s,label] of Object.entries(buttons)){
+  if((/^(bank|inlet|lake|fit_lower|fit_shared|fit_reverse|fit_horizon)/.test(s))&&!has(c,s))continue;
+  const b=document.createElement('button');b.textContent=label;b.disabled=!has(c,s);
+  b.setAttribute('aria-pressed',s===shot);b.onclick=()=>{shot=s;show()};$('shots').append(b)
+ }
+ const path=base(c)+shot+'.jpg';
+ $('hero').hidden=!available.length;$('waiting').hidden=!!available.length;
+ if(available.length && $('hero').getAttribute('src')!==path)$('hero').src=path;
+ const inlet=shot.startsWith('inlet'),bank=/^(bank|lake)/.test(shot),method=(inlet||bank)?'extend':shot.split('_')[0],m=c[method];
+ $('tag').textContent=method==='fit'?'Fitted · '+c.depths.join(' / ')+' · lift '+m.lift.toFixed(3):method==='lip'?'Direct cut · 28 units':'Extended cut · 25 units';
+ $('facts').textContent=['Blender probes   '+(70-m.check.missing)+'/70','Checked step     '+m.check.step.toFixed(3),'Fit probes       '+(15-m.missing)+'/15','Max step         '+(m.missing===15?'—':m.step.toFixed(3)),'Terrain mismatch '+m.terrain+'/52','No terrain data  '+m.unknown+'/52','Material change  '+m.materials+'/52'].join('\n');
+ const cls=m.check.missing||m.check.step>.12?'floor':m.terrain>=8||m.unknown>=26?'surroundings':m.pathChange||m.materials>=8?'materials':'low';
+ $('reason').textContent=reasons[cls];
+ if(shot==='fit_horizon') $('reason').textContent='Level camera at 2.4 units. The test uses one backdrop when a named sky mesh exists. Blue-gray can indicate exposed world background.';
+ if(shot==='fit_shared') $('reason').textContent='Same camera as Horizon. The stage uses the TB3 backdrop with its upper edge raised. Inspect the sky for stretched clouds or missing walls.';
+ if(shot==='fit_lower') $('reason').textContent='Paru test with the lower edge of the shared backdrop pulled down. Look for stretched trees and cliffs.';
+ const colors=sky[stage+'/'+pair];
+ if(colors && ['fit_horizon','fit_shared','fit_lower'].includes(shot)){
+   $('facts').textContent=['Horizon','Shared sky','Lower edge'].slice(0,colors.length).map((label,i)=>label.padEnd(16)+colors[i].toFixed(2)+'%').join('\n');
+   $('reason').textContent+=' Percentages estimate the image area matching the empty background color. Similar textures can skew results.';
+ }
+ if(bank){
+  $('tag').textContent='Gurhacia · paired shorelines';
+  $('facts').textContent='Both outer banks meet at their midpoint. The central ten units of the trail and water stay fixed.';
+  $('reason').textContent='Toggle Wide and Banks wide. Watch for stretched textures, clipped rocks and different water colors.';
+ }
+ if(shot.startsWith('lake')){
+  $('tag').textContent='Gurhacia · shared lake';
+  $('facts').textContent='Matched banks with a single water surface. Rocks and plants cut by the seam are removed in groups.';
+  $('reason').textContent='Compare with Banks wide. Check for missing cliffs, stretched grass and changes in the backdrop.';
+ }
+ if(inlet){
+  $('tag').textContent='Inlet · Ozette water study';
+  $('facts').textContent='One shared water surface and sloping banks under the timber deck.';
+  $('reason').textContent='Compare with Wide or Walk. Check the cut plants, outer banks and supporting posts. This experimental water is opaque.';
+ }
+ history.replaceState(null,'','?'+new URLSearchParams({stage,pair,shot}));
+ for(const b of $('grid').children)b.setAttribute('aria-pressed',b.dataset.key===pair)
+}
+function grid(){
+ const term=$('search').value.trim().toLowerCase(),filter=$('filter').value;
+ list=data.cases.filter(c=>c.stage===stage && has(c,'extend_trail') && key(c).toLowerCase().includes(term) &&
+ (filter==='all'||(filter==='observed'?c.observed.length:filter==='sampled'?c.uses:filter==='special'?c.rare:filter==='fixed'?c.category==='floor'&&!c.fit.check.missing&&c.fit.check.step<=.12:filter==='bank'?has(c,'bank_wide'):filter==='inlet'?has(c,'inlet_wide'):filter==='remaining'?c.fit.check.missing||c.fit.check.step>.12:c.category===filter)));
+ if(filter==='sampled')list.sort((a,b)=>b.uses-a.uses);
+ page=Math.max(0,Math.min(page,Math.ceil(list.length/18)-1));
+ $('count').textContent=list.length? (page*18+1)+'–'+Math.min(list.length,page*18+18)+' of '+list.length:'No renders yet';
+ $('back').disabled=!page;$('more').disabled=(page+1)*18>=list.length;
+ $('prev').disabled=$('next').disabled=!list.length;
+ $('grid').replaceChildren();
+ for(const c of list.slice(page*18,page*18+18)){
+  const b=document.createElement('button'), pic=document.createElement('img'), t=document.createElement('span');
+  b.dataset.key=key(c);b.setAttribute('aria-pressed',key(c)===pair);pic.src=base(c)+'extend_trail.jpg';pic.loading='lazy';
+  t.textContent=(c.observed.length?'● ':'')+key(c).replace('_',' / ').toUpperCase();b.append(pic,t);
+  b.onclick=()=>{if(filter==='inlet')shot='inlet_wide';select(c,true)};$('grid').append(b)
+ }
+}
+function change(s){stage=s;page=0;grid();show()}
+async function refresh(){
+ const fresh=await (await fetch('inventory.json',{cache:'no-store'})).json();
+ if(files.size===fresh.length && files.size)return;
+ files=new Set(fresh);
+ $('stats').textContent=files.size.toLocaleString()+' views · '+data.cases.filter(c=>has(c,'extend_trail')).length.toLocaleString()+' / '+data.cases.length.toLocaleString()+' pairs';
+ grid();show()
+}
+async function init(){
+ data=await(await fetch('cases.json')).json();
+ const metrics=await fetch('sky.json');
+ if(metrics.ok)sky=await metrics.json();
+ for(const c of data.cases)index.set(c.stage+'/'+key(c),c);
+ if(!index.has(stage+'/'+pair)){stage='01a';pair='sa1-S_tb3-W'}
+ for(let i=1;i<=7;i++)$('stage').add(new Option('0'+i+' · '+data.names['0'+i],'0'+i));
+ $('stage').onchange=()=>change($('stage').value+stage[2]);
+ for(const v of ['a','b'])$(v).onclick=()=>change(stage.slice(0,2)+v);
+ $('filter').onchange=$('search').oninput=()=>{page=0;grid()};
+ $('back').onclick=()=>{page--;grid()};$('more').onclick=()=>{page++;grid()};
+ for(const [id,d] of [['prev',-1],['next',1]])$(id).onclick=()=>{
+  const i=list.findIndex(c=>key(c)===pair);const j=i===-1?0:(i+d+list.length)%list.length;
+  page=Math.floor(j/18);grid();select(list[j])
+ };
+ await refresh();setInterval(()=>{if(!document.hidden)refresh()},30000)
+}
+init().catch(e=>{$('stats').textContent=e.message});
+</script></html>

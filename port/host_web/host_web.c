@@ -13,6 +13,10 @@
 #include "psz_game.h"
 #define GX_MAX_SCALE 4
 #define PSZ_GX_RUNTIME_HW
+static int arca_refresh;
+static int arca_current(void);
+static u32 link_shape(void);
+#define PSZ_ARCA_LINK
 #include "psz_gx3d.h"
 
 /* ---- WebGL2 GPU 3D JS Bridge Imports ---- */
@@ -206,6 +210,8 @@ struct w2c_env {
 };
 
 static w2c_psz__game g_game_inst;
+static u32 link_shape(void) { return w2c_psz__game_psz_link_shape(&g_game_inst); }
+static int arca_current(void) { return (int)w2c_psz__game_psz_arca_link(&g_game_inst); }
 static struct w2c_env g_env;
 static int g_booted = 0;
 
@@ -1515,11 +1521,15 @@ u32 w2c_env_psz_host_fs_tell(struct w2c_env *env, u32 handle) {
     return (handle & 0x40000000u) ? env->rom_seek_pos : 0u;
 }
 
+static int native_field_enabled;
+__attribute__((export_name("psz_web_native_field"))) void psz_web_native_field(int enabled) { native_field_enabled=enabled; }
+
 u32 w2c_env_psz_host_debug_flags(struct w2c_env *env) {
     u32 flags = 0;
     if (env->dbg_one_hit) flags |= 1u;
     if (env->dbg_kill_wave) flags |= 2u;
     if (env->dbg_play_credits) flags |= 4u;
+    if (native_field_enabled) flags |= 8u;
     return flags;
 }
 
@@ -1710,6 +1720,30 @@ int32_t psz_web_gamestate(void) { return g_web_gamestate; }
 
 __attribute__((export_name("psz_web_frontend_ui_ptr")))
 uint32_t psz_web_frontend_ui_ptr(void) { return (uint32_t)(uintptr_t)&g_web_frontend_ui; }
+
+/* Take a read-only snapshot on demand. All pointers in the game arena are
+ * inner wasm offsets, not pointers into the browser host's address space. */
+__attribute__((export_name("psz_web_field_snapshot")))
+uint32_t psz_web_field_snapshot(void) {
+    static uint8_t snapshot[2 + 20 * 52];
+    if (!g_web_arm9_ptr || g_web_gamestate != 1) return 0;
+    wasm_rt_memory_t *m = w2c_psz__game_memory(&g_game_inst);
+    if ((uint64_t)g_web_arm9_ptr + 0x108c68u > m->size) return 0;
+    uint32_t stage = rd32(m->data, g_web_arm9_ptr + 0x108c64u);
+    if (!stage || (uint64_t)stage + 23 > m->size) return 0;
+    uint32_t field = rd32(m->data, stage);
+    if (!field || (uint64_t)field + 0x4f4 > m->size) return 0;
+    /* FUN_02032ca0 resolves the 52-byte records. FUN_02082a98 reserves 20. */
+    uint32_t table = rd32(m->data, field + 0x4ec);
+    uint32_t count = rd32(m->data, field + 0x4f0);
+    uint8_t current = m->data[stage + 22];
+    if (count < 2 || count > 20 || current >= count || !table ||
+        (uint64_t)table + count * 52 > m->size) return 0;
+    snapshot[0] = count;
+    snapshot[1] = current;
+    memcpy(snapshot + 2, m->data + table, count * 52);
+    return (uint32_t)(uintptr_t)snapshot;
+}
 
 __attribute__((export_name("psz_web_field_map_ptr")))
 uint32_t psz_web_field_map_ptr(void) { return (uint32_t)(uintptr_t)&g_web_field_map; }
@@ -1903,6 +1937,122 @@ uint32_t psz_web_fb_top_ptr(void) { return (uint32_t)(uintptr_t)g_fb_eng0_hd; }
 __attribute__((export_name("psz_web_fb_bot_ptr")))
 uint32_t psz_web_fb_bot_ptr(void) { return (uint32_t)(uintptr_t)g_fb_eng1_rgba; }
 
+/* Sample the native actor before the room-change trigger. Its position is in
+ * unrotated stage coordinates. The field links and locks use map directions. */
+static int32_t arca_lx, arca_ly, arca_rx;
+extern u32 w2c_psz__game_FUN_0203d388(w2c_psz__game *, u32, u32);
+extern u32 w2c_psz__game_FUN_02032f3c(w2c_psz__game *, u32, u32, u32);
+__attribute__((export_name("psz_web_arca_actor")))
+uint32_t psz_web_arca_actor(void) {
+    static int32_t out[6];
+    if (!g_booted || g_web_gamestate != 1 || !g_web_arm9_ptr) return 0;
+    wasm_rt_memory_t *m = w2c_psz__game_memory(&g_game_inst);
+    if ((uint64_t)g_web_arm9_ptr + 0x10e250u > m->size) return 0;
+    u32 stage = rd32(m->data, g_web_arm9_ptr + 0x108c64u);
+    u32 actor = rd32(m->data, g_web_arm9_ptr + 0x108d04u);
+    if (!stage || !actor || (uint64_t)actor + 0xc4 > m->size ||
+        (uint64_t)stage + 23 > m->size || rd32(m->data, stage + 8) ||
+        m->data[stage + 20] != 1) return 0;
+    u32 room = m->data[stage + 22];
+    if (room >= 20) return 0;
+    out[0] = rd32(m->data, actor + 0x9c);
+    out[1] = rd32(m->data, actor + 0xa4);
+    out[2] = 0;
+    for (u32 dir = 0; dir < 4; dir++)
+        if (!w2c_psz__game_FUN_02032f3c(&g_game_inst, stage, room, dir))
+            out[2] |= 1 << dir;
+    /* Sample local camera up without adding the analog movement angle.
+     * Restore the raw stick through the same deadzone function before stepping. */
+    w2c_psz__game_psz_port_set_analog(&g_game_inst, 0, 0, 0);
+    out[3] = w2c_psz__game_FUN_0203d388(&g_game_inst, 0, 64);
+    w2c_psz__game_psz_port_set_analog(&g_game_inst, arca_lx, arca_ly, arca_rx);
+    out[4] = rd32(m->data, actor + 0xa0);
+    /* Preserve the six-word header used by the field view. Native combat
+     * owns every frame with live enemies, including offscreen enemies. */
+    out[5] = 0;
+    u32 wm = rd32(m->data, g_web_arm9_ptr + 0x10e24cu);
+    if (wm && (uint64_t)wm + 104 <= m->size && rd32(m->data,wm+92)==2) {
+        u32 sub = rd32(m->data, wm+100);
+        if (sub && (uint64_t)sub+36 <= m->size && rd32(m->data,sub)==4) {
+            for (unsigned i=0;i<8;i++) {
+                u32 e=rd32(m->data,sub+4+i*4);
+                if (!e || (uint64_t)e+72>m->size || (rd32(m->data,e+8)&1) ||
+                    (int32_t)rd32(m->data,e+52)<=0) continue;
+                out[5]++;
+            }
+        }
+    }
+    return (u32)(uintptr_t)out;
+}
+
+/* Local FX32 position, yaw, active connector and the current door states.
+ * Reading the map must not touch the analog input or camera. */
+__attribute__((export_name("psz_web_arca_map")))
+uint32_t psz_web_arca_map(void) {
+    static int32_t out[5];
+    if (!native_field_enabled || !g_booted || g_web_gamestate != 1 || !g_web_arm9_ptr) return 0;
+    wasm_rt_memory_t *m = w2c_psz__game_memory(&g_game_inst);
+    u32 stage = rd32(m->data, g_web_arm9_ptr + 0x108c64u);
+    u32 actor = rd32(m->data, g_web_arm9_ptr + 0x108d04u);
+    if (!stage || !actor || (uint64_t)stage + 44 > m->size || (uint64_t)actor + 196 > m->size ||
+        m->data[stage + 20] != 1 || rd32(m->data, stage + 8) || (rd32(m->data, stage + 36) != 6 && rd32(m->data, stage + 36) != 4 && rd32(m->data, stage + 36) != 7))
+        return 0;
+    u32 id = m->data[stage + 22];
+    if (!id || id >= 20) return 0;
+    out[0] = rd32(m->data, actor + 0x9c);
+    out[1] = rd32(m->data, actor + 0xa4);
+    out[2] = rd32(m->data, actor + 0xc0) & 0xffff;
+    out[3] = arca_current();
+    /* The overview is a regular grid. Blend Makara's lateral offset
+     * into the room interior so the two ends share the same map line. */
+    if (out[3] && m->data[stage + 36] == 4) {
+        int dx = ((out[3] >> 1) & 3) - 1, dz = ((out[3] >> 3) & 3) - 1;
+        int t = (out[3] >> 6) - 11 * 256;
+        if (t < 0) t = 0;
+        if (t > 11 * 256) t = 11 * 256;
+        int offset = (int8_t)(link_shape() >> 8) * 1024 * t / (11 * 256);
+        out[0] -= dz * offset;
+        out[1] += dx * offset;
+    }
+    out[4] = 0;
+    for (u32 d = 0; d < 4; ++d) {
+        u32 lock = w2c_psz__game_FUN_02032f3c(&g_game_inst, stage, id, d);
+        out[4] |= (lock > 1 ? 3 : lock + 1) << (d * 2);
+    }
+    return (uint32_t)(uintptr_t)out;
+}
+
+/* Single-player test launcher only. Use the active profile, never a fixed
+ * save slot. The browser redirects all writes to a disposable save copy. */
+extern u32 w2c_psz__game_FUN_02086e3c(w2c_psz__game *);
+extern u32 w2c_psz__game_FUN_020870c4(w2c_psz__game *, u32);
+extern u32 w2c_psz__game_FUN_02087138(w2c_psz__game *, u32);
+
+__attribute__((export_name("psz_web_field_boost")))
+uint32_t psz_web_field_boost(void) {
+    if (!g_booted || g_web_gamestate != 1 || !g_web_arm9_ptr) return 0;
+    wasm_rt_memory_t *m = w2c_psz__game_memory(&g_game_inst);
+    if ((uint64_t)g_web_arm9_ptr + 0x108d08u > m->size) return 0;
+    u32 stage = rd32(m->data, g_web_arm9_ptr + 0x108c64u);
+    if (!stage || (uint64_t)stage + 23 > m->size || rd32(m->data, stage + 8) ||
+        !rd32(m->data, g_web_arm9_ptr + 0x108d04u)) return 0;
+    u32 sm = w2c_psz__game_FUN_02086e3c(&g_game_inst);
+    if (!sm || !w2c_psz__game_FUN_02087138(&g_game_inst, sm)) return 0;
+    u32 slot = w2c_psz__game_FUN_020870c4(&g_game_inst, sm);
+    if (!slot || (uint64_t)slot + 0xd54 > m->size) return 0;
+    uint8_t *profile = m->data + slot;
+    /* quest_counter_single.rel, Free Field rows +44. Preserve story flags. */
+    for (unsigned bit = 43; bit <= 49; ++bit)
+        profile[0xd4c + bit / 8] |= (uint8_t)(1u << (bit % 8));
+    for (unsigned i = 0; i < 100 && profile[86] < 100; ++i) {
+        unsigned before = profile[86];
+        if (w2c_psz__game_psz_port_dev_action(&g_game_inst, 2) <= before) break;
+    }
+    w2c_psz__game_psz_port_set_dev_opts(&g_game_inst, 1, 1, 1);
+    w2c_psz__game_psz_port_dev_action(&g_game_inst, 4);
+    return profile[86];
+}
+
 __attribute__((export_name("psz_web_set_debug")))
 void psz_web_set_debug(uint32_t one_hit, uint32_t turbo, uint32_t kill_wave) {
     g_env.dbg_one_hit = (int)(one_hit != 0);
@@ -2038,6 +2188,7 @@ int32_t psz_web_init(uint32_t rom_size) {
 __attribute__((export_name("psz_web_set_analog")))
 void psz_web_set_analog(int32_t lx, int32_t ly, int32_t rx) {
     if (!g_booted) return;
+    arca_lx = lx; arca_ly = ly; arca_rx = rx;
     w2c_psz__game_psz_port_set_analog(&g_game_inst, (u32)lx, (u32)ly, (u32)rx);
 }
 
@@ -2089,6 +2240,8 @@ uint32_t psz_web_step_frame(uint32_t keyinput_lo, uint32_t keyxy_hi,
     }
     g_env.vblank_pumped_this_frame = 0;
 
+    if(native_field_enabled) w2c_psz__game_psz_arca_tick(&g_game_inst);
+    arca_refresh=1;
     u32 cont = w2c_psz__game_psz_boot_frame(&g_game_inst);
     if (!g_env.vblank_pumped_this_frame) {
         g_web_gpu_cur_slot = 0;

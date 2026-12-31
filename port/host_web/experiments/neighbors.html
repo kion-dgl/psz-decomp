@@ -1,0 +1,73 @@
+<!doctype html>
+<html lang="en">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Find neighboring rooms</title>
+<style>
+:root{color-scheme:dark}body{margin:auto;max-width:1320px;padding:2vw 16px;background:#10191c;color:#e3edea;font:16px/1.5 system-ui}
+a{color:#96efce}p{max-width:86ch;color:#c1d1d3}nav,header{display:flex;gap:12px;flex-wrap:wrap;align-items:center}
+select{padding:8px;font:inherit;max-width:100%;background:#223536;border:1px solid #52726f;border-radius:6px}
+main{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,300px),1fr));gap:16px}
+article{background:#1d2e32;border-radius:8px;overflow:hidden}article>*{display:block}img{display:block;width:100%;aspect-ratio:16/9}
+article a,article div{padding:8px 12px}article a:first-child{padding:0}article a:last-child{font-size:14px}
+article div{padding-top:0;font-size:14px;color:#bfceca}
+h1{margin-bottom:5px;font-size:clamp(26px,4vw,38px)}
+</style>
+<header><a href="./">Exit atlas</a><a href="results.html">Results</a><a href="report.html">Placement trials</a></header>
+<h1>Find neighboring rooms</h1>
+<p>Choose a local exit. Generated neighbors appear by default. Each card opens the fitted join and links to the other exit’s neighbors. The camera follows the atlas order, so the selected exit may be on either side.</p>
+<nav>
+<select id="stage" aria-label="Stage"></select>
+<select id="exit" aria-label="Local exit"></select>
+<select id="sort" aria-label="Order"><option value="fit">Lowest fitted mismatch</option><option value="uses">Most generated</option><option value="terrain">Most outer breaks</option></select>
+<label><input type="checkbox" id="all"> Include unobserved candidates</label>
+</nav>
+<p id="count"></p>
+<main></main>
+<p>Fit order favors clear centers, then fewer mismatches in terrain, fewer unknowns, fewer material changes and higher frequency, in that order. Unknown means both sides lacked a surface at that sample. The cards omit whole-layout checks and stage-specific shoreline treatments. The order is a review aid, not a placement rule.</p>
+<script type="module">
+const {cases,names}=await(await fetch('cases.json')).json()
+const [stage,door,sort,all]=['stage','exit','sort','all'].map(id=>document.getElementById(id))
+const q=new URLSearchParams(location.search)
+for(const s of [...new Set(cases.map(c=>c.stage))].sort()) stage.add(new Option(s.toUpperCase()+' · '+names[s.slice(0,2)],s))
+function setOption(el,s,fallback){
+ el.value=[...el.options].some(o=>o.value===s)?s:fallback
+}
+setOption(stage,q.get('stage'),'01a')
+setOption(sort,q.get('sort'),'fit')
+all.checked=q.get('all')==='1'
+const flagged=c=>Number(Boolean(c.fit.check.missing||c.fit.check.step>.12))
+function rank(a,b){
+ if(sort.value==='uses')return b.uses-a.uses
+ if(sort.value==='terrain')return b.fit.terrain-a.fit.terrain
+ return flagged(a)-flagged(b)||a.fit.terrain-b.fit.terrain||a.fit.unknown-b.fit.unknown||
+  a.fit.materials-b.fit.materials||b.uses-a.uses
+}
+function url(exit){
+ return '?'+new URLSearchParams({stage:stage.value,exit,sort:sort.value,all:Number(all.checked)})
+}
+function update(wanted){
+ const group=cases.filter(c=>c.stage===stage.value&&(all.checked||c.uses))
+ const exits=[...new Set(group.flatMap(c=>[c.a,c.b]))].sort()
+ door.replaceChildren(...exits.map(k=>new Option(k,k)))
+ setOption(door,wanted,'sa1-S')
+ const list=group.filter(c=>[c.a,c.b].includes(door.value)).sort(rank)
+ history.replaceState(null,'',url(door.value))
+ document.querySelector('#count').textContent=door.value+' · '+list.length+' possible neighbors · '+list.filter(c=>!flagged(c)).length+' clear center checks'
+ const main=document.querySelector('main')
+ main.replaceChildren()
+ for(const c of list){
+  const k=c.a+'_'+c.b, other=c.a===door.value?c.b:c.a
+  const card=document.createElement('article')
+  const link='./?stage='+c.stage+'&pair='+k+'&shot=fit_trail'
+  card.innerHTML='<a href="'+link+'"><img loading="lazy" alt="'+k+'" src="'+c.stage+'/'+k+'_fit_trail.jpg"></a>'+
+   '<a href="'+link+'">'+other+' · '+c.uses+' generated links</a>'+
+   '<div>Center '+(flagged(c)?'flagged':'clear')+' · '+c.fit.terrain+' outer breaks<br>'+c.fit.unknown+' unknown · '+c.fit.materials+' material changes</div>'+
+   '<a href="'+url(other)+'">Explore '+other+' →</a>'
+  main.append(card)
+ }
+}
+for(const el of [stage,door,sort,all])el.onchange=()=>update(door.value)
+update(q.get('exit'))
+</script>
+</html>

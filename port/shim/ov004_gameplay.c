@@ -1066,6 +1066,38 @@ void FUN_020318e8(void) {
     if (DAT_02108c64) FUN_020329e8(DAT_02108c64);
 }
 
+#include "arca_field.h"
+
+void *FUN_02034b8c(void *position,u32 kind) {
+    int *p=position;
+    if (arca.room && arca_along(p)>=22*ARCA_UNIT) {
+        if (arca_along(p)>=62*ARCA_UNIT) {
+            int q[]={p[0],p[1],p[2]};
+            arca_rebase(q);
+            return FUN_0203515c(arca.grid,q,kind);
+        }
+        if (__builtin_abs(arca_side(p))<arca.width) {
+            if (!(kind & 256u)) return 0;
+            arca.floor[0]=256; arca.floor[1]=kind; arca.floor[2]=1;
+            return arca.floor;
+        }
+        if (arca_along(p)>28*ARCA_UNIT) return 0;
+    }
+    void *ctx=FUN_02034b78();
+    return ctx ? FUN_0203515c(ctx,p,kind) : 0;
+}
+
+void *FUN_02076e40(u8 *self,int selector) {
+    if (selector) return 0;
+    int slot=**(s8 **)(self+48);
+    u8 *stage=DAT_02108c64;
+    if (arca.room && stage && slot>=0 && slot<4) {
+        u8 *room=FUN_02032ca0(stage,stage[22]);
+        if (room && room[24+slot]==arca.room) return (void *)1;
+    }
+    return FUN_02033418(DAT_02108c68,0,slot);
+}
+
 void FUN_020312e8(u32 *self) {
     u32 stage_id = 0;
     switch (self[0]) {
@@ -1080,6 +1112,7 @@ void FUN_020312e8(u32 *self) {
         }
         break;
     case 3:
+        arca_release();
         FUN_020314c4(self);
         self[1] = 0;
         self[0] = 4;
@@ -1118,6 +1151,7 @@ void FUN_020312e8(u32 *self) {
         break;
     case 11:
         FUN_02031498(self);
+        arca_release();
         FUN_020314c4(self);
         self[0] = 0;
         break;
@@ -1659,6 +1693,7 @@ void FUN_overlay_4__0211ea30(void) {
     psz_inline_shop_force_reset();
     psz_inline_npc_close();
     psz_host_log((u32)(unsigned long)"[GameState 1: ov004 City/Field] EXIT");
+    arca_release();
     if (DAT_02108c5c) FUN_02031438((u32 *)DAT_02108c5c);
     if (DAT_0210e24c) FUN_02051c58(DAT_0210e24c);
     FUN_020afdf0();

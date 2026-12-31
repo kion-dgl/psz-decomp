@@ -1,0 +1,49 @@
+<!doctype html>
+<html lang="en"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Floor cutaways · PSZ</title>
+<style>
+:root{color-scheme:dark}
+*{box-sizing:border-box}body{margin:auto;max-width:1500px;background:#0c1719;color:#eff5eb;font:15px/1.5 system-ui;padding:clamp(10px,2.6vw,32px)}
+a,small{color:#a2ebca}small{font:700 12px monospace;letter-spacing:.1em}h1{font-size:clamp(24px,4vw,36px);letter-spacing:-.035em;margin:10px 0 2px}
+p{margin:4px 0 14px;color:#bed1ce}header,nav{display:flex;align-items:center;gap:10px;flex-wrap:wrap;justify-content:space-between}
+header{padding-bottom:10px;border-bottom:1px solid #384f4b}
+select{font:inherit;border-radius:8px;background:#193031;border:1px solid #41615a;cursor:pointer;padding:7px 10px;color:inherit;max-width:100%}
+main{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:14px;margin:16px 0}
+article{border:1px solid #375051;border-radius:10px;overflow:hidden}h2{background:#163033;font-size:16px;padding:9px 14px;margin:0}
+img{display:block;width:100%}#caption{color:#f5d696}
+@media(max-width:740px){main{grid-template-columns:1fr}}
+</style>
+<header><small>PSZ / FLOOR CUTAWAYS</small><a href="layouts.html">Field diagrams</a><a href="./">Exit atlas</a></header>
+<h1>Assembled fields</h1>
+<p>Blender cutaways of the textured floors inside the walkable collision outlines. Open an image for the full resolution.</p>
+<nav><select id="area" aria-label="Stage"></select><select id="mode" aria-label="Study"><option value="base">Seed 1337 · A and B</option><option value="a">A · Spacing test</option><option value="b">B · Spacing test</option></select></nav>
+<main id="views"></main>
+<p id="caption"></p>
+<p>The camera frames each field separately. These floor studies omit most scenery and the sky. Lettered halves use independent starts with the same seed. They do not represent a single playthrough. The spacing examples use other seeds with known overlaps.</p>
+<script>
+const $=id=>document.getElementById(id),q=new URLSearchParams(location.search);
+(async()=>{
+ const rows=await(await fetch('fields/fields.json')).json();
+ const names=['Gurhacia Valley','Ozette Wetlands','Rioh Snowfield','Makara Ruins','Oblivion City Paru','Arca Plant','Dark Shrine'];
+ names.forEach((name,i)=>$('area').add(new Option('0'+(i+1)+' · '+name,'0'+(i+1))));
+ if(/^0[1-7]$/.test(q.get('area')))$('area').value=q.get('area');
+ if(['a','b'].includes(q.get('mode')))$('mode').value=q.get('mode');
+ function show(){
+  const area=$('area').value;
+  for(const opt of $('mode').options)opt.disabled=area>'05'&&opt.value!=='base';
+  if(area>'05')$('mode').value='base';
+  const mode=$('mode').value;
+  const pair=rows.filter(r=>mode==='base'?r.stage.startsWith(area)&&r.label==='base':r.stage===area+mode&&r.label!=='base');
+  $('views').replaceChildren();
+  for(const r of pair){
+   const panel=document.createElement('article'),a=document.createElement('a'),pic=document.createElement('img'),h=document.createElement('h2');
+   h.textContent=(r.label==='base'?r.stage.toUpperCase():r.label==='overlap'?'Original':'Adjusted')+' · '+r.rooms+' rooms · '+r.conflicts+' overlaps';
+   a.href=pic.src='fields/'+r.name+'.png';pic.alt=h.textContent;a.append(pic);panel.append(h,a);$('views').append(panel)
+  }
+  $('caption').textContent=mode==='base'?'Different door offsets change the shape of the field even when the links are the same.':
+   'Seed '+pair[0].seed+' · '+(pair[0].multi?'Multiplayer':'Solo')+' · Gold marks '+pair[1].additions.length+' extended connections. The extra spans are placeholders for terrain.';
+  history.replaceState(null,'','?area='+area+'&mode='+mode);
+ }
+ $('area').onchange=$('mode').onchange=show;show()
+})();
+</script></html>

@@ -1,0 +1,50 @@
+<!doctype html>
+<html lang="en"><meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Gurhacia Valley · Room joins</title>
+<style>
+*{box-sizing:border-box}body{background:#10191b;color:#edf1e6;margin:0;font:16px/1.5 system-ui}main{margin:auto;max-width:1040px;padding:clamp(14px,4vw,40px)}small{color:#9bd6c3;font:bold 12px monospace;letter-spacing:.16em}
+h1{font-size:clamp(26px,4vw,42px);letter-spacing:-.04em;margin:.2em 0}p{color:#b8c9c7;margin:.5em 0 1.2em}nav,section{display:flex;gap:8px;flex-wrap:wrap;justify-content:space-between}button,select{background:#203133;color:inherit;font:inherit;padding:8px 12px;border:1px solid #425858;border-radius:7px;cursor:pointer}button[aria-pressed=true]{background:#ade4c9;color:#102122}figure{position:relative;margin:16px 0 10px;aspect-ratio:16/9;overflow:hidden;border-radius:10px;background:#243430}img{position:absolute;width:100%;height:100%}#after{clip-path:inset(0 0 0 var(--cut))}i{position:absolute;left:var(--cut);width:2px;background:white;inset-block:0;pointer-events:none}b{position:absolute;background:#10191bdb;padding:4px 9px;top:10px;left:10px;border-radius:4px;font-size:13px}b+b{right:10px;left:auto}input{width:100%;accent-color:#ade4c9;cursor:ew-resize;margin:0 0 12px}footer{margin-top:22px;border-top:1px solid #364949;padding-top:12px;color:#a3b7b6;font-size:14px}
+</style>
+<main>
+<small>STAGE 01A &nbsp; / &nbsp; BLENDER STUDY</small> &nbsp; <a style="color:#9bd6c3" href="atlas/">Exit atlas</a> · <a style="color:#9bd6c3" href="atlas/fields.html">Assembled fields</a>
+<h1>Gurhacia Valley room joins</h1>
+<p>Drag the divider to compare terrain changes. Both views use the same camera and one shared backdrop.</p>
+<nav><select id="pair" aria-label="Room pair"><option value="shore">Shoreline · SA1 / TB3</option><option value="corner">Corner to corner · LC1 / LC2</option><option value="valley">Start to junction · SA1 / TB3</option></select>
+<section><button data-view="lake">Whole lake</button><button data-view="shore">West bank</button><button data-view="east">East bank</button><button data-view="detail">Close-up</button><button data-view="walk">Walking height</button><button data-view="overhead">Overhead</button></section></nav>
+<figure id="scene"><img id="before" alt="Direct cut"><img id="after" alt="Connected terrain"><i></i><b id="left">Direct cut</b><b id="right">Connector</b></figure>
+<input type="range" id="slider" aria-label="Position of comparison divider" value="50">
+<section><button data-cut="100">Direct cut</button><button data-cut="50">Compare</button><button data-cut="0">Connector</button></section>
+<p id="note"></p>
+<footer>Static renders from the room models. The connector replaces three units of path on each side. Gameplay and collision are unchanged.</footer>
+</main>
+<script>
+const el=id=>document.getElementById(id);
+let view='lake';
+function update(){
+ const pair=el('pair').value;
+ const shore=pair==='shore';
+ for (const v of ['lake','shore','east']) document.querySelector('[data-view="'+v+'"]').hidden=!shore;
+ const labels=shore?['Path only','New banks']:['Direct cut','Connector'];
+ for(const [i,side] of ['left','right'].entries()){
+   el(side).textContent=labels[i];
+   document.querySelector('[data-cut="'+(i?0:100)+'"]').textContent=labels[i];
+   el(i?'after':'before').alt=labels[i];
+ }
+ el('before').src=(shore?'valley-bridge':pair+'-direct')+'-'+view+'.png';
+ el('after').src=(shore?'valley-shore':pair+'-bridge')+'-'+view+'.png';
+ document.querySelectorAll('[data-view]').forEach(b=>b.setAttribute('aria-pressed',b.dataset.view===view));
+ el('note').textContent=shore?'The path stays in place. Follow the far banks across the join, or switch to West bank to see where the old cliff ended.':pair==='corner'?'The direct cut falls on a bend. Compare the right edge of the trail where the two rooms meet.':'The roads already line up closely. Check the water and the clipped shoreline at the left in the overhead view.';
+}
+function divide(n){
+ el('slider').value=n;
+ el('scene').style.setProperty('--cut',n+'%');
+ el('left').hidden=n<23;el('right').hidden=n>77;
+ document.querySelectorAll('[data-cut]').forEach(b=>b.setAttribute('aria-pressed',+b.dataset.cut===+n));
+}
+el('slider').oninput=e=>divide(+e.target.value);
+el('pair').onchange=()=>{view=el('pair').value==='shore'?'lake':'detail';update();divide(50)};
+document.querySelectorAll('[data-cut]').forEach(b=>b.onclick=()=>divide(+b.dataset.cut));
+document.querySelectorAll('[data-view]').forEach(b=>b.onclick=()=>{view=b.dataset.view;update()});
+update();divide(0);
+</script></html>

@@ -27,6 +27,9 @@ typedef struct {
     float x, y, z, w; /* clip space */
     float u, v;       /* texels */
     float r, g, b;    /* vertex color 0..1 */
+#ifdef PSZ_ARCA_LINK
+    float along, side, height;
+#endif
 } GxVert;
 
 /* Deferred translucent triangle (rasterized on SWAP_BUFFERS after all opaque geometry,
@@ -561,6 +564,11 @@ static inline GxVert gx_lerp_vert(const GxVert *a, const GxVert *b, float t) {
     o.r = a->r + (b->r - a->r) * t;
     o.g = a->g + (b->g - a->g) * t;
     o.b = a->b + (b->b - a->b) * t;
+#ifdef PSZ_ARCA_LINK
+    o.along=a->along+(b->along-a->along)*t;
+    o.side=a->side+(b->side-a->side)*t;
+    o.height=a->height+(b->height-a->height)*t;
+#endif
     return o;
 }
 
@@ -788,7 +796,7 @@ static void gx_raster_tri_clipped(const uint8_t *ram, const GxVert *v0, const Gx
 #ifdef PSZ_SAMPLE_MARKET
 #include "../office/sample_market.h"
 #endif
-static void gx_submit_tri(const uint8_t *ram, const GxVert *a, const GxVert *b, const GxVert *c) {
+static void gx_submit_raw(const uint8_t *ram, const GxVert *a, const GxVert *b, const GxVert *c) {
 #ifdef PSZ_SAMPLE_MARKET
     sample_market(ram,a,b,c);
 #endif
@@ -841,6 +849,12 @@ static void gx_submit_tri(const uint8_t *ram, const GxVert *a, const GxVert *b, 
         }
     }
 }
+
+#ifdef PSZ_ARCA_LINK
+#include "../host_web/arca_link.h"
+#else
+#define gx_submit_tri gx_submit_raw
+#endif
 
 /* Expand widescreen screen-space ortho quads cleanly:
  *  1) Visual Novel backdrops (GS12 Z=500, poly_id=0): aspect-preserving cover zoom edge-to-edge
@@ -926,6 +940,9 @@ static void gx_push_vertex(uint8_t *ram) {
     float x = g_gx.cur_vx, y = g_gx.cur_vy, z = g_gx.cur_vz;
     const float *m = g_gx.mtx_clip;
     GxVert v;
+#ifdef PSZ_ARCA_LINK
+    arca_vertex(&v,x,y,z);
+#endif
     v.x = x * m[0] + y * m[4] + z * m[8]  + m[12];
     v.y = x * m[1] + y * m[5] + z * m[9]  + m[13];
     v.z = x * m[2] + y * m[6] + z * m[10] + m[14];
@@ -1281,6 +1298,9 @@ static void gx_exec_cmd(uint8_t *ram, uint8_t cmd, const uint32_t *p) {
         g_gx.prim_cnt = 0;
         break;
     case 0x50: { /* SWAP_BUFFERS */
+#ifdef PSZ_ARCA_LINK
+        arca_drawn=0;
+#endif
         /* Flush deferred translucent triangles over the finalized opaque Z-buffer */
         if (g_gx.trans_cnt > 0) {
             uint32_t sv_pa = g_gx.poly_attr;
