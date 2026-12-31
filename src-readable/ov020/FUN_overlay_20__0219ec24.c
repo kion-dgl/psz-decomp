@@ -1,0 +1,6 @@
+// FUN_overlay_20__0219ec24 - readable. matched: src/ov020/FUN_overlay_20__0219ec24.c
+/* Spawn tail-whip impact effect on track event bit and finish when animation ends. */
+#define OV_SELF_0219EC24
+#include "psz_ov020.h"
+
+void BossReyburn_TailWhipUpdate(char *self){char *owner=*OV_PTR(char **, (self+4));void *state=*OV_PTR(void **, (self+8));int flag6,flag5;switch(*OV_PTR(int *, (self+12))){case 0:if(StageEvent_IsTrackEmpty(owner,0)){*OV_PTR(unsigned short *, (owner+ 68))+=32768;StageEvent_StartTrack(owner,0,4,4096,0);*OV_PTR(int *, (self+12))=1;}break;case 1:(*(unsigned *)(self+16))++;if(*OV_PTR(int *, (self+16))>1)StageStateMachine_QueueDefault(state);break;}flag6=StageEvent_TestTrackBit(owner,0,6);flag5=StageEvent_TestTrackBit(owner,0,5);if(flag6||flag5){char *effect=HandleTable_ResolveObject(owner,FieldPropMgr_SpawnActor(owner,10,0,0));if(effect){*(BossReyburnVec3 *)(effect+ 92)=*(BossReyburnVec3 *)(owner+ 56);if(flag6){if(!(g_BossReyburn_TailWhipInitGuard&1)){g_BossReyburn_TailWhipParams[5]=-4096;g_BossReyburn_TailWhipParams[6]=4096;g_BossReyburn_TailWhipParams[7]=4096;g_BossReyburn_TailWhipInitGuard|=1;}*(BossReyburnVec3 *)(effect+ 80)=g_BossReyburn_TailWhipFxScaleVec;}}StageEvent_ClearTrackBit(owner,0,6);StageEvent_ClearTrackBit(owner,0,5);}}

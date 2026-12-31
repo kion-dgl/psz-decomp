@@ -1,0 +1,7 @@
+// FUN_overlay_21__0219abe0 - readable. matched: src/ov021/FUN_overlay_21__0219abe0.c
+/* Destroy all owned tentacle states on a tentacle sub-controller. */
+#define OV_SELF_0219ABE0
+#include "psz_ov021.h"
+
+typedef void *(*Destroy)(void *);
+void *BossOctoDiablo_TentacleDtor(unsigned *self){void *child;self[0]=OV021_ADDR_U32(g_BossOctoDiablo_TentacleVtable);self[34]=0;child=OV_VPTR(self[35]);if(child){if(child)((*(Destroy **)child)[1])(child);self[35]=0;}child=OV_VPTR(self[36]);if(child){if(child)((*(Destroy **)child)[1])(child);self[36]=0;}child=OV_VPTR(self[37]);if(child){if(child)((*(Destroy **)child)[1])(child);self[37]=0;}child=OV_VPTR(self[38]);if(child){if(child)((*(Destroy **)child)[1])(child);self[38]=0;}child=OV_VPTR(self[39]);if(child){if(child)((*(Destroy **)child)[1])(child);self[39]=0;}child=OV_VPTR(self[40]);if(child){if(child)((*(Destroy **)child)[1])(child);self[40]=0;}child=OV_VPTR(self[41]);if(child){if(child)((*(Destroy **)child)[1])(child);self[41]=0;}child=OV_VPTR(self[42]);if(child){if(child)((*(Destroy **)child)[1])(child);self[42]=0;}child=OV_VPTR(self[43]);if(child){if(child)((*(Destroy **)child)[1])(child);self[43]=0;}child=OV_VPTR(self[44]);if(child){if(child)((*(Destroy **)child)[1])(child);self[44]=0;}child=OV_VPTR(self[45]);if(child){if(child)((*(Destroy **)child)[1])(child);self[45]=0;}child=OV_VPTR(self[46]);if(child){if(child)((*(Destroy **)child)[1])(child);self[46]=0;}return self;}
