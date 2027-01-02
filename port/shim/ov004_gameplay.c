@@ -1789,8 +1789,13 @@ extern void  FUN_overlay_4__0212b0a8(void *);
 extern void *FUN_overlay_4__02129ed4(void);
 extern void  FUN_overlay_4__02129b94(void *, int, int);
 extern void  FUN_overlay_4__02129bb4(void *);
+extern void *FUN_0205e0c4(void);
+extern void  FUN_0206557c(u32, void *, s32);
 
 void FUN_overlay_4__02120280(void) {
+    /* Clear stale Sub-BG1 text tilemap entries left by Visual Chat (HUD[2]) or submenus
+     * so overlapping Party/Target glyph tiles never ghost across the top-left HP/PP card. */
+    FUN_0206557c(0u, FUN_0205e0c4(), 0x800);
     int h = FUN_020c247c(FUN_020c1fc8(), DAT_overlay_4__0212e75c, 2);
     *(int *)(DAT_overlay_4__0212e738 + 4) = h;
     *(u32 *)(DAT_overlay_4__02192cdc + 16) = 0;
@@ -1886,6 +1891,9 @@ void FUN_overlay_4__021202e8(void) {
 }
 
 void FUN_overlay_4__02127568(void) {
+    /* Clear stale HUD[0] Sub-BG1 tilemap entries so Party/Target text never bleeds into
+     * the white Visual Chat drawing canvas. */
+    FUN_0206557c(0u, FUN_0205e0c4(), 0x800);
     if (DAT_02108d04) {
         void (**vt)(void *) = *(void (***)(void *))DAT_02108d04;
         if (vt && vt[23]) vt[23](DAT_02108d04);
@@ -1894,7 +1902,11 @@ void FUN_overlay_4__02127568(void) {
 }
 
 void FUN_overlay_4__02127584(void) { FUN_020a516c(); }
-void FUN_overlay_4__0212758c(void) { FUN_020a5130(); }
+void FUN_overlay_4__0212758c(void) {
+    FUN_020a5130();
+    /* Clear Visual Chat's top-left Sub-BG1 status tilemap before returning to HUD[0]. */
+    FUN_0206557c(0u, FUN_0205e0c4(), 0x800);
+}
 
 /* ============================================================================
  * Ghidra-missed ARM9 ctors/callbacks + Packet Handler callbacks (UNK_020f9b50)

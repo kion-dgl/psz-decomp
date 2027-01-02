@@ -31,6 +31,8 @@ extern const u8    DAT_020f2e5c[];
 
 /* Existing ARM9 / shim functions */
 extern int   FUN_0203ae60(void *mgr);
+extern void *FUN_0205e0c4(void);
+extern void  FUN_0206557c(u32 val, void *dst, u32 size);
 extern void *FUN_02072af0(void);
 extern void  FUN_02072c20(void *hud, int mode, int arg);
 extern int   FUN_02073198(void);
@@ -132,6 +134,8 @@ void FUN_020a516c(void) {
         g[6] = 2u;
     } else if (state == 2u) {
         if (g[5] != 0u) return;
+        /* Clear Sub-BG1 tilemap when switching between Visual Chat Draw / Log / Presets */
+        FUN_0206557c(0u, FUN_0205e0c4(), 0x800u);
         FUN_020a5034();
         g[6] = 0u;
     } else if (state == 3u) {
