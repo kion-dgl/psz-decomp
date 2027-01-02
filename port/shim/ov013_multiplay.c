@@ -259,8 +259,23 @@ s32 FUN_overlay_13__0211f064(u8 *ui) {
     return (s == 0 || s == 4) ? 1 : 0;
 }
 
+/* ---- Host-driven Multi-Play Lobby / Direct Friend Join hooks ---- */
+static s32 g_ov013_pending_action = 0;    /* 1=Host, 2=Scan, 3=DirectJoin, 4=Back */
+static s32 g_ov013_direct_join_auto = 0;  /* Auto-select room 0 once armed direct-join room arrives */
+
+s32 psz_port_lobby_action(s32 action) {
+    u8 *st = DAT_overlay_13__0211fac0;
+    if (action < 1 || action > 4) return 0;
+    if (*(s32 *)(st + 12) != 0) return 0;
+    if (FUN_overlay_13__0211f064(st + 44) == 0) return 0;
+    g_ov013_pending_action = action;
+    return 1;
+}
+
 /* 0x0211f078: Reset Multi-Play lobby state back to top-level Form/Join choice */
 void FUN_overlay_13__0211f078(void) {
+    g_ov013_pending_action = 0;
+    g_ov013_direct_join_auto = 0;
     FUN_0207331c();
     *(s32 *)(DAT_overlay_13__0211fac0 + 12) = 0;
     *(s32 *)(DAT_overlay_13__0211fac0 + 20) = 0;
@@ -357,7 +372,27 @@ void FUN_overlay_13__0211f36c(void) {
         if (FUN_overlay_13__0211f064(st + 44) != 0) {
             void *page = *(void **)(st + 48);
             void **vtbl = *(void ***)page;
-            if (FUN_020bbf6c(1u) != 0) {
+            if (g_ov013_pending_action != 0 && *(s32 *)(st + 12) == 0) {
+                s32 act = g_ov013_pending_action;
+                g_ov013_pending_action = 0;
+                if (act == 1 || act == 2 || act == 3) {
+                    *(s32 *)(st + 16) = (act == 1) ? 0 : 1;
+                    g_ov013_direct_join_auto = (act == 3) ? 1 : 0;
+                    ((PageBtnFn)vtbl[0])(page, cmd);
+                    FUN_020c193c(0, 0, 0, 0, -1);
+                    *(s32 *)(st + 36) = 1;
+                } else if (act == 4) {
+                    ((PageBtnFn)vtbl[1])(page, cmd);
+                    FUN_020c193c(0, 1, 0, 0, -1);
+                    *(s32 *)(st + 40) = 1;
+                }
+            } else if (g_ov013_direct_join_auto != 0 && *(s32 *)(st + 12) == 2 && FUN_020bb0bc() >= 1) {
+                g_ov013_direct_join_auto = 0;
+                *(s32 *)(st + 20) = 0;
+                ((PageBtnFn)vtbl[0])(page, cmd);
+                FUN_020c193c(0, 0, 0, 0, -1);
+                *(s32 *)(st + 36) = 1;
+            } else if (FUN_020bbf6c(1u) != 0) {
                 if (((PageBtnFn)vtbl[0])(page, cmd) != 0) {
                     FUN_020c193c(0, 0, 0, 0, -1);
                     *(s32 *)(st + 36) = 1;

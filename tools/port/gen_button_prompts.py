@@ -239,11 +239,22 @@ def render_icon(platform: str, icon: str, size: int) -> bytes:
         return bytes(buf)
 
     if platform == "switch":
-        if icon in ("south", "east", "west", "north"):
-            lbl = {"south": "B", "east": "A", "west": "Y", "north": "X"}[icon]
-            rim = (242, 72, 82) if icon == "east" else (56, 189, 248) if icon == "south" else (188, 198, 214)
-            buf = draw_badge(size, size, "circle", (36, 40, 48), rim)
-            draw_text_centered(buf, size, size, lbl, white)
+        # Super Famicom / Nintendo 4-color face button scheme (A=Red, B=Yellow, Y=Green, X=Blue)
+        if icon == "east":
+            buf = draw_badge(size, size, "circle", (184, 38, 44), (248, 124, 124))
+            draw_text_centered(buf, size, size, "A", white)
+            return bytes(buf)
+        if icon == "south":
+            buf = draw_badge(size, size, "circle", (202, 152, 20), (255, 228, 102))
+            draw_text_centered(buf, size, size, "B", (24, 24, 28))
+            return bytes(buf)
+        if icon == "west":
+            buf = draw_badge(size, size, "circle", (32, 144, 62), (116, 232, 140))
+            draw_text_centered(buf, size, size, "Y", white)
+            return bytes(buf)
+        if icon == "north":
+            buf = draw_badge(size, size, "circle", (34, 102, 198), (122, 188, 255))
+            draw_text_centered(buf, size, size, "X", white)
             return bytes(buf)
         lbl = {"l": "L", "r": "R", "start": "+", "select": "-"}[icon]
         buf = draw_badge(size, size, "pill", (44, 48, 58), (210, 218, 230))

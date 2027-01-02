@@ -7,6 +7,8 @@ without needing wrangler or external pip packages (pure Python 3 stdlib).
 Usage:
   python3 server/dev_relay.py --host 0.0.0.0 --port 8787
 """
+from __future__ import annotations
+
 import argparse
 import asyncio
 import base64
@@ -91,39 +93,96 @@ class WsConn:
             pass
 
 
+def normalize_fc(raw: str | None) -> str:
+    if not raw:
+        return ""
+    digits = "".join(ch for ch in str(raw) if ch.isdigit())
+    return digits if len(digits) == 12 else ""
+
+
+def parse_friends_list(raw) -> set[str]:
+    if isinstance(raw, list):
+        items = raw
+    elif isinstance(raw, str):
+        items = raw.split(",")
+    else:
+        items = []
+    out: set[str] = set()
+    for it in items:
+        fc = normalize_fc(it)
+        if fc:
+            out.add(fc)
+            if len(out) >= 64:
+                break
+    return out
+
+
+def sanitize_name(raw: str | None) -> str:
+    if not raw:
+        return ""
+    return "".join(ch for ch in str(raw) if 32 <= ord(ch) <= 126).strip()[:24]
+
+
 class Room:
-    def __init__(self, room_id: str, channel: str):
+    def __init__(self, room_id: str, channel: str, host_code: str = "", host_name: str = "", friends_only: bool = False):
         self.id = room_id
         self.channel = channel
         self.beacon = ""
         self.allow_entry = True
+        self.host_code = host_code
+        self.host_name = host_name
+        self.friends_only = friends_only
         self.updated_at = time.time()
         self.slots: dict[int, WsConn] = {}
+        self.peer_meta: dict[int, dict[str, str]] = {}
 
 
 class RelayServer:
     def __init__(self):
         self.rooms: dict[str, Room] = {}
-        self.scanners: dict[str, set[WsConn]] = {}
+        # channel -> { ws: {"friends": set[str], "mode": "all"|"friends"} }
+        self.scanners: dict[str, dict[WsConn, dict]] = {}
 
-    def open_rooms(self, channel: str):
+    def open_rooms(self, channel: str, friends: set[str] | None = None, mode: str = "all"):
+        fset = friends or set()
         out = []
         for r in self.rooms.values():
             if r.channel == channel and 0 in r.slots and r.beacon and r.allow_entry and len(r.slots) < 4:
+                is_friend = bool(r.host_code and r.host_code in fset)
+                if mode == "friends":
+                    if not is_friend:
+                        continue
+                else:
+                    if r.friends_only and not is_friend:
+                        continue
                 out.append({
                     "id": r.id,
                     "beacon": r.beacon,
                     "players": len(r.slots),
                     "allowEntry": r.allow_entry,
                     "updatedAt": int(r.updated_at * 1000),
+                    "hostCode": r.host_code,
+                    "hostName": r.host_name,
+                    "friendsOnly": r.friends_only,
+                    "isFriend": is_friend,
                 })
-        out.sort(key=lambda x: -x["updatedAt"])
-        return out[:4]
+        out.sort(key=lambda x: (0 if x["isFriend"] else 1, -x["updatedAt"]))
+        cap = 16 if mode == "friends" else 4
+        return out[:cap]
 
     async def broadcast_lobby(self, channel: str):
-        msg = {"t": "rooms", "rooms": self.open_rooms(channel)}
-        for ws in list(self.scanners.get(channel, ())):
-            await ws.send_text(msg)
+        for ws, meta in list(self.scanners.get(channel, {}).items()):
+            rooms = self.open_rooms(channel, meta.get("friends"), meta.get("mode", "all"))
+            await ws.send_text({"t": "rooms", "rooms": rooms})
+
+    async def broadcast_peers(self, room: Room):
+        peers = []
+        for s in sorted(room.slots.keys()):
+            pm = room.peer_meta.get(s, {})
+            peers.append({"slot": s, "fc": pm.get("fc", ""), "name": pm.get("name", "")})
+        msg = {"t": "peers", "peers": peers}
+        for peer in list(room.slots.values()):
+            await peer.send_text(msg)
 
     async def handle_client(self, reader: asyncio.StreamReader, writer: asyncio.StreamWriter):
         try:
@@ -178,8 +237,11 @@ class RelayServer:
             ws = WsConn(reader, writer)
 
             if parsed.path == "/ws/scan":
-                self.scanners.setdefault(channel, set()).add(ws)
-                await ws.send_text({"t": "rooms", "rooms": self.open_rooms(channel)})
+                friends = parse_friends_list(qs.get("friends", [""])[0])
+                scan_mode = "friends" if qs.get("mode", ["all"])[0] == "friends" else "all"
+                meta = {"friends": friends, "mode": scan_mode}
+                self.scanners.setdefault(channel, {})[ws] = meta
+                await ws.send_text({"t": "rooms", "rooms": self.open_rooms(channel, friends, scan_mode)})
                 try:
                     while True:
                         op, data = await ws.recv_frame()
@@ -188,19 +250,28 @@ class RelayServer:
                         if op == 0x1:
                             m = json.loads(data.decode("utf-8"))
                             if m.get("t") == "scan":
-                                await ws.send_text({"t": "rooms", "rooms": self.open_rooms(channel)})
+                                if "friends" in m:
+                                    meta["friends"] = parse_friends_list(m.get("friends"))
+                                if m.get("mode") in ("all", "friends"):
+                                    meta["mode"] = m["mode"]
+                                await ws.send_text({"t": "rooms", "rooms": self.open_rooms(channel, meta["friends"], meta["mode"])})
                 finally:
-                    self.scanners.get(channel, set()).discard(ws)
+                    self.scanners.get(channel, {}).pop(ws, None)
                     await ws.close()
                 return
 
             if parsed.path == "/ws/host":
                 rid = secrets.token_hex(6)
-                room = Room(rid, channel)
+                host_fc = normalize_fc(qs.get("fc", [""])[0])
+                host_name = sanitize_name(qs.get("name", [""])[0])
+                friends_only = (qs.get("vis", ["public"])[0] == "friends")
+                room = Room(rid, channel, host_fc, host_name, friends_only)
                 room.slots[0] = ws
+                room.peer_meta[0] = {"fc": host_fc, "name": host_name}
                 self.rooms[rid] = room
-                print(f"[relay] Host created room {rid} (channel={channel})", flush=True)
+                print(f"[relay] Host created room {rid} (channel={channel}, fc={host_fc}, vis={'friends' if friends_only else 'public'})", flush=True)
                 await ws.send_text({"t": "hosted", "room": rid, "slot": 0})
+                await self.broadcast_peers(room)
                 try:
                     while True:
                         op, data = await ws.recv_frame()
@@ -211,7 +282,20 @@ class RelayServer:
                             t = m.get("t")
                             if t == "beacon" and isinstance(m.get("beacon"), str):
                                 room.beacon = m["beacon"]
+                                if isinstance(m.get("fc"), str):
+                                    fc = normalize_fc(m["fc"])
+                                    if fc:
+                                        room.host_code = fc
+                                        room.peer_meta[0]["fc"] = fc
+                                if isinstance(m.get("name"), str):
+                                    nm = sanitize_name(m["name"])
+                                    if nm:
+                                        room.host_name = nm
+                                        room.peer_meta[0]["name"] = nm
+                                if m.get("vis") in ("friends", "public"):
+                                    room.friends_only = (m["vis"] == "friends")
                                 room.updated_at = time.time()
+                                await self.broadcast_peers(room)
                                 await self.broadcast_lobby(channel)
                             elif t == "entry" and isinstance(m.get("allow"), bool):
                                 room.allow_entry = m["allow"]
@@ -245,12 +329,22 @@ class RelayServer:
                     await ws.send_text({"t": "error", "msg": "room full"})
                     await ws.close()
                     return
+                client_fc = normalize_fc(qs.get("fc", [""])[0])
+                client_name = sanitize_name(qs.get("name", [""])[0])
                 room.slots[slot] = ws
+                room.peer_meta[slot] = {"fc": client_fc, "name": client_name}
                 room.updated_at = time.time()
-                print(f"[relay] Client joined room {rid} as slot {slot}", flush=True)
-                await ws.send_text({"t": "joined", "room": rid, "slot": slot})
+                print(f"[relay] Client joined room {rid} as slot {slot} (fc={client_fc})", flush=True)
+                await ws.send_text({
+                    "t": "joined",
+                    "room": rid,
+                    "slot": slot,
+                    "hostCode": room.host_code,
+                    "hostName": room.host_name,
+                })
                 if 0 in room.slots:
-                    await room.slots[0].send_text({"t": "peer_join", "slot": slot})
+                    await room.slots[0].send_text({"t": "peer_join", "slot": slot, "fc": client_fc, "name": client_name})
+                await self.broadcast_peers(room)
                 await self.broadcast_lobby(room.channel)
                 try:
                     while True:
@@ -263,10 +357,12 @@ class RelayServer:
                                 await host.send_binary(bytes([slot]) + data)
                 finally:
                     room.slots.pop(slot, None)
+                    room.peer_meta.pop(slot, None)
                     room.updated_at = time.time()
                     host = room.slots.get(0)
                     if host:
                         await host.send_text({"t": "peer_leave", "slot": slot})
+                    await self.broadcast_peers(room)
                     print(f"[relay] Client slot {slot} left room {rid}", flush=True)
                     await self.broadcast_lobby(room.channel)
                     await ws.close()

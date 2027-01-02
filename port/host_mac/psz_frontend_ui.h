@@ -17,6 +17,8 @@
 #include "psz_frontend_state.h"
 #include "psz_shop_state.h"
 #include "psz_submenu_state.h"
+#include "psz_quick_menu_state.h"
+#include "psz_friends.h"
 #include "psz_field_map.h"
 #include "psz_prompts.h"
 #include "psz_ui_skin.h"
@@ -53,6 +55,63 @@ static void psz_draw_chamfer_border(SDL_Renderer *ren, int x, int y, int w, int 
                                     uint8_t r, uint8_t g, uint8_t b, uint8_t a);
 static void psz_draw_glass_panel(SDL_Renderer *ren, int x, int y, int w, int h, int cut);
 static void psz_draw_psz_inner_box(SDL_Renderer *ren, int x, int y, int w, int h);
+static void psz_draw_dc_stepped_window(SDL_Renderer *ren, int x, int y, int w, int h,
+                                       int tab_w, int tab_h, int cut, const char *title);
+static void psz_fmt_commas(char *dst, size_t cap, int val);
+
+/* Exact metallic sky-blue vertical frame gradient from port/ui_svg/window_hdr_9slice.svg:
+ *   0% #96bce2 -> 28% #bfd8f2 -> 72% #8cb4dc -> 100% #769ec8 */
+static inline void psz_frame_grad_rgb(int dy, int h, uint8_t *r, uint8_t *g, uint8_t *b) {
+    if (h <= 1) { *r = 166; *g = 198; *b = 232; return; }
+    int t = (dy * 100) / (h - 1);
+    if (t < 0) t = 0; else if (t > 100) t = 100;
+    int r0, g0, b0, r1, g1, b1, p, span;
+    if (t <= 28)      { r0=150; g0=188; b0=226; r1=191; g1=216; b1=242; p=t;      span=28; }
+    else if (t <= 72) { r0=191; g0=216; b0=242; r1=140; g1=180; b1=220; p=t-28;   span=44; }
+    else              { r0=140; g0=180; b0=220; r1=118; g1=158; b1=200; p=t-72;   span=28; }
+    *r = (uint8_t)(r0 + ((r1 - r0) * p) / span);
+    *g = (uint8_t)(g0 + ((g1 - g0) * p) / span);
+    *b = (uint8_t)(b0 + ((b1 - b0) * p) / span);
+}
+
+/* Exact inset crisp white-ice scanline content box from window_hdr_9slice.svg & desc_box_9slice.svg:
+ *   2px alternating #f6fafe / #dfecf8 scanlines inside a #5b7ea4 chamfered border + #b6cde4 top sheen */
+static void psz_fill_scanline_inset(SDL_Renderer *ren, int x, int y, int w, int h, int cut_top, int cut_bot) {
+    if (w < 8 || h < 8) return;
+    if (cut_top < 0) cut_top = 0;
+    if (cut_bot < 0) cut_bot = 0;
+    if (cut_top * 2 > w) cut_top = w / 2;
+    if (cut_bot * 2 > w) cut_bot = w / 2;
+    for (int dy = 0; dy < h; dy++) {
+        int c = 0;
+        if (dy < cut_top) c = cut_top - dy;
+        else if (dy >= h - cut_bot) c = dy - (h - cut_bot - 1);
+        int lx = x + c;
+        int rw = w - c * 2;
+        if (rw <= 0) continue;
+        /* Steel-blue #5b7ea4 outer 1px border (2px on top/bottom edges) */
+        if (dy == 0 || dy == h - 1) {
+            SDL_SetRenderDrawColor(ren, 91, 126, 164, 245);
+            SDL_Rect r = { lx, y + dy, rw, 1 };
+            SDL_RenderFillRect(ren, &r);
+            continue;
+        }
+        /* Crisp alternating 2px white/ice scanlines (#f6fafe / #dfecf8) */
+        if ((dy & 2) == 0) SDL_SetRenderDrawColor(ren, 246, 250, 254, 244);
+        else               SDL_SetRenderDrawColor(ren, 223, 236, 248, 244);
+        if (rw > 2) {
+            SDL_Rect fill = { lx + 1, y + dy, rw - 2, 1 };
+            SDL_RenderFillRect(ren, &fill);
+        }
+        SDL_SetRenderDrawColor(ren, 91, 126, 164, 245);
+        SDL_RenderDrawPoint(ren, lx, y + dy);
+        SDL_RenderDrawPoint(ren, lx + rw - 1, y + dy);
+    }
+    if (w > cut_top * 2 + 4 && h > 4) {
+        SDL_SetRenderDrawColor(ren, 182, 205, 228, 220);
+        SDL_RenderDrawLine(ren, x + cut_top + 2, y + 1, x + w - cut_top - 3, y + 1);
+    }
+}
 
 /* Shared header tab height helper for fe_draw_psz_window (scales smoothly from 544p through 4K Retina) */
 static inline int fe_window_rib_h(int h, int text_sc) {
@@ -65,26 +124,37 @@ static inline int fe_window_rib_h(int h, int text_sc) {
     return rib_h;
 }
 
-/* Draw authentic Mock 1 chamfered icy-blue PSZ window with angled steel-blue header tab */
+/* Draw authentic PSZ chamfered metallic sky-blue window with inset crisp white scanlines & header tab */
 static void fe_draw_psz_window(SDL_Renderer *ren, int x, int y, int w, int h,
                                int text_sc, const char *title) {
     int cut = (h >= 720) ? 14 : ((text_sc >= 2) ? 10 : 7);
-    /* Soft drop shadow */
-    psz_fill_chamfer(ren, x + 4, y + 5, w, h, cut, 8, 18, 34, 96);
-    /* Pale icy-blue metallic outer shell */
-    psz_fill_chamfer(ren, x, y, w, h, cut, 184, 214, 238, 240);
-    /* Subtle PSZ horizontal scanlines */
-    SDL_SetRenderDrawColor(ren, 128, 168, 206, 36);
-    for (int sy = y + cut; sy < y + h - cut; sy += 4) {
-        SDL_RenderDrawLine(ren, x + 3, sy, x + w - 4, sy);
-    }
-    /* Crisp outer dark-steel border + bright white inner rim */
-    psz_draw_chamfer_border(ren, x, y, w, h, cut, 56, 86, 122, 255);
-    psz_draw_chamfer_border(ren, x + 1, y + 1, w - 2, h - 2, cut > 1 ? cut - 1 : 0, 236, 248, 255, 240);
-    psz_draw_chamfer_border(ren, x + 3, y + 3, w - 6, h - 6, cut > 3 ? cut - 3 : 0, 124, 158, 194, 210);
-
-    /* Mock 1 angled steel-blue header tab flush inside top-left chamfer */
     int rib_h = fe_window_rib_h(h, text_sc);
+    /* Drop shadow + bold #1a2638 outline + crisp #ffffff inner bevel + metallic sky-blue gradient */
+    psz_fill_chamfer(ren, x + 4, y + 5, w, h, cut, 12, 22, 38, 84);
+    psz_fill_chamfer(ren, x, y, w, h, cut, 26, 38, 56, 255);
+    psz_fill_chamfer(ren, x + 2, y + 2, w - 4, h - 4, cut > 2 ? cut - 2 : 1, 255, 255, 255, 238);
+    int gi = 4;
+    for (int dy = gi; dy < h - gi; dy++) {
+        int c = 0;
+        if (dy < cut + gi) c = (cut + gi) - dy;
+        else if (dy >= h - cut - gi) c = dy - (h - cut - gi - 1);
+        int lx = x + gi + c, rw = w - (gi + c) * 2;
+        if (rw <= 0) continue;
+        uint8_t fr, fg, fb;
+        psz_frame_grad_rgb(dy, h, &fr, &fg, &fb);
+        SDL_SetRenderDrawColor(ren, fr, fg, fb, 248);
+        SDL_Rect row = { lx, y + dy, rw, 1 };
+        SDL_RenderFillRect(ren, &row);
+    }
+    /* Inset crisp white scanline content well below header band (matches window_hdr_9slice.svg!) */
+    int pad_in = (w >= 400) ? 10 : 8;
+    int well_y = y + 6 + rib_h + 4;
+    int well_h = (y + h - pad_in) - well_y;
+    if (well_h > 16) {
+        psz_fill_scanline_inset(ren, x + pad_in, well_y, w - pad_in * 2, well_h, 0, cut > 4 ? cut - 3 : 4);
+    }
+
+    /* Angled steel-blue PSZ header tab flush inside top-left chamfer */
     int tab_x = x + 6;
     int tab_y = y + 6;
     int tab_w = (w * 82) / 100;
@@ -93,31 +163,28 @@ static void fe_draw_psz_window(SDL_Renderer *ren, int x, int y, int w, int h,
     for (int dy = 0; dy < rib_h; dy++) {
         int lx = tab_x + ((dy < 4) ? (4 - dy) : 0);
         int rx = tab_x + tab_w - (dy * slant) / rib_h;
-        int rr = 76 + (dy * 18) / rib_h;
-        int gg = 104 + (dy * 22) / rib_h;
-        int bb = 138 + (dy * 26) / rib_h;
+        int rr = 68 + (dy * 18) / rib_h;
+        int gg = 98 + (dy * 22) / rib_h;
+        int bb = 148 + (dy * 26) / rib_h;
         SDL_SetRenderDrawColor(ren, (uint8_t)rr, (uint8_t)gg, (uint8_t)bb, 252);
         if (rx > lx) {
             SDL_Rect r1 = { lx, tab_y + dy, rx - lx, 1 };
             SDL_RenderFillRect(ren, &r1);
         }
     }
-    /* Top & diagonal bevel on header tab + crisp full-width divider rule below header */
-    SDL_SetRenderDrawColor(ren, 224, 240, 254, 215);
+    SDL_SetRenderDrawColor(ren, 232, 244, 255, 225);
     SDL_RenderDrawLine(ren, tab_x + 4, tab_y, tab_x + tab_w, tab_y);
     SDL_RenderDrawLine(ren, tab_x + tab_w, tab_y, tab_x + tab_w - slant, tab_y + rib_h - 1);
-    SDL_SetRenderDrawColor(ren, 52, 78, 112, 240);
-    SDL_RenderDrawLine(ren, x + 6, tab_y + rib_h, x + w - 7, tab_y + rib_h);
-    SDL_SetRenderDrawColor(ren, 232, 246, 255, 200);
-    SDL_RenderDrawLine(ren, x + 6, tab_y + rib_h + 1, x + w - 7, tab_y + rib_h + 1);
+    SDL_SetRenderDrawColor(ren, 34, 54, 82, 235);
+    SDL_RenderDrawLine(ren, tab_x + 2, tab_y + rib_h, tab_x + tab_w - slant, tab_y + rib_h);
 
     if (title && title[0]) {
         int px_h = (rib_h * 60) / 100;
         if (px_h < 13) px_h = 13;
         int tx = tab_x + 12 + (rib_h > 36 ? 4 : 0);
         int ty = tab_y + (rib_h - px_h) / 2;
-        psz_hd_draw_text(ren, tx + 1, ty + 1, px_h, 20, 32, 50, 210, title);
-        psz_hd_draw_text(ren, tx, ty, px_h, 246, 252, 255, 255, title);
+        psz_hd_draw_text(ren, tx + 1, ty + 1, px_h, 16, 26, 44, 215, title);
+        psz_hd_draw_text(ren, tx, ty, px_h, 250, 253, 255, 255, title);
     }
 }
 
@@ -219,36 +286,13 @@ typedef struct {
     const char *label;
 } PszHintItem;
 
-/* Draw centered bottom controller hint bar with CC0 PlayStation/Xbox/Switch/Keyboard icons */
+/* Unified frosted icy-blue chamfered PSZ bottom controller prompt bar (HD font everywhere) */
+static void fe_draw_psz_pill_hint_bar(SDL_Renderer *ren, SDL_Rect vp, SDL_Texture *prompts[4][8],
+                                      int plat, const PszHintItem *items, int count);
+
 static void fe_draw_hint_bar(SDL_Renderer *ren, SDL_Rect vp, SDL_Texture *prompts[4][8],
                              int plat, const PszHintItem *items, int count) {
-    int ic = (vp.h >= 620) ? 24 : 20;
-    int tsc = (vp.h >= 720) ? 2 : 1;
-    int bar_h = ic + 14;
-    int total_w = 18;
-    for (int i = 0; i < count; i++) {
-        total_w += ic + 6 + psz_ui_text_width(items[i].label, tsc) + 20;
-    }
-    int bar_w = total_w;
-    if (bar_w > vp.w - 24) bar_w = vp.w - 24;
-    int bx = vp.x + (vp.w - bar_w) / 2;
-    int by = vp.y + vp.h - bar_h - 10;
-
-    fe_fill_rect(ren, bx, by, bar_w, bar_h, 14, 22, 38, 214);
-    fe_draw_rect(ren, bx, by, bar_w, bar_h, 96, 152, 204, 210);
-
-    int cx = bx + 14;
-    int cy = by + (bar_h - ic) / 2;
-    for (int i = 0; i < count; i++) {
-        if (cx + ic > bx + bar_w - 8) break;
-        if (items[i].icon >= 0 && items[i].icon < 8) {
-            psz_draw_prompt_icon(ren, prompts, plat, items[i].icon, cx, cy, ic);
-        }
-        cx += ic + 6;
-        int ty = by + (bar_h - 7 * tsc) / 2;
-        psz_ui_draw_text(ren, cx, ty, tsc, 232, 242, 255, 255, items[i].label);
-        cx += psz_ui_text_width(items[i].label, tsc) + 18;
-    }
+    fe_draw_psz_pill_hint_bar(ren, vp, prompts, plat, items, count);
 }
 
 /* Mock 1 authentic chamfered metallic icy-blue centered bottom prompt bar */
@@ -256,29 +300,30 @@ static void fe_draw_psz_pill_hint_bar(SDL_Renderer *ren, SDL_Rect vp, SDL_Textur
                                       int plat, const PszHintItem *items, int count) {
     int ic = fe_spx(vp, 18);
     int px_h = fe_spx(vp, 14);
-    int bar_h = ic + fe_spx(vp, 14);
-    int pad_x = fe_spx(vp, 26);
-    int gap = fe_spx(vp, 22);
-    int ic_gap = fe_spx(vp, 7);
+    int bar_h = ic + fe_spx(vp, 12);
+    int pad_x = fe_spx(vp, 22);
+    int gap = fe_spx(vp, 20);
+    int ic_gap = fe_spx(vp, 6);
     int total_w = pad_x * 2;
     for (int i = 0; i < count; i++) {
         if (items[i].icon >= 0 && items[i].icon < 8) total_w += ic + ic_gap;
         total_w += psz_hd_text_width(px_h, items[i].label);
         if (i + 1 < count) total_w += gap;
     }
-    int min_w = (vp.w * 32) / 100;
+    int min_w = (vp.w * 24) / 100;
     if (total_w < min_w) total_w = min_w;
-    if (total_w > vp.w - 32) total_w = vp.w - 32;
+    if (total_w > vp.w - 28) total_w = vp.w - 28;
     int bx = vp.x + (vp.w - total_w) / 2;
-    int by = vp.y + vp.h - bar_h - fe_spx(vp, 12);
+    int by = vp.y + vp.h - bar_h - fe_spx(vp, 10);
     int cut = bar_h / 2 - 2;
-    if (cut > fe_spx(vp, 12)) cut = fe_spx(vp, 12);
+    if (cut > fe_spx(vp, 10)) cut = fe_spx(vp, 10);
 
-    psz_fill_chamfer(ren, bx + 2, by + 3, total_w, bar_h, cut, 12, 28, 48, 86);
-    psz_fill_chamfer(ren, bx, by, total_w, bar_h, cut, 186, 212, 236, 242);
-    psz_fill_chamfer(ren, bx + 3, by + 2, total_w - 6, bar_h / 2, cut > 3 ? cut - 2 : 2, 216, 234, 248, 175);
-    psz_draw_chamfer_border(ren, bx, by, total_w, bar_h, cut, 62, 92, 126, 255);
-    psz_draw_chamfer_border(ren, bx + 1, by + 1, total_w - 2, bar_h - 2, cut > 1 ? cut - 1 : 0, 242, 250, 255, 235);
+    /* Authentic PSZ metallic sky-blue chamfered pill shell + crisp white scanlined inset */
+    psz_fill_chamfer(ren, bx + 2, by + 3, total_w, bar_h, cut, 12, 22, 38, 86);
+    psz_fill_chamfer(ren, bx, by, total_w, bar_h, cut, 26, 38, 56, 255);
+    psz_fill_chamfer(ren, bx + 2, by + 2, total_w - 4, bar_h - 4, cut > 2 ? cut - 2 : 1, 255, 255, 255, 236);
+    psz_fill_chamfer(ren, bx + 3, by + 3, total_w - 6, bar_h - 6, cut > 3 ? cut - 3 : 1, 152, 190, 226, 245);
+    psz_fill_scanline_inset(ren, bx + 6, by + 5, total_w - 12, bar_h - 10, cut > 5 ? cut - 4 : 2, cut > 5 ? cut - 4 : 2);
 
     /* Center the prompt items inside the metallic pill */
     int content_w = 0;
@@ -465,7 +510,8 @@ static int psz_draw_single_screen_frontend(SDL_Renderer *ren, SDL_Rect vp,
                                            SDL_Texture *tex_class_art,
                                            SDL_Texture *prompts[4][8],
                                            int plat, int confirm_south,
-                                           const PszFrontendUiState *st) {
+                                           const PszFrontendUiState *st,
+                                           const PszFriendsState *friends) {
     if (!ren || !st) return 0;
     if (st->gs != 0 && st->gs != 3 && st->gs != 4 && st->gs != 5 && st->gs != 6 && st->gs != 9) return 0;
 
@@ -482,24 +528,29 @@ static int psz_draw_single_screen_frontend(SDL_Renderer *ren, SDL_Rect vp,
          * render_ds_eng0_hd(). Draw only the blinking "PRESS START" prompt & edition line here. */
         int blink_gold = ((st->frame_tick / 28) & 1) == 0;
         const char *prompt = "PRESS START";
-        int psc = (vp.h >= 960) ? 5 : ((vp.h >= 540) ? 3 : 2);
-        int ic = fe_spx(vp, 26);
-        int pw = psz_ui_text_width(prompt, psc);
-        int pill_w = pw + ic + fe_spx(vp, 42);
+        int ppx = fe_spx(vp, 22);
+        int ic = fe_spx(vp, 24);
+        int pw = psz_hd_text_width(ppx, prompt);
+        int pill_w = pw + ic + fe_spx(vp, 46);
         int pill_h = ic + fe_spx(vp, 20);
         int px = vp.x + (vp.w - pill_w) / 2;
         int py = vp.y + vp.h - pill_h - fe_spx(vp, 46);
+        int pcut = pill_h / 2 - 2;
+        if (pcut > fe_spx(vp, 12)) pcut = fe_spx(vp, 12);
 
-        fe_fill_rect(ren, px, py, pill_w, pill_h, 10, 18, 34, 178);
-        fe_draw_rect(ren, px, py, pill_w, pill_h,
-                     blink_gold ? 255 : 140, blink_gold ? 204 : 184, blink_gold ? 0 : 228, 220);
+        psz_fill_chamfer(ren, px + 2, py + 3, pill_w, pill_h, pcut, 8, 18, 34, 110);
+        psz_fill_chamfer(ren, px, py, pill_w, pill_h, pcut,
+                         blink_gold ? 186 : 34, blink_gold ? 114 : 58, blink_gold ? 14 : 92, 255);
+        psz_fill_chamfer(ren, px + 2, py + 2, pill_w - 4, pill_h - 4, pcut > 2 ? pcut - 2 : 1,
+                         244, 251, 255, 245);
+        psz_fill_chamfer(ren, px + 3, py + 3, pill_w - 6, pill_h - 6, pcut > 3 ? pcut - 3 : 1,
+                         blink_gold ? 248 : 218, blink_gold ? 184 : 236, blink_gold ? 38 : 250, 242);
 
-        psz_draw_prompt_icon(ren, prompts, plat, PSZ_PROMPT_START, px + fe_spx(vp, 14), py + (pill_h - ic) / 2, ic);
-        int tx = px + fe_spx(vp, 14) + ic + fe_spx(vp, 12);
-        int ty = py + (pill_h - 7 * psc) / 2;
-        psz_ui_draw_text(ren, tx + 2, ty + 2, psc, 0, 0, 0, 210, prompt);
-        psz_ui_draw_text(ren, tx, ty, psc,
-                         blink_gold ? 255 : 230, blink_gold ? 204 : 237, blink_gold ? 0 : 243, 255, prompt);
+        psz_draw_prompt_icon(ren, prompts, plat, PSZ_PROMPT_START, px + fe_spx(vp, 16), py + (pill_h - ic) / 2, ic);
+        int tx = px + fe_spx(vp, 16) + ic + fe_spx(vp, 12);
+        int ty = py + (pill_h - ppx) / 2;
+        psz_hd_draw_text(ren, tx, ty, ppx, 18, 26, 40, 255, prompt);
+        psz_hd_draw_text(ren, tx + 1, ty, ppx, 18, 26, 40, 165, prompt);
 
         const char *ver = "PHANTASY STAR ZERO  |  SINGLE-SCREEN EDITION (F1: SETTINGS)";
         int vpx = fe_spx(vp, 12);
@@ -642,24 +693,55 @@ static int psz_draw_single_screen_frontend(SDL_Renderer *ren, SDL_Rect vp,
 
         if (st->page_id == 2) {
             fe_draw_psz_window(ren, card_x, card_y, card_w, card_h, tsc, "SELECT MODE");
-            /* Active Character Summary Box */
+            /* High-contrast PSZ Steel-Sapphire Active Character Nameplate (distinct from clickable mode pills!) */
             int as = (st->active_slot >= 0 && st->active_slot < 3) ? st->active_slot : 0;
             const PszFrontendSlot *sl = &st->slots[as];
-            int sum_h = fe_spx(vp, 56);
-            psz_fill_chamfer(ren, inner_x, cur_y, inner_w, sum_h, 5, 232, 242, 252, 232);
-            psz_draw_chamfer_border(ren, inner_x, cur_y, inner_w, sum_h, 5, 124, 158, 192, 230);
-            char hdr_line[64], det_line[80];
-            snprintf(hdr_line, sizeof(hdr_line), "%s   LV %d",
-                     sl->name[0] ? sl->name : "HUNTER", sl->level > 0 ? sl->level : 1);
-            snprintf(det_line, sizeof(det_line), "%s (%s)  |  %d MESETA",
-                     psz_class_name_safe(sl->class_id), psz_class_race_safe(sl->class_id), sl->meseta);
-            int hpx = fe_spx(vp, 17);
+            int sum_h = fe_spx(vp, 58);
+            int scut = 6;
+            psz_fill_chamfer(ren, inner_x, cur_y, inner_w, sum_h, scut, 34, 58, 92, 248);
+            psz_fill_chamfer(ren, inner_x + 2, cur_y + 2, inner_w - 4, (sum_h * 46) / 100, scut > 2 ? scut - 2 : 1, 52, 86, 132, 215);
+            psz_draw_chamfer_border(ren, inner_x, cur_y, inner_w, sum_h, scut, 20, 36, 62, 255);
+            psz_draw_chamfer_border(ren, inner_x + 1, cur_y + 1, inner_w - 2, sum_h - 2, scut > 1 ? scut - 1 : 0, 128, 174, 220, 220);
+
+            const char *cname = sl->name[0] ? sl->name : "Hunter";
+            char lv_buf[20], cls_buf[48], mes_num[24], mes_buf[36];
+            snprintf(lv_buf, sizeof(lv_buf), "Lv %d", sl->level > 0 ? sl->level : 1);
+            snprintf(cls_buf, sizeof(cls_buf), "%s (%s)",
+                     psz_class_name_safe(sl->class_id), psz_class_race_safe(sl->class_id));
+            psz_fmt_commas(mes_num, sizeof(mes_num), sl->meseta);
+            snprintf(mes_buf, sizeof(mes_buf), "%s Meseta", mes_num);
+
+            int hpx = fe_spx(vp, 18);
             int dpx = fe_spx(vp, 13);
             int bpad = fe_spx(vp, 14);
-            int by0 = cur_y + (sum_h - (hpx + fe_spx(vp, 5) + dpx)) / 2;
-            psz_hd_draw_text(ren, inner_x + bpad, by0, hpx, 18, 28, 46, 255, hdr_line);
-            psz_hd_draw_text(ren, inner_x + bpad, by0 + hpx + fe_spx(vp, 5), dpx, 48, 74, 108, 255, det_line);
-            cur_y += sum_h + fe_spx(vp, 12);
+            int gap_v = fe_spx(vp, 6);
+            int by0 = cur_y + (sum_h - (hpx + gap_v + dpx)) / 2;
+
+            /* Bold crisp white character name on left */
+            psz_hd_draw_text(ren, inner_x + bpad + 1, by0 + 1, hpx, 12, 22, 38, 220, cname);
+            psz_hd_draw_text(ren, inner_x + bpad, by0, hpx, 252, 254, 255, 255, cname);
+            psz_hd_draw_text(ren, inner_x + bpad + 1, by0, hpx, 252, 254, 255, 160, cname);
+
+            /* Luminous golden-amber Lv badge pinned top-right inside nameplate */
+            int lv_px = fe_spx(vp, 13);
+            int lvw = psz_hd_text_width(lv_px, lv_buf) + 16;
+            int lvh = lv_px + 6;
+            int lvx = inner_x + inner_w - bpad - lvw;
+            int lvy = by0 + (hpx - lvh) / 2;
+            psz_fill_chamfer(ren, lvx, lvy, lvw, lvh, 3, 246, 188, 36, 255);
+            psz_draw_chamfer_border(ren, lvx, lvy, lvw, lvh, 3, 182, 114, 12, 255);
+            psz_hd_draw_text(ren, lvx + 8, lvy + 3, lv_px, 18, 24, 36, 255, lv_buf);
+
+            /* Pale icy-cyan class/race (left) & formatted Meseta (right) */
+            int sub_y = by0 + hpx + gap_v;
+            psz_hd_draw_text(ren, inner_x + bpad, sub_y, dpx, 198, 228, 255, 255, cls_buf);
+            int mw_t = psz_hd_text_width(dpx, mes_buf);
+            psz_hd_draw_text(ren, inner_x + inner_w - bpad - mw_t, sub_y, dpx, 255, 224, 116, 255, mes_buf);
+
+            /* Subtle divider separating character header from clickable mode options */
+            int div_y = cur_y + sum_h + fe_spx(vp, 7);
+            fe_fill_rect(ren, inner_x + 4, div_y, inner_w - 8, 1, 136, 172, 206, 200);
+            cur_y += sum_h + fe_spx(vp, 14);
 
             static const char *const k_modes[5] = {
                 "STORY MODE", "MULTI-PLAY", "PLAY ALONE / WFC", "DRESSING ROOM", "DELETE CHARACTER"
@@ -1102,142 +1184,467 @@ static int psz_draw_single_screen_frontend(SDL_Renderer *ren, SDL_Rect vp,
         }
     }
 
-    /* ==================== GS 4 / 5 / 6: SINGLE-SCREEN MULTI-PLAY LOBBY ==================== */
+    /* ==================== GS 4 / 5 / 6: SINGLE-SCREEN MULTI-PLAY LOBBY & FRIENDS ==================== */
     if (st->gs == 4 || st->gs == 5 || st->gs == 6) {
         int lstate = st->page_id;
         int peers  = st->sub_cursor > 0 ? st->sub_cursor : 1;
         int lmode  = st->play_lv;
         int rstat  = st->play_pb;
-        const char *title = (st->gs == 4) ? "MULTI-PLAY LOBBY" : "ONLINE / WIRELESS";
-        int card_h = (vp.h * 74) / 100;
-        if (card_h < 340) card_h = 340;
-        if (card_h > vp.h - 76) card_h = vp.h - 76;
-        int card_y = vp.y + (vp.h - 44 - card_h) / 2;
-        if (card_y < vp.y + 12) card_y = vp.y + 12;
+        int roster_open = (st->gs == 4 && friends && friends->panel_open > 0) ? friends->panel_open : 0;
 
-        fe_draw_psz_window(ren, card_x, card_y, card_w, card_h, tsc, title);
-        int cur_y = card_y + rib_h + 14;
-        int inner_x = card_x + 14;
-        int inner_w = card_w - 28;
+        int mp_w = roster_open ? (vp.w * 54) / 100 : (vp.w * 48) / 100;
+        if (mp_w < fe_spx(vp, 410)) mp_w = fe_spx(vp, 410);
+        if (mp_w > vp.w - fe_spx(vp, 44)) mp_w = vp.w - fe_spx(vp, 44);
+        int mp_h = (vp.h * 80) / 100;
+        if (mp_h < fe_spx(vp, 390)) mp_h = fe_spx(vp, 390);
+        if (mp_h > vp.h - fe_spx(vp, 74)) mp_h = vp.h - fe_spx(vp, 74);
+        int mp_x = card_x;
+        int mp_y = vp.y + (vp.h - fe_spx(vp, 44) - mp_h) / 2;
+        if (mp_y < vp.y + fe_spx(vp, 12)) mp_y = vp.y + fe_spx(vp, 12);
+
+        const char *title = (st->gs != 4) ? "ONLINE / WIRELESS"
+                          : (roster_open == 1) ? "FRIEND ROSTER"
+                          : (roster_open == 2) ? "ADD FRIEND"
+                          : (roster_open == 3) ? "REMOVE FRIEND"
+                          : "MULTI-PLAY LOBBY";
+
+        fe_draw_psz_window(ren, mp_x, mp_y, mp_w, mp_h, tsc, title);
+        int cur_y   = mp_y + rib_h + fe_spx(vp, 12);
+        int inner_x = mp_x + fe_spx(vp, 14);
+        int inner_w = mp_w - fe_spx(vp, 28);
+        int bot_y   = mp_y + mp_h - fe_spx(vp, 14);
+
+        int f_hdr = fe_spx(vp, 16);
+        int f_med = fe_spx(vp, 13);
+        int f_sm  = fe_spx(vp, 11);
 
         if (st->gs != 4) {
-            fe_fill_rect(ren, inner_x, cur_y, inner_w, 92, 255, 255, 255, 224);
-            fe_draw_rect(ren, inner_x, cur_y, inner_w, 92, 150, 180, 210, 220);
-            psz_ui_draw_text(ren, inner_x + 14, cur_y + 18, tsc, 26, 36, 56, 255, "MULTI-PLAY RELAY");
-            psz_ui_draw_text(ren, inner_x + 14, cur_y + 52, 1, 56, 86, 122, 255, "USE MULTI-PLAY MODE TO FORM OR JOIN PARTIES.");
-            const PszHintItem hints[2] = { { back_ic, "BACK" }, { PSZ_PROMPT_SELECT, "DS VIEW" } };
-            fe_draw_hint_bar(ren, vp, prompts, plat, hints, 2);
+            int bh = fe_spx(vp, 86);
+            psz_fill_scanline_inset(ren, inner_x, cur_y, inner_w, bh, 4, 4);
+            psz_hd_draw_text(ren, inner_x + fe_spx(vp, 14), cur_y + fe_spx(vp, 16), f_hdr, 24, 42, 74, 255, "MULTI-PLAY RELAY");
+            psz_hd_draw_text(ren, inner_x + fe_spx(vp, 14), cur_y + fe_spx(vp, 48), f_med, 52, 82, 118, 255,
+                             "Use Multi-Play mode to host, join, or add friends.");
+            const PszHintItem hints[2] = { { back_ic, "Back" }, { PSZ_PROMPT_SELECT, "DS View" } };
+            fe_draw_psz_pill_hint_bar(ren, vp, prompts, plat, hints, 2);
             return 1;
         }
 
+        /* ---- Top Steel-Sapphire MY FRIEND CODE Banner (always visible in GS 4) ---- */
+        if (friends && friends->my_code[0]) {
+            char my_fmt[20];
+            psz_fc_format(friends->my_code, my_fmt);
+            int fc_h = fe_spx(vp, 44);
+            psz_fill_chamfer(ren, inner_x, cur_y, inner_w, fc_h, 5, 34, 58, 92, 244);
+            fe_fill_rect(ren, inner_x + 4, cur_y + 1, inner_w - 8, 2, 136, 186, 232, 160);
+            psz_draw_chamfer_border(ren, inner_x, cur_y, inner_w, fc_h, 5, 18, 34, 58, 245);
+            psz_hd_draw_text(ren, inner_x + fe_spx(vp, 12), cur_y + fe_spx(vp, 6), f_sm, 152, 206, 248, 255, "MY FRIEND CODE");
+            psz_hd_draw_text(ren, inner_x + fe_spx(vp, 12), cur_y + fe_spx(vp, 21), f_hdr, 255, 255, 255, 255, my_fmt);
+
+            int is_copied = (friends->toast_frames > 0 && strstr(friends->toast, "COPIED") != NULL);
+            const char *cp_lbl = is_copied ? "COPIED!" : (plat == PSZ_PROMPT_PLAT_KB ? "[C] COPY" : "[L] COPY");
+            int cp_w = psz_hd_text_width(f_sm, cp_lbl) + fe_spx(vp, 18);
+            int cp_h = fe_spx(vp, 24);
+            int cp_x = inner_x + inner_w - cp_w - fe_spx(vp, 10);
+            int cp_y = cur_y + (fc_h - cp_h) / 2;
+            psz_fill_chamfer(ren, cp_x, cp_y, cp_w, cp_h, 4,
+                             is_copied ? 44 : 244, is_copied ? 168 : 196, is_copied ? 96 : 42, 248);
+            psz_draw_chamfer_border(ren, cp_x, cp_y, cp_w, cp_h, 4, 24, 42, 70, 220);
+            psz_hd_draw_text(ren, cp_x + fe_spx(vp, 9), cp_y + (cp_h - f_sm) / 2, f_sm,
+                             is_copied ? 255 : 28, is_copied ? 255 : 38, is_copied ? 255 : 54, 255, cp_lbl);
+            cur_y += fc_h + fe_spx(vp, 10);
+        }
+
+        /* ==================== FRIEND ROSTER OVERLAY (panel_open 1..3) ==================== */
+        if (roster_open == 1) {
+            int unadded_idx = psz_friends_first_unadded_peer(friends);
+            int extra_rows = 1 + (unadded_idx >= 0 ? 1 : 0);
+            int row_h = fe_spx(vp, 46);
+            int row_gap = fe_spx(vp, 6);
+
+            /* Row 0: Add Friend by Code */
+            fe_draw_pill(ren, inner_x, cur_y, inner_w, row_h, friends->cursor == 0, tsc,
+                         "+ ADD FRIEND BY CODE", "12-DIGIT", "Type, paste (Cmd/Ctrl+V), or pick digits");
+            cur_y += row_h + row_gap;
+
+            /* Optional Row 1: 1-Click Add Recent/Current Party Member */
+            if (unadded_idx >= 0) {
+                char p_title[64], p_fmt[20];
+                const PszWsPeerMeta *pm = &friends->recent_peers[unadded_idx];
+                psz_fc_format(pm->fc, p_fmt);
+                snprintf(p_title, sizeof(p_title), "+ ADD PARTY PEER: %s", pm->name[0] ? pm->name : "Hunter");
+                fe_draw_pill(ren, inner_x, cur_y, inner_w, row_h, friends->cursor == 1, tsc,
+                             p_title, p_fmt, "Add player from your party to Friend Roster");
+                cur_y += row_h + row_gap;
+            }
+
+            /* Saved Friends List */
+            int toast_reserve = (friends->toast_frames > 0) ? fe_spx(vp, 34) : 0;
+            int avail_h = (bot_y - toast_reserve) - cur_y;
+            int f_row_h = fe_spx(vp, 44);
+            int max_vis = avail_h / (f_row_h + fe_spx(vp, 5));
+            if (max_vis < 1) max_vis = 1;
+            if (max_vis > 5) max_vis = 5;
+
+            if (friends->count <= 0) {
+                int eh = avail_h > fe_spx(vp, 80) ? fe_spx(vp, 86) : avail_h;
+                if (eh >= fe_spx(vp, 48)) {
+                    psz_fill_scanline_inset(ren, inner_x, cur_y, inner_w, eh, 4, 4);
+                    psz_hd_draw_text(ren, inner_x + fe_spx(vp, 14), cur_y + fe_spx(vp, 14), f_med, 30, 52, 84, 255,
+                                     "No friends registered yet.");
+                    psz_hd_draw_text(ren, inner_x + fe_spx(vp, 14), cur_y + fe_spx(vp, 40), f_sm, 68, 96, 128, 255,
+                                     "Share your Friend Code above or select + ADD FRIEND.");
+                }
+            } else {
+                int sel_fi = friends->cursor - extra_rows;
+                int scroll = 0;
+                if (sel_fi >= max_vis) scroll = sel_fi - max_vis + 1;
+                if (scroll > friends->count - max_vis) scroll = friends->count - max_vis;
+                if (scroll < 0) scroll = 0;
+
+                for (int vi = 0; vi < max_vis && (scroll + vi) < friends->count; vi++) {
+                    int fi = scroll + vi;
+                    const PszFriendEntry *fe_ent = &friends->entries[fi];
+                    int is_sel = (friends->cursor == extra_rows + fi);
+                    char fmt[20], badge[28];
+                    psz_fc_format(fe_ent->code, fmt);
+                    if (fe_ent->online) {
+                        snprintf(badge, sizeof(badge), "%s %d/4",
+                                 fe_ent->friends_only ? "JOIN (FRIENDS)" : "JOIN PARTY",
+                                 fe_ent->players > 0 ? fe_ent->players : 1);
+                    } else {
+                        snprintf(badge, sizeof(badge), "OFFLINE");
+                    }
+                    fe_draw_pill(ren, inner_x, cur_y, inner_w, f_row_h, is_sel, tsc,
+                                 fe_ent->name[0] ? fe_ent->name : "Friend", badge, fmt);
+                    if (fe_ent->online) {
+                        int dr = f_row_h - 14;
+                        if (dr < 10) dr = 10;
+                        int bw = (vp.h >= 720) ? 5 : 4;
+                        fe_fill_rect(ren, inner_x + 4, cur_y + (f_row_h - dr) / 2,
+                                     bw, dr, 38, 198, 96, 255);
+                    }
+                    cur_y += f_row_h + fe_spx(vp, 5);
+                }
+                if (friends->count > max_vis) {
+                    char sc_lbl[32];
+                    snprintf(sc_lbl, sizeof(sc_lbl), "Showing %d-%d of %d friends",
+                             scroll + 1, (scroll + max_vis < friends->count ? scroll + max_vis : friends->count),
+                             friends->count);
+                    psz_hd_draw_text(ren, inner_x + fe_spx(vp, 6), cur_y, f_sm, 44, 70, 104, 230, sc_lbl);
+                }
+            }
+
+            if (friends->toast_frames > 0 && friends->toast[0]) {
+                int th = fe_spx(vp, 28);
+                int ty = bot_y - th;
+                psz_fill_chamfer(ren, inner_x, ty, inner_w, th, 4, 34, 128, 76, 240);
+                psz_draw_chamfer_border(ren, inner_x, ty, inner_w, th, 4, 18, 74, 44, 240);
+                psz_hd_draw_text(ren, inner_x + fe_spx(vp, 12), ty + (th - f_sm) / 2, f_sm, 255, 255, 255, 255, friends->toast);
+            }
+
+            const PszHintItem hints[4] = {
+                { ok_ic, "Join / Add" },
+                { PSZ_PROMPT_NORTH, "Remove" },
+                { PSZ_PROMPT_L, "Copy Code" },
+                { back_ic, "Close" }
+            };
+            fe_draw_psz_pill_hint_bar(ren, vp, prompts, plat, hints, 4);
+            return 1;
+        }
+
+        if (roster_open == 2) {
+            /* Mode 2: Add Friend by 12-Digit Code (Keyboard / Paste / Gamepad) */
+            char partial[20];
+            psz_fc_format_partial(friends->input_digits, friends->input_len, partial);
+
+            int box_h = fe_spx(vp, 126);
+            psz_fill_scanline_inset(ren, inner_x, cur_y, inner_w, box_h, 4, 4);
+            int pad = fe_spx(vp, 14);
+            psz_hd_draw_text(ren, inner_x + pad, cur_y + fe_spx(vp, 10), f_sm, 44, 72, 108, 255,
+                             "ENTER 12-DIGIT FRIEND CODE");
+
+            int code_box_y = cur_y + fe_spx(vp, 28);
+            int code_box_h = fe_spx(vp, 42);
+            psz_fill_chamfer(ren, inner_x + pad, code_box_y, inner_w - pad * 2, code_box_h, 5,
+                             friends->input_focus == 0 ? 34 : 52,
+                             friends->input_focus == 0 ? 58 : 74,
+                             friends->input_focus == 0 ? 94 : 104, 246);
+            psz_draw_chamfer_border(ren, inner_x + pad, code_box_y, inner_w - pad * 2, code_box_h, 5,
+                                    friends->input_focus == 0 ? 248 : 112,
+                                    friends->input_focus == 0 ? 196 : 148,
+                                    friends->input_focus == 0 ? 36 : 186, 255);
+            int f_big = fe_spx(vp, 20);
+            psz_hd_draw_text(ren, inner_x + pad + fe_spx(vp, 14), code_box_y + (code_box_h - f_big) / 2,
+                             f_big, 255, 255, 255, 255, partial);
+            if (friends->input_len < 12) {
+                char dig_hint[32];
+                snprintf(dig_hint, sizeof(dig_hint), "DIGIT: < %d >", friends->pad_digit);
+                int dw = psz_hd_text_width(f_sm, dig_hint);
+                psz_hd_draw_text(ren, inner_x + inner_w - pad - dw - fe_spx(vp, 10),
+                                 code_box_y + (code_box_h - f_sm) / 2, f_sm, 255, 218, 92, 255, dig_hint);
+            } else {
+                const char *rdy = "READY!";
+                int rw = psz_hd_text_width(f_sm, rdy);
+                psz_hd_draw_text(ren, inner_x + inner_w - pad - rw - fe_spx(vp, 12),
+                                 code_box_y + (code_box_h - f_sm) / 2, f_sm, 106, 238, 146, 255, rdy);
+            }
+
+            /* Optional Nickname display */
+            char nline[64];
+            snprintf(nline, sizeof(nline), "NICKNAME: %s%s",
+                     friends->input_name[0] ? friends->input_name : "(auto from online host)",
+                     (friends->input_focus == 1 && ((st->frame_tick / 20) & 1)) ? "_" : "");
+            psz_hd_draw_text(ren, inner_x + pad, cur_y + fe_spx(vp, 80), f_med,
+                             friends->input_focus == 1 ? 196 : 36,
+                             friends->input_focus == 1 ? 104 : 62,
+                             friends->input_focus == 1 ? 12 : 98, 255, nline);
+            psz_hd_draw_text(ren, inner_x + pad, cur_y + fe_spx(vp, 102), f_sm, 72, 100, 134, 255,
+                             plat == PSZ_PROMPT_PLAT_KB
+                             ? "Type 0-9, Cmd/Ctrl+V Paste, Tab Nickname, Enter Register"
+                             : "Up/Down: Pick Digit  Confirm: Next/Add  L: Paste Clipboard");
+            cur_y += box_h + fe_spx(vp, 12);
+
+            int ph = fe_spx(vp, 44);
+            fe_draw_pill(ren, inner_x, cur_y, inner_w, ph, friends->input_len == 12, tsc,
+                         "REGISTER FRIEND", friends->input_len == 12 ? "READY" : "NEED 12 DIGITS", NULL);
+            cur_y += ph + fe_spx(vp, 8);
+            fe_draw_pill(ren, inner_x, cur_y, inner_w, ph, 0, tsc,
+                         "PASTE CODE FROM CLIPBOARD", plat == PSZ_PROMPT_PLAT_KB ? "CMD/CTRL+V" : "[L]",
+                         "Reads 12 digits from clipboard (even with name/dashes)");
+
+            if (friends->toast_frames > 0 && friends->toast[0]) {
+                int th = fe_spx(vp, 28);
+                int ty = bot_y - th;
+                psz_fill_chamfer(ren, inner_x, ty, inner_w, th, 4, 178, 66, 44, 240);
+                psz_draw_chamfer_border(ren, inner_x, ty, inner_w, th, 4, 96, 32, 22, 240);
+                psz_hd_draw_text(ren, inner_x + fe_spx(vp, 12), ty + (th - f_sm) / 2, f_sm, 255, 255, 255, 255, friends->toast);
+            }
+
+            const PszHintItem hints[4] = {
+                { ok_ic, friends->input_len == 12 ? "Register" : "Add Digit" },
+                { PSZ_PROMPT_L, "Paste" },
+                { PSZ_PROMPT_NORTH, "Erase" },
+                { back_ic, "Cancel" }
+            };
+            fe_draw_psz_pill_hint_bar(ren, vp, prompts, plat, hints, 4);
+            return 1;
+        }
+
+        if (roster_open == 3) {
+            /* Mode 3: Remove Friend Confirmation */
+            int ri = friends->remove_idx;
+            const char *rname = (ri >= 0 && ri < friends->count && friends->entries[ri].name[0])
+                                ? friends->entries[ri].name : "Friend";
+            char rfmt[20], qbuf[96];
+            psz_fc_format((ri >= 0 && ri < friends->count) ? friends->entries[ri].code : "", rfmt);
+            snprintf(qbuf, sizeof(qbuf), "Remove %s (%s)?", rname, rfmt);
+
+            int bh = fe_spx(vp, 86);
+            psz_fill_scanline_inset(ren, inner_x, cur_y, inner_w, bh, 4, 4);
+            psz_hd_draw_text(ren, inner_x + fe_spx(vp, 14), cur_y + fe_spx(vp, 16), f_hdr, 168, 42, 32, 255, qbuf);
+            psz_hd_draw_text(ren, inner_x + fe_spx(vp, 14), cur_y + fe_spx(vp, 48), f_sm, 64, 92, 126, 255,
+                             "You can always re-add their Friend Code later.");
+            cur_y += bh + fe_spx(vp, 14);
+
+            int ph = fe_spx(vp, 46);
+            fe_draw_pill(ren, inner_x, cur_y, inner_w, ph, friends->remove_confirm == 0, tsc, "NO - KEEP FRIEND", NULL, NULL);
+            cur_y += ph + fe_spx(vp, 8);
+            fe_draw_pill(ren, inner_x, cur_y, inner_w, ph, friends->remove_confirm != 0, tsc, "YES - REMOVE FRIEND", NULL, NULL);
+
+            const PszHintItem hints[2] = { { ok_ic, "Confirm" }, { back_ic, "Cancel" } };
+            fe_draw_psz_pill_hint_bar(ren, vp, prompts, plat, hints, 2);
+            return 1;
+        }
+
+        /* ==================== STANDARD MULTI-PLAY LOBBY STATES (lstate 0..5) ==================== */
         if (lstate == 0) {
-            /* Step 0: Form Party / Join Party */
-            fe_draw_pill(ren, inner_x, cur_y, inner_w, 58, st->cursor == 0, tsc,
-                         "FORM PARTY", "HOST", "OPEN A NEW MULTI-PLAY ROOM (UP TO 4 PLAYERS)");
-            cur_y += 68;
-            fe_draw_pill(ren, inner_x, cur_y, inner_w, 58, st->cursor != 0, tsc,
-                         "JOIN PARTY", "SEARCH", "BROWSE AND JOIN OPEN ROOMS ON THE RELAY");
-            cur_y += 74;
+            int row = friends ? friends->lobby_row : st->cursor;
+            int f_only = friends ? friends->host_friends_only : 0;
+            int f_cnt = friends ? friends->count : 0;
+            int online_cnt = 0;
+            if (friends) {
+                for (int i = 0; i < friends->count; i++) if (friends->entries[i].online) online_cnt++;
+            }
+            int ph = fe_spx(vp, 56);
+            int pgap = fe_spx(vp, 8);
+
+            fe_draw_pill(ren, inner_x, cur_y, inner_w, ph, row == 0, tsc,
+                         "FORM PARTY", f_only ? "< FRIENDS ONLY >" : "< PUBLIC >",
+                         f_only ? "Private room - only friends with your code can join"
+                                : "Open room (Left/Right toggles Friends Only)");
+            cur_y += ph + pgap;
+
+            fe_draw_pill(ren, inner_x, cur_y, inner_w, ph, row == 1, tsc,
+                         "JOIN PARTY", "BROWSE", "Browse open rooms (friends' parties shown first)");
+            cur_y += ph + pgap;
+
+            char fr_badge[28];
+            if (online_cnt > 0) snprintf(fr_badge, sizeof(fr_badge), "%d HOSTING!", online_cnt);
+            else snprintf(fr_badge, sizeof(fr_badge), "%d SAVED", f_cnt);
+            fe_draw_pill(ren, inner_x, cur_y, inner_w, ph, row == 2, tsc,
+                         "FRIEND ROSTER", fr_badge, "Add Friend Codes & directly join friends' parties");
+            cur_y += ph + fe_spx(vp, 10);
         } else if (lstate == 1) {
             /* Step 1: Hosting Party */
-            char sbuf[64];
-            snprintf(sbuf, sizeof(sbuf), "ROOM OPEN  |  PLAYERS: %d / 4", peers);
-            fe_fill_rect(ren, inner_x, cur_y, inner_w, 86, 255, 255, 255, 228);
-            fe_draw_rect(ren, inner_x, cur_y, inner_w, 86, 150, 180, 210, 220);
-            psz_ui_draw_text(ren, inner_x + 14, cur_y + 16, tsc, 20, 48, 92, 255, sbuf);
-            psz_ui_draw_text(ren, inner_x + 14, cur_y + 50, 1, 56, 86, 122, 255,
-                             peers >= 2 ? "PARTY READY! CONFIRM TO LOCK ENTRY."
-                                        : "WAITING FOR OTHER HUNTERS TO JOIN...");
-            cur_y += 98;
+            int f_only = friends ? friends->host_friends_only : 0;
+            char sbuf[80];
+            snprintf(sbuf, sizeof(sbuf), "ROOM OPEN (%s)  |  %d / 4 HUNTERS",
+                     f_only ? "FRIENDS ONLY" : "PUBLIC", peers);
+            int bh = fe_spx(vp, 78);
+            psz_fill_scanline_inset(ren, inner_x, cur_y, inner_w, bh, 4, 4);
+            psz_hd_draw_text(ren, inner_x + fe_spx(vp, 14), cur_y + fe_spx(vp, 14), f_hdr, 22, 54, 102, 255, sbuf);
+            psz_hd_draw_text(ren, inner_x + fe_spx(vp, 14), cur_y + fe_spx(vp, 44), f_med, 52, 84, 120, 255,
+                             peers >= 2 ? "Party ready! Press Confirm to lock entry."
+                                        : (f_only ? "Share your Friend Code above so friends can join!"
+                                                  : "Waiting for other hunters to join..."));
+            cur_y += bh + fe_spx(vp, 10);
             if (peers >= 2) {
-                fe_draw_pill(ren, inner_x, cur_y, inner_w, 50, 1, tsc,
-                             "LOCK PARTY & PREPARE", "READY", "PRESS CONFIRM TO PROCEED");
-                cur_y += 62;
+                fe_draw_pill(ren, inner_x, cur_y, inner_w, fe_spx(vp, 48), 1, tsc,
+                             "LOCK PARTY & PREPARE", "READY", "Press Confirm to proceed");
+                cur_y += fe_spx(vp, 56);
+            }
+            if (friends && psz_friends_first_unadded_peer(friends) >= 0) {
+                const PszWsPeerMeta *pm = &friends->recent_peers[psz_friends_first_unadded_peer(friends)];
+                char abuf[72];
+                snprintf(abuf, sizeof(abuf), "Press %s to add %s as Friend",
+                         plat == PSZ_PROMPT_PLAT_KB ? "[F]" : "[Y / Top]", pm->name[0] ? pm->name : "Hunter");
+                psz_hd_draw_text(ren, inner_x + fe_spx(vp, 8), cur_y, f_sm, 24, 118, 68, 255, abuf);
+                cur_y += fe_spx(vp, 20);
             }
         } else if (lstate == 2) {
             /* Step 2: Scanning / Room List */
             int rcnt = st->item_count;
+            PszWsRoomMeta meta[4];
+            int mcnt = psz_ws_get_scanned_rooms(meta, 4);
             if (rcnt <= 0) {
                 const char *dots = ((st->frame_tick / 18) % 4 == 0) ? "" :
                                    ((st->frame_tick / 18) % 4 == 1) ? "." :
                                    ((st->frame_tick / 18) % 4 == 2) ? ".." : "...";
                 char sbuf[64];
                 snprintf(sbuf, sizeof(sbuf), "SCANNING FOR OPEN PARTIES%s", dots);
-                fe_fill_rect(ren, inner_x, cur_y, inner_w, 86, 255, 255, 255, 228);
-                fe_draw_rect(ren, inner_x, cur_y, inner_w, 86, 150, 180, 210, 220);
-                psz_ui_draw_text(ren, inner_x + 14, cur_y + 18, tsc, 20, 48, 92, 255, sbuf);
-                psz_ui_draw_text(ren, inner_x + 14, cur_y + 52, 1, 56, 86, 122, 255,
-                                 "OPEN ROOMS ON THE RELAY APPEAR HERE AUTOMATICALLY.");
-                cur_y += 98;
+                int bh = fe_spx(vp, 82);
+                psz_fill_scanline_inset(ren, inner_x, cur_y, inner_w, bh, 4, 4);
+                psz_hd_draw_text(ren, inner_x + fe_spx(vp, 14), cur_y + fe_spx(vp, 16), f_hdr, 22, 54, 102, 255, sbuf);
+                psz_hd_draw_text(ren, inner_x + fe_spx(vp, 14), cur_y + fe_spx(vp, 48), f_med, 52, 84, 120, 255,
+                                 "Public rooms and friends' parties appear here live.");
+                cur_y += bh + fe_spx(vp, 10);
             } else {
+                int rh = fe_spx(vp, 48);
                 for (int i = 0; i < rcnt && i < 4; i++) {
                     const char *rname = (i < 3) ? st->party[i].name : st->target_name;
-                    char row_lbl[48];
-                    snprintf(row_lbl, sizeof(row_lbl), "%d. %s", i + 1, (rname && rname[0]) ? rname : "OPEN PARTY");
-                    fe_draw_pill(ren, inner_x, cur_y, inner_w, 46, st->cursor == i, tsc,
-                                 row_lbl, "JOIN", NULL);
-                    cur_y += 52;
+                    if (i < mcnt && meta[i].host_name[0]) rname = meta[i].host_name;
+                    char row_lbl[64], badge[32], sub_lbl[48];
+                    snprintf(row_lbl, sizeof(row_lbl), "%d. %s", i + 1, (rname && rname[0]) ? rname : "Open Party");
+                    sub_lbl[0] = '\0';
+                    if (i < mcnt && meta[i].is_friend) {
+                        snprintf(badge, sizeof(badge), "FRIEND %d/4", meta[i].players > 0 ? meta[i].players : 1);
+                        if (meta[i].host_code[0]) {
+                            char fmt[20];
+                            psz_fc_format(meta[i].host_code, fmt);
+                            snprintf(sub_lbl, sizeof(sub_lbl), "%s%s", fmt,
+                                     meta[i].friends_only ? "  |  Friends Only" : "  |  Public");
+                        }
+                    } else if (i < mcnt && meta[i].players > 0) {
+                        snprintf(badge, sizeof(badge), "JOIN %d/4", meta[i].players);
+                    } else {
+                        snprintf(badge, sizeof(badge), "JOIN");
+                    }
+                    fe_draw_pill(ren, inner_x, cur_y, inner_w, rh, st->cursor == i, tsc,
+                                 row_lbl, badge, sub_lbl[0] ? sub_lbl : NULL);
+                    cur_y += rh + fe_spx(vp, 6);
                 }
             }
         } else if (lstate == 3) {
             /* Step 3: Joined Room (Guest) */
             char sbuf[64];
-            snprintf(sbuf, sizeof(sbuf), "JOINED PARTY  |  PLAYERS: %d / 4", peers);
-            fe_fill_rect(ren, inner_x, cur_y, inner_w, 86, 255, 255, 255, 228);
-            fe_draw_rect(ren, inner_x, cur_y, inner_w, 86, 150, 180, 210, 220);
-            psz_ui_draw_text(ren, inner_x + 14, cur_y + 16, tsc, 20, 48, 92, 255, sbuf);
-            psz_ui_draw_text(ren, inner_x + 14, cur_y + 50, 1, 56, 86, 122, 255,
-                             "WAITING FOR THE PARTY LEADER TO LOCK ENTRY...");
-            cur_y += 98;
+            snprintf(sbuf, sizeof(sbuf), "JOINED PARTY  |  %d / 4 HUNTERS", peers);
+            int bh = fe_spx(vp, 82);
+            psz_fill_scanline_inset(ren, inner_x, cur_y, inner_w, bh, 4, 4);
+            psz_hd_draw_text(ren, inner_x + fe_spx(vp, 14), cur_y + fe_spx(vp, 16), f_hdr, 22, 54, 102, 255, sbuf);
+            psz_hd_draw_text(ren, inner_x + fe_spx(vp, 14), cur_y + fe_spx(vp, 48), f_med, 52, 84, 120, 255,
+                             "Waiting for the party leader to lock entry...");
+            cur_y += bh + fe_spx(vp, 10);
+            if (friends && psz_friends_first_unadded_peer(friends) >= 0) {
+                const PszWsPeerMeta *pm = &friends->recent_peers[psz_friends_first_unadded_peer(friends)];
+                char abuf[72];
+                snprintf(abuf, sizeof(abuf), "Press %s to add %s as Friend",
+                         plat == PSZ_PROMPT_PLAT_KB ? "[F]" : "[Y / Top]", pm->name[0] ? pm->name : "Host");
+                psz_hd_draw_text(ren, inner_x + fe_spx(vp, 8), cur_y, f_sm, 24, 118, 68, 255, abuf);
+                cur_y += fe_spx(vp, 20);
+            }
         } else if (lstate == 4) {
             /* Step 4: Party Locked / Ready to Depart */
             char sbuf[64];
             snprintf(sbuf, sizeof(sbuf), "PARTY LOCKED  |  %d / 4 HUNTERS", peers);
-            fe_fill_rect(ren, inner_x, cur_y, inner_w, 78, 255, 255, 255, 228);
-            fe_draw_rect(ren, inner_x, cur_y, inner_w, 78, 150, 180, 210, 220);
-            psz_ui_draw_text(ren, inner_x + 14, cur_y + 14, tsc, 20, 48, 92, 255, sbuf);
-            psz_ui_draw_text(ren, inner_x + 14, cur_y + 46, 1, 56, 86, 122, 255,
-                             (rstat == 2) ? "DEPARTING TO DAIRON CITY..."
-                                          : (lmode == 0 ? "PRESS CONFIRM TO DEPART TO DAIRON CITY!"
-                                                        : "WAITING FOR LEADER TO DEPART..."));
-            cur_y += 90;
+            int bh = fe_spx(vp, 78);
+            psz_fill_scanline_inset(ren, inner_x, cur_y, inner_w, bh, 4, 4);
+            psz_hd_draw_text(ren, inner_x + fe_spx(vp, 14), cur_y + fe_spx(vp, 14), f_hdr, 22, 54, 102, 255, sbuf);
+            psz_hd_draw_text(ren, inner_x + fe_spx(vp, 14), cur_y + fe_spx(vp, 46), f_med, 52, 84, 120, 255,
+                             (rstat == 2) ? "Departing to Dairon City..."
+                                          : (lmode == 0 ? "Press Confirm to depart to Dairon City!"
+                                                        : "Waiting for leader to depart..."));
+            cur_y += bh + fe_spx(vp, 10);
             if (lmode == 0 && rstat != 2 && peers >= 2) {
-                fe_draw_pill(ren, inner_x, cur_y, inner_w, 50, 1, tsc,
+                fe_draw_pill(ren, inner_x, cur_y, inner_w, fe_spx(vp, 48), 1, tsc,
                              "DEPART TO DAIRON CITY", "GO!", NULL);
-                cur_y += 62;
+                cur_y += fe_spx(vp, 56);
             }
         } else {
             /* Step 5: Disconnected */
-            fe_fill_rect(ren, inner_x, cur_y, inner_w, 72, 255, 244, 240, 234);
-            fe_draw_rect(ren, inner_x, cur_y, inner_w, 72, 208, 96, 72, 230);
-            psz_ui_draw_text(ren, inner_x + 14, cur_y + 16, tsc, 178, 42, 32, 255, "CONNECTION LOST");
-            psz_ui_draw_text(ren, inner_x + 14, cur_y + 44, 1, 96, 48, 40, 255, "THE MULTI-PLAY SESSION ENDED.");
-            cur_y += 84;
-            fe_draw_pill(ren, inner_x, cur_y, inner_w, 46, 1, tsc, "RETURN TO LOBBY MENU", NULL, NULL);
-            cur_y += 56;
+            int bh = fe_spx(vp, 74);
+            psz_fill_chamfer(ren, inner_x, cur_y, inner_w, bh, 5, 255, 242, 238, 240);
+            psz_draw_chamfer_border(ren, inner_x, cur_y, inner_w, bh, 5, 204, 88, 66, 235);
+            psz_hd_draw_text(ren, inner_x + fe_spx(vp, 14), cur_y + fe_spx(vp, 14), f_hdr, 178, 42, 32, 255, "CONNECTION LOST");
+            psz_hd_draw_text(ren, inner_x + fe_spx(vp, 14), cur_y + fe_spx(vp, 44), f_med, 102, 48, 40, 255, "The Multi-Play session ended.");
+            cur_y += bh + fe_spx(vp, 12);
+            fe_draw_pill(ren, inner_x, cur_y, inner_w, fe_spx(vp, 46), 1, tsc, "RETURN TO LOBBY MENU", NULL, NULL);
+            cur_y += fe_spx(vp, 54);
         }
 
-        /* Active Hunter summary footer inside the glass card */
-        if (st->active_slot >= 0 && st->active_slot < 3 && st->slots[st->active_slot].occupied) {
-            const PszFrontendSlot *sl = &st->slots[st->active_slot];
-            int fy = card_y + card_h - 60;
-            if (fy > cur_y) {
-                char cbuf[64], sbuf[64];
-                snprintf(cbuf, sizeof(cbuf), "%s   (%s)", sl->name[0] ? sl->name : "HUNTER", psz_class_name_safe(sl->class_id));
-                snprintf(sbuf, sizeof(sbuf), "LV.%d   |   %d MESETA", sl->level > 0 ? sl->level : 1, sl->meseta);
-                fe_fill_rect(ren, inner_x, fy, inner_w, 46, 255, 255, 255, 204);
-                fe_draw_rect(ren, inner_x, fy, inner_w, 46, 150, 180, 210, 210);
-                psz_ui_draw_text(ren, inner_x + 12, fy + 8, 1, 26, 36, 56, 255, cbuf);
-                psz_ui_draw_text(ren, inner_x + 12, fy + 26, 1, 56, 86, 122, 255, sbuf);
+        if (friends && friends->toast_frames > 0 && friends->toast[0]) {
+            int th = fe_spx(vp, 26);
+            int ty = cur_y;
+            if (ty + th < bot_y - fe_spx(vp, 52)) {
+                psz_fill_chamfer(ren, inner_x, ty, inner_w, th, 4, 34, 128, 76, 240);
+                psz_draw_chamfer_border(ren, inner_x, ty, inner_w, th, 4, 18, 74, 44, 240);
+                psz_hd_draw_text(ren, inner_x + fe_spx(vp, 12), ty + (th - f_sm) / 2, f_sm, 255, 255, 255, 255, friends->toast);
+                cur_y += th + fe_spx(vp, 8);
             }
         }
 
-        const PszHintItem hints[3] = {
-            { ok_ic, "SELECT" },
-            { back_ic, "BACK" },
-            { PSZ_PROMPT_SELECT, "PICTOCHAT / DS VIEW" }
-        };
-        fe_draw_hint_bar(ren, vp, prompts, plat, hints, 3);
+        /* Active Hunter steel-sapphire footer inside the card */
+        if (st->active_slot >= 0 && st->active_slot < 3 && st->slots[st->active_slot].occupied) {
+            const PszFrontendSlot *sl = &st->slots[st->active_slot];
+            int fh = fe_spx(vp, 46);
+            int fy = bot_y - fh;
+            if (fy >= cur_y) {
+                char cbuf[64], sbuf[64], mbuf[24];
+                psz_fmt_commas(mbuf, sizeof(mbuf), sl->meseta);
+                snprintf(cbuf, sizeof(cbuf), "%s   (%s)", sl->name[0] ? sl->name : "Hunter", psz_class_name_safe(sl->class_id));
+                snprintf(sbuf, sizeof(sbuf), "Lv %d  |  %s Meseta", sl->level > 0 ? sl->level : 1, mbuf);
+                psz_fill_chamfer(ren, inner_x, fy, inner_w, fh, 5, 34, 58, 92, 236);
+                psz_draw_chamfer_border(ren, inner_x, fy, inner_w, fh, 5, 18, 34, 58, 240);
+                psz_hd_draw_text(ren, inner_x + fe_spx(vp, 12), fy + fe_spx(vp, 6), f_med, 255, 255, 255, 255, cbuf);
+                psz_hd_draw_text(ren, inner_x + fe_spx(vp, 12), fy + fe_spx(vp, 25), f_sm, 168, 214, 248, 255, sbuf);
+            }
+        }
+
+        if (lstate == 0) {
+            const PszHintItem hints[4] = {
+                { ok_ic, "Select" },
+                { PSZ_PROMPT_L, "Copy Code" },
+                { PSZ_PROMPT_NORTH, "Friends" },
+                { back_ic, "Back" }
+            };
+            fe_draw_psz_pill_hint_bar(ren, vp, prompts, plat, hints, 4);
+        } else {
+            const PszHintItem hints[3] = {
+                { ok_ic, "Select" },
+                { back_ic, "Back" },
+                { PSZ_PROMPT_SELECT, "DS View" }
+            };
+            fe_draw_psz_pill_hint_bar(ren, vp, prompts, plat, hints, 3);
+        }
         return 1;
     }
 
@@ -1368,8 +1775,10 @@ static void psz_draw_chamfer_border(SDL_Renderer *ren, int x, int y, int w, int 
     SDL_RenderDrawLines(ren, pts, 9);
 }
 
-/* Authentic PSZ light icy-blue chamfered window frame (SVG 9-slice skin with scanlines!) */
+/* Authentic PSZ metallic sky-blue chamfered window frame with crisp white scanlined inset
+ * (uses compiled-in SVG 9-slice desc_box_9slice.svg so every card matches PSZ's exact skin!) */
 static void psz_draw_glass_panel(SDL_Renderer *ren, int x, int y, int w, int h, int cut) {
+    if (w < 16 || h < 16) return;
     PszUiSkin *sk = psz_ui_skin_get(ren);
     if (sk && sk->desc_box && w >= 48 && h >= 40) {
         int m = (cut >= 9) ? 20 : 14;
@@ -1379,11 +1788,40 @@ static void psz_draw_glass_panel(SDL_Renderer *ren, int x, int y, int w, int h, 
                              x, y, w, h, m, m, m, m);
         return;
     }
-    psz_fill_chamfer(ren, x + 3, y + 4, w, h, cut, 10, 18, 34, 92);
-    psz_fill_chamfer(ren, x, y, w, h, cut, 162, 198, 230, 238);
-    psz_draw_chamfer_border(ren, x, y, w, h, cut, 48, 66, 94, 255);
-    if (w > 4 && h > 4) {
-        psz_draw_chamfer_border(ren, x + 1, y + 1, w - 2, h - 2, cut > 1 ? cut - 1 : 0, 236, 246, 255, 240);
+    if (cut < 4) cut = 4;
+    psz_fill_chamfer(ren, x + 3, y + 4, w, h, cut, 12, 22, 38, 86);
+    psz_fill_chamfer(ren, x, y, w, h, cut, 26, 38, 56, 255);
+    psz_fill_chamfer(ren, x + 2, y + 2, w - 4, h - 4, cut > 2 ? cut - 2 : 1, 255, 255, 255, 236);
+    psz_fill_chamfer(ren, x + 4, y + 4, w - 8, h - 8, cut > 4 ? cut - 4 : 1, 152, 190, 226, 246);
+    psz_fill_scanline_inset(ren, x + 8, y + 8, w - 16, h - 16, cut > 5 ? cut - 4 : 2, cut > 5 ? cut - 4 : 2);
+}
+
+/* Unified airy PSZ tab bar (golden-amber active pill + royal-blue inactive labels — Mags/Items/Shops!) */
+static void psz_draw_tab_bar(SDL_Renderer *ren, int x, int y, int w, int h,
+                             const char *const *labels, int count, int active) {
+    if (!ren || !labels || count <= 0 || w < 24 || h < 14) return;
+    int gap = 6;
+    int tw = (w - gap * (count - 1)) / count;
+    int tpx = (h * 62) / 100;
+    if (tpx < 11) tpx = 11;
+    for (int ti = 0; ti < count; ti++) {
+        int lw_t = psz_hd_text_width(tpx, labels[ti]);
+        while (lw_t > tw - 8 && tpx > 10) {
+            tpx--;
+            lw_t = psz_hd_text_width(tpx, labels[ti]);
+        }
+    }
+    for (int ti = 0; ti < count; ti++) {
+        int tx = x + ti * (tw + gap);
+        int act = (ti == active);
+        if (act) {
+            fe_fill_rect(ren, tx, y, tw, h, 244, 190, 32, 255);
+            fe_fill_rect(ren, tx + 1, y + 1, tw - 2, h / 2, 255, 224, 96, 175);
+            fe_draw_rect(ren, tx, y, tw, h, 186, 120, 14, 255);
+        }
+        int lw_t = psz_hd_text_width(tpx, labels[ti]);
+        psz_hd_draw_text(ren, tx + (tw - lw_t) / 2, y + (h - tpx) / 2, tpx,
+                         act ? 20 : 28, act ? 22 : 90, act ? 30 : 178, 255, labels[ti]);
     }
 }
 
@@ -1586,28 +2024,34 @@ static void psz_draw_start_close_tab(SDL_Renderer *ren, SDL_Rect vp) {
     psz_hd_draw_text(ren, bx + bw + 8, y + (th - px_h) / 2, px_h, 18, 26, 40, 255, "Close");
 }
 
-/* Slim dark translucent bottom controller prompt bar with crisp mixed-case HD labels */
+/* Unified frosted icy-blue PSZ bottom prompt bar (identical style across every menu & screen!) */
 static void psz_draw_floating_prompt_bar(SDL_Renderer *ren, SDL_Rect vp, SDL_Texture *prompts[4][8],
                                          int plat, const PszHintItem *items, int count) {
-    int ic = fe_spx(vp, 16);
-    int px_h = fe_spx(vp, 14);
-    int bar_h = ic + fe_spx(vp, 8);
-    int pad_x = fe_spx(vp, 14);
-    int gap = fe_spx(vp, 14);
+    int ic = fe_spx(vp, 17);
+    int px_h = fe_spx(vp, 13);
+    int bar_h = ic + fe_spx(vp, 10);
+    int pad_x = fe_spx(vp, 18);
+    int gap = fe_spx(vp, 16);
     int ic_gap = fe_spx(vp, 5);
     int total_w = pad_x * 2;
     for (int i = 0; i < count; i++) {
-        total_w += ic + ic_gap + psz_hd_text_width(px_h, items[i].label);
+        if (items[i].icon >= 0 && items[i].icon < 8) total_w += ic + ic_gap;
+        total_w += psz_hd_text_width(px_h, items[i].label);
         if (i + 1 < count) total_w += gap;
     }
     int bar_w = total_w;
     if (bar_w > vp.w - 24) bar_w = vp.w - 24;
     int bx = vp.x + (vp.w - bar_w) / 2;
-    int by = vp.y + vp.h - bar_h - fe_vh(vp, 3);
-    int cut = 4;
+    int by = vp.y + vp.h - bar_h - fe_vh(vp, 6);
+    int cut = bar_h / 2 - 2;
+    if (cut > fe_spx(vp, 9)) cut = fe_spx(vp, 9);
 
-    psz_fill_chamfer(ren, bx, by, bar_w, bar_h, cut, 10, 14, 22, 210);
-    psz_draw_chamfer_border(ren, bx, by, bar_w, bar_h, cut, 76, 98, 128, 170);
+    /* Authentic PSZ metallic sky-blue chamfered prompt bar + crisp white scanlined center */
+    psz_fill_chamfer(ren, bx + 2, by + 3, bar_w, bar_h, cut, 12, 22, 38, 86);
+    psz_fill_chamfer(ren, bx, by, bar_w, bar_h, cut, 26, 38, 56, 255);
+    psz_fill_chamfer(ren, bx + 2, by + 2, bar_w - 4, bar_h - 4, cut > 2 ? cut - 2 : 1, 255, 255, 255, 236);
+    psz_fill_chamfer(ren, bx + 3, by + 3, bar_w - 6, bar_h - 6, cut > 3 ? cut - 3 : 1, 152, 190, 226, 245);
+    psz_fill_scanline_inset(ren, bx + 6, by + 4, bar_w - 12, bar_h - 8, cut > 5 ? cut - 4 : 2, cut > 5 ? cut - 4 : 2);
 
     int cx = bx + pad_x;
     int cy = by + (bar_h - ic) / 2;
@@ -1616,9 +2060,9 @@ static void psz_draw_floating_prompt_bar(SDL_Renderer *ren, SDL_Rect vp, SDL_Tex
         if (cx + ic > bx + bar_w - pad_x) break;
         if (items[i].icon >= 0 && items[i].icon < 8) {
             psz_draw_prompt_icon(ren, prompts, plat, items[i].icon, cx, cy, ic);
+            cx += ic + ic_gap;
         }
-        cx += ic + ic_gap;
-        psz_hd_draw_text(ren, cx, ty, px_h, 242, 246, 255, 255, items[i].label);
+        psz_hd_draw_text(ren, cx, ty, px_h, 20, 30, 48, 255, items[i].label);
         cx += psz_hd_text_width(px_h, items[i].label) + gap;
     }
 }
@@ -1746,14 +2190,16 @@ static void psz_draw_desktop_status_card(SDL_Renderer *ren, SDL_Rect vp, const P
     psz_draw_slanted_bar(ren, gx, bar1_y, gw, bar_h, pp_pct, 108, 206, 250, 255);
 }
 
-/* Authentic PSZ Asymmetric Bottom-Right Status Panel (SVG stepped bottom notch + ◄ [L] 1/4 [R] ►!) */
-static void psz_draw_desktop_info_panel(SDL_Renderer *ren, SDL_Rect vp, const PszFrontendUiState *fe,
+/* Authentic PSZ Asymmetric Bottom-Stepped Status Panel (compiled-in status_panel.svg skin
+ * with live controller-matched [L] 1/4 [R] pager + comma-formatted Exp & Meseta!) */
+static void psz_draw_desktop_info_panel(SDL_Renderer *ren, SDL_Rect vp, SDL_Texture *prompts[4][8],
+                                        int plat, const PszFrontendUiState *fe,
                                         int info_page, int compact, int res_scale, int fps_mode,
                                         int confirm_south, const char *gpu_tag) {
     int w = fe_vw(vp, compact == 2 ? 316 : (compact ? 268 : 374));
     int h = fe_vh(vp, compact == 2 ? 226 : (compact ? 228 : 246));
     int x = vp.x + vp.w - w - fe_vw(vp, 10);
-    int y = vp.y + vp.h - h - fe_vh(vp, 26);
+    int y = vp.y + vp.h - h - fe_vh(vp, 38);
 
     SDL_SetRenderDrawBlendMode(ren, SDL_BLENDMODE_BLEND);
     PszUiSkin *sk = psz_ui_skin_get(ren);
@@ -1764,7 +2210,7 @@ static void psz_draw_desktop_info_panel(SDL_Renderer *ren, SDL_Rect vp, const Ps
         psz_draw_glass_panel(ren, x, y, w, h, 10);
     }
 
-    /* Authentic Concept header controls: ◄ [L] 1/4 [R] ► */
+    /* Authentic PSZ top metallic header controls: ◄ [L] 1/4 [R] ► using live controller icons! */
     int pg = info_page & 3;
     char pgtxt[16];
     snprintf(pgtxt, sizeof(pgtxt), "%d/4", pg + 1);
@@ -1772,7 +2218,7 @@ static void psz_draw_desktop_info_panel(SDL_Renderer *ren, SDL_Rect vp, const Ps
     int px_h = (hdr_h * 64) / 100;
     if (px_h < 13) px_h = 13;
     int arr_sz = (px_h * 90) / 100;
-    int cap_sz = px_h + 2;
+    int cap_sz = px_h + 4;
     int pg_w = psz_hd_text_width(px_h, pgtxt);
     int total_ctrl_w = arr_sz + 4 + cap_sz + 8 + pg_w + 8 + cap_sz + 4 + arr_sz;
     int cx = x + (w - total_ctrl_w) / 2;
@@ -1783,19 +2229,12 @@ static void psz_draw_desktop_info_panel(SDL_Renderer *ren, SDL_Rect vp, const Ps
         SDL_RenderCopy(ren, sk->arrow_l, NULL, &al);
     }
     cx += arr_sz + 4;
-    /* Solid black [L] keycap */
-    fe_fill_rect(ren, cx, cy_mid - cap_sz / 2, cap_sz, cap_sz, 16, 20, 28, 255);
-    fe_draw_rect(ren, cx, cy_mid - cap_sz / 2, cap_sz, cap_sz, 224, 236, 250, 210);
-    psz_hd_draw_text(ren, cx + (cap_sz - psz_hd_text_width(px_h, "L")) / 2, cy_mid - px_h / 2, px_h, 252, 254, 255, 255, "L");
+    psz_draw_prompt_icon(ren, prompts, plat, PSZ_PROMPT_L, cx, cy_mid - cap_sz / 2, cap_sz);
     cx += cap_sz + 8;
-    /* Crisp white-with-shadow "1/4" */
     psz_hd_draw_text(ren, cx + 1, cy_mid - px_h / 2 + 1, px_h, 18, 28, 44, 220, pgtxt);
     psz_hd_draw_text(ren, cx, cy_mid - px_h / 2, px_h, 252, 254, 255, 255, pgtxt);
     cx += pg_w + 8;
-    /* Solid black [R] keycap */
-    fe_fill_rect(ren, cx, cy_mid - cap_sz / 2, cap_sz, cap_sz, 16, 20, 28, 255);
-    fe_draw_rect(ren, cx, cy_mid - cap_sz / 2, cap_sz, cap_sz, 224, 236, 250, 210);
-    psz_hd_draw_text(ren, cx + (cap_sz - psz_hd_text_width(px_h, "R")) / 2, cy_mid - px_h / 2, px_h, 252, 254, 255, 255, "R");
+    psz_draw_prompt_icon(ren, prompts, plat, PSZ_PROMPT_R, cx, cy_mid - cap_sz / 2, cap_sz);
     cx += cap_sz + 4;
     if (sk && sk->arrow_r) {
         SDL_Rect ar = { cx, cy_mid - arr_sz / 2, arr_sz, arr_sz };
@@ -1809,16 +2248,20 @@ static void psz_draw_desktop_info_panel(SDL_Renderer *ren, SDL_Rect vp, const Ps
     const char *keys[5];
     char vals[5][32];
     if (pg == 0) {
+        char eb[24], nb[24], mb[24];
+        psz_fmt_commas(eb, sizeof(eb), fe->play_exp);
+        psz_fmt_commas(nb, sizeof(nb), fe->play_next_exp);
+        psz_fmt_commas(mb, sizeof(mb), fe->play_meseta);
         keys[0] = "Lv";         snprintf(vals[0], 32, "%d", fe->play_lv);
         keys[1] = "Type";       snprintf(vals[1], 32, "%s", pcls);
-        keys[2] = "Exp Pts";    snprintf(vals[2], 32, "%d", fe->play_exp);
-        keys[3] = "To Next Lv"; snprintf(vals[3], 32, "%d", fe->play_next_exp);
-        keys[4] = "Meseta";     snprintf(vals[4], 32, "%d", fe->play_meseta);
+        keys[2] = "Exp Pts";    snprintf(vals[2], 32, "%s", eb);
+        keys[3] = "To Next Lv"; snprintf(vals[3], 32, "%s", nb);
+        keys[4] = "Meseta";     snprintf(vals[4], 32, "%s", mb);
     } else if (pg == 1) {
         keys[0] = "ATP";        snprintf(vals[0], 32, "%d", fe->play_atp);
         keys[1] = "ATA";        snprintf(vals[1], 32, "%d", fe->play_ata);
-        keys[2] = "HP";         snprintf(vals[2], 32, "%d/%d", fe->play_hp, fe->play_max_hp);
-        keys[3] = "PP";         snprintf(vals[3], 32, "%d/%d", fe->play_pp, fe->play_max_pp);
+        keys[2] = "HP";         snprintf(vals[2], 32, "%d / %d", fe->play_hp, fe->play_max_hp);
+        keys[3] = "PP";         snprintf(vals[3], 32, "%d / %d", fe->play_pp, fe->play_max_pp);
         keys[4] = "PB";         snprintf(vals[4], 32, "%d%%", fe->play_pb);
     } else if (pg == 2) {
         keys[0] = "DFP";        snprintf(vals[0], 32, "%d", fe->play_dfp);
@@ -1827,8 +2270,8 @@ static void psz_draw_desktop_info_panel(SDL_Renderer *ren, SDL_Rect vp, const Ps
         keys[3] = "Type";       snprintf(vals[3], 32, "%s", pcls);
         keys[4] = "Status";     snprintf(vals[4], 32, "%s", fe->play_hp > 0 ? "Normal" : "KO");
     } else {
-        keys[0] = "Res";        snprintf(vals[0], 32, "%dX HD", res_scale);
-        keys[1] = "FPS";        snprintf(vals[1], 32, "%d FPS", fps_mode == 60 ? 60 : 30);
+        keys[0] = "Resolution"; snprintf(vals[0], 32, "%dX HD", res_scale);
+        keys[1] = "Frame Rate"; snprintf(vals[1], 32, "%d FPS", fps_mode == 60 ? 60 : 30);
         keys[2] = "GPU";        snprintf(vals[2], 32, "%s", gpu_tag ? gpu_tag : "AUTO");
         keys[3] = "Confirm";    snprintf(vals[3], 32, "%s", confirm_south ? "South" : "East");
         keys[4] = "Options";    snprintf(vals[4], 32, "System / F1");
@@ -1846,9 +2289,6 @@ static void psz_draw_desktop_info_panel(SDL_Renderer *ren, SDL_Rect vp, const Ps
         int ty = ry + (rh - row_px) / 2;
         psz_hd_draw_text(ren, bx + 4, ty, row_px, 20, 28, 42, 255, keys[i]);
         psz_hd_draw_text(ren, bx + bw - psz_hd_text_width(row_px, vals[i]) - 4, ty, row_px, 16, 22, 34, 255, vals[i]);
-        if (i < 4) {
-            fe_fill_rect(ren, bx + 2, ry + rh - 1, bw - 4, 1, 156, 186, 216, 165);
-        }
     }
 }
 
@@ -1883,44 +2323,31 @@ static void psz_draw_desktop_start_menu(SDL_Renderer *ren, SDL_Rect vp, SDL_Text
         psz_draw_psz_section_banner(ren, bx, by, bw, bh, 10, 2, hdr_txt);
     }
 
-    /* Left PSZ Icy-Blue Menu Box below Status Card (SVG 9-slice with scanlines!) */
-    int lx = fe_vx(vp, 6);
-    int ly = fe_vy(vp, 108);
-    int lw = fe_vw(vp, 218);
-    if (lw < 200) lw = 200;
+    /* Left Unified Stepped PSZ Menu Box below Status Card */
+    int lx = fe_vx(vp, 12);
+    int ly = fe_vy(vp, 114);
+    int lw = fe_vw(vp, 224);
+    if (lw < 204) lw = 204;
     int hdr_h = fe_vh(vp, 32);
     if (hdr_h < 26) hdr_h = 26;
+    int cut = (vp.h >= 620) ? 10 : 7;
 
-    PszUiSkin *sk = psz_ui_skin_get(ren);
     if (cnt > 0) {
         int row_h = fe_vh(vp, 32);
         if (row_h < 24) row_h = 24;
         int pad_b = fe_vh(vp, 14);
-        int panel_h = hdr_h + cnt * row_h + pad_b + 8;
-        int max_h = vp.y + vp.h - ly - fe_vh(vp, 44);
+        int panel_h = hdr_h + cnt * row_h + pad_b + 12;
+        int max_h = vp.y + vp.h - ly - fe_vh(vp, 48);
         if (panel_h > max_h && cnt > 0) {
-            row_h = (max_h - hdr_h - pad_b - 8) / cnt;
+            row_h = (max_h - hdr_h - pad_b - 12) / cnt;
             if (row_h < 20) row_h = 20;
-            panel_h = hdr_h + cnt * row_h + pad_b + 8;
+            panel_h = hdr_h + cnt * row_h + pad_b + 12;
         }
-        if (sk && sk->window_hdr) {
-            int sm = (lw * 24) / 226;
-            if (sm < 18) sm = 18;
-            psz_skin_draw_9slice(ren, sk->window_hdr,
-                                 PSZ_SKIN_WINDOW_HDR_9SLICE_W, PSZ_SKIN_WINDOW_HDR_9SLICE_H,
-                                 30, 30, 50, 28,
-                                 lx, ly, lw, panel_h,
-                                 sm, sm, hdr_h, pad_b);
-        } else {
-            psz_draw_glass_panel(ren, lx, ly, lw, panel_h, 10);
-        }
-        int hdr_px = (hdr_h * 60) / 100;
-        if (hdr_px < 13) hdr_px = 13;
-        psz_hd_draw_text(ren, lx + fe_vw(vp, 16), ly + (hdr_h - hdr_px) / 2, hdr_px, 18, 26, 40, 255, hdr_txt);
+        psz_draw_dc_stepped_window(ren, lx, ly, lw, panel_h, (lw * 62) / 100, hdr_h, cut, hdr_txt);
 
-        int ix = lx + (lw * 18) / 226;
-        int iw = lw - ((lw * 36) / 226);
-        int cy = ly + hdr_h + 3;
+        int ix = lx + fe_vw(vp, 16);
+        int iw = lw - fe_vw(vp, 32);
+        int cy = ly + hdr_h + 8;
         for (int i = 0; i < cnt; i++) {
             int sel = (i == cur);
             int en = (fe->sm_enabled[i] != 0);
@@ -1972,14 +2399,14 @@ static void psz_draw_desktop_start_menu(SDL_Renderer *ren, SDL_Rect vp, SDL_Text
         }
     }
 
-    psz_draw_desktop_info_panel(ren, vp, fe, info_page, 0, res_scale, fps_mode, confirm_south, gpu_tag);
+    psz_draw_desktop_info_panel(ren, vp, prompts, plat, fe, info_page, 0, res_scale, fps_mode, confirm_south, gpu_tag);
     psz_draw_start_close_tab(ren, vp);
 
     int ok_ic   = confirm_south ? PSZ_PROMPT_SOUTH : PSZ_PROMPT_EAST;
     int back_ic = confirm_south ? PSZ_PROMPT_EAST  : PSZ_PROMPT_SOUTH;
     const PszHintItem items[4] = {
         { ok_ic, "Select" }, { back_ic, "Close" },
-        { PSZ_PROMPT_L, "Info" }, { PSZ_PROMPT_NORTH, "Port Settings (F1)" }
+        { PSZ_PROMPT_L, "Info Page" }, { PSZ_PROMPT_NORTH, "Port Settings (F1)" }
     };
     psz_draw_floating_prompt_bar(ren, vp, prompts, plat, items, 4);
 }
@@ -2117,27 +2544,248 @@ static void psz_draw_glass_row_icons(SDL_Renderer *ren, int x, int y, int w, int
     }
 }
 
+/* Format an integer with comma thousands separators (e.g. 1236 -> "1,236") */
+static void psz_fmt_commas(char *dst, size_t cap, int32_t val) {
+    char raw[24];
+    int neg = 0;
+    if (val < 0) { neg = 1; val = -val; }
+    snprintf(raw, sizeof(raw), "%d", (int)val);
+    int len = (int)strlen(raw);
+    size_t oi = 0;
+    if (neg && oi + 1 < cap) dst[oi++] = '-';
+    for (int i = 0; i < len && oi + 1 < cap; i++) {
+        if (i > 0 && ((len - i) % 3) == 0 && oi + 1 < cap) dst[oi++] = ',';
+        dst[oi++] = raw[i];
+    }
+    dst[oi] = '\0';
+}
+
+/* Exact retail DS Mag stat progress bar colors from sprite/menu/obs_menulr.NCER + obs_btlcom.NCLR
+ * (verified against ARM9 DAT_020f40c0 & DAT_020f415c in FUN_02089c30 / FUN_0208b444):
+ *   Power = idx 65  (239,  66,  66) #ef4242 Coral Red
+ *   Guard = idx 119 (132, 148, 255) #8494ff Periwinkle Blue
+ *   Hit   = idx 230 (247, 247,  99) #f7f763 Lemon Yellow
+ *   Mind  = idx 155 ( 90, 231, 165) #5ae7a5 Mint Green */
+static const char *const k_psz_mag_stat_lbl[4] = { "Power", "Guard", "Hit", "Mind" };
+static const uint8_t k_psz_mag_stat_col[4][3] = {
+    { 239,  66,  66 },
+    { 132, 148, 255 },
+    { 247, 247,  99 },
+    {  90, 231, 165 }
+};
+
+/* Retail-accurate MAG Stat Progress Bar (0..10 sub-level growth pips + live feed preview!).
+ * Frame & fill colors sampled directly from retail DS sprite/menu/obs_menulr.NCER + obs_btlcom.NCLR:
+ *   Outer halo (132,173,222), inner outline (0,0,0), track (99,90,90)
+ *   Power=(239,66,66), Guard=(132,148,255), Hit=(247,247,99), Mind=(90,231,165). */
+static void psz_draw_mag_progress_bar(SDL_Renderer *ren, int x, int y, int w, int h,
+                                      int cur_bar, int delta, int max_bar,
+                                      uint8_t r, uint8_t g, uint8_t b) {
+    if (w <= 8 || h <= 4 || max_bar <= 0) return;
+    if (cur_bar < 0) cur_bar = 0;
+    if (cur_bar > max_bar) cur_bar = max_bar;
+    int halo = (h >= 12) ? 2 : 1;
+    int bw   = (h >= 12) ? 2 : 1;
+    int cut  = (h >= 12) ? 3 : 2;
+
+    /* Retail obs_menulr cell[0] housing: icy-blue outer rim -> crisp black border -> warm gray trough */
+    psz_fill_chamfer(ren, x, y, w, h, cut, 132, 173, 222, 255);
+    psz_fill_chamfer(ren, x + halo, y + halo, w - halo * 2, h - halo * 2,
+                     cut > halo ? cut - halo : 1, 0, 0, 0, 255);
+    int ix = x + halo + bw, iy = y + halo + bw;
+    int iw = w - (halo + bw) * 2, ih = h - (halo + bw) * 2;
+    if (iw <= 2 || ih <= 2) return;
+    fe_fill_rect(ren, ix, iy, iw, ih, 99, 90, 90, 255);
+
+    int gloss_h = (ih >= 6) ? (ih / 3) : 1;
+    uint8_t lr = (r + 36 > 255) ? 255 : (uint8_t)(r + 36);
+    uint8_t lg = (g + 36 > 255) ? 255 : (uint8_t)(g + 36);
+    uint8_t lb = (b + 36 > 255) ? 255 : (uint8_t)(b + 36);
+
+    if (delta < 0) {
+        int rem = cur_bar + delta;
+        if (rem < 0) rem = 0;
+        int fw_rem = (iw * rem) / max_bar;
+        int fw_cur = (iw * cur_bar) / max_bar;
+        if (fw_rem > 0) {
+            fe_fill_rect(ren, ix, iy, fw_rem, ih, r, g, b, 255);
+            fe_fill_rect(ren, ix, iy, fw_rem, gloss_h, lr, lg, lb, 160);
+        }
+        if (fw_cur > fw_rem) {
+            /* Dimmed retail crimson segment showing stat loss */
+            fe_fill_rect(ren, ix + fw_rem, iy, fw_cur - fw_rem, ih, 181, 57, 57, 225);
+            fe_fill_rect(ren, ix + fw_rem, iy, 1, ih, 255, 173, 181, 240);
+        }
+    } else {
+        int fw_cur = (iw * cur_bar) / max_bar;
+        if (fw_cur > 0) {
+            fe_fill_rect(ren, ix, iy, fw_cur, ih, r, g, b, 255);
+            fe_fill_rect(ren, ix, iy, fw_cur, gloss_h, lr, lg, lb, 160);
+        }
+        if (delta > 0) {
+            int nxt = cur_bar + delta;
+            if (nxt > max_bar) nxt = max_bar;
+            int fw_nxt = (iw * nxt) / max_bar;
+            if (fw_nxt > fw_cur) {
+                /* Bright preview segment showing feed growth (gold shimmer if triggering +1 Lv!) */
+                int level_up = (cur_bar + delta >= max_bar);
+                uint8_t pr = level_up ? 255 : (uint8_t)((r + 255) / 2);
+                uint8_t pg = level_up ? 238 : (uint8_t)((g + 255) / 2);
+                uint8_t pb = level_up ? 108 : (uint8_t)((b + 255) / 2);
+                fe_fill_rect(ren, ix + fw_cur, iy, fw_nxt - fw_cur, ih, pr, pg, pb, 245);
+                fe_fill_rect(ren, ix + fw_cur, iy, 1, ih, 255, 255, 255, 245);
+            }
+        }
+    }
+}
+
+/* Authentic PSZ Stepped-Tab Metallic Sky-Blue + White-Scanline Window!
+ * Matches the DS HP/PP card, Party Cards, and port/ui_svg/window_hdr_9slice.svg:
+ *   - Bold #1a2638 outer outline + crisp #ffffff inner bevel
+ *   - Metallic sky-blue gradient outer shell (#96bce2 -> #bfd8f2 -> #8cb4dc -> #769ec8)
+ *   - Stepped raised top-left title tab dropping at 45 deg onto the right shoulder
+ *   - Inset crisp white/ice scanline content box (#f6fafe / #dfecf8, #5b7ea4 steel border)! */
+static void psz_draw_dc_stepped_window(SDL_Renderer *ren, int x, int y, int w, int h,
+                                       int tab_w, int tab_h, int cut, const char *title) {
+    if (w < 40 || h < 40) return;
+    if (tab_w > w - tab_h - cut - 12) tab_w = w - tab_h - cut - 12;
+    if (tab_w < 64) tab_w = 64;
+    int sc = (cut < 6) ? 6 : cut;
+
+    /* Pass 0: drop shadow; Pass 1: #1a2638 dark outline; Pass 2: #ffffff crisp inner bevel;
+     * Pass 3: metallic sky-blue outer shell (#96bce2..#769ec8) */
+    for (int pass = 0; pass < 4; pass++) {
+        int ox  = (pass == 0) ? 4 : 0;
+        int oy  = (pass == 0) ? 5 : 0;
+        int ins = (pass == 0) ? 0 : (pass == 1 ? 0 : (pass == 2 ? 2 : 4));
+        if (pass == 0)      SDL_SetRenderDrawColor(ren, 12, 22, 38, 86);
+        else if (pass == 1) SDL_SetRenderDrawColor(ren, 26, 38, 56, 255);
+        else if (pass == 2) SDL_SetRenderDrawColor(ren, 255, 255, 255, 238);
+        for (int dy = ins; dy < h - ins; dy++) {
+            int lx = ins;
+            int rx = w - ins;
+            if (dy < sc + ins) {
+                int d = (sc + ins) - dy;
+                if (d > 0) lx += d;
+            }
+            if (dy >= h - sc - ins) {
+                int d = dy - (h - sc - ins - 1);
+                if (d > 0) { lx += d; rx -= d; }
+            }
+            if (dy < tab_h + ins) {
+                int ramp = (dy > ins) ? (dy - ins) : 0;
+                int tr = tab_w - ins + ramp;
+                if (dy < sc / 2 + ins) {
+                    int tc = (sc / 2 + ins) - dy;
+                    tr -= tc;
+                }
+                if (tr < rx) rx = tr;
+            } else if (dy < tab_h + sc + ins) {
+                int d = (tab_h + sc + ins) - dy;
+                if (d > 0) rx -= d;
+            }
+            if (rx > lx) {
+                if (pass == 3) {
+                    uint8_t fr, fg, fb;
+                    psz_frame_grad_rgb(dy, h, &fr, &fg, &fb);
+                    SDL_SetRenderDrawColor(ren, fr, fg, fb, 248);
+                }
+                SDL_Rect row = { x + ox + lx, y + oy + dy, rx - lx, 1 };
+                SDL_RenderFillRect(ren, &row);
+            }
+        }
+    }
+
+    /* Inset crisp white-ice scanline content box (matches window_hdr_9slice.svg & DS HP/PP card!) */
+    int pad_x = (w >= 260) ? 10 : 8;
+    int pad_b = (h >= 120) ? 10 : 7;
+    int in_y  = y + tab_h + 4;
+    int in_h  = (y + h - pad_b) - in_y;
+    if (in_h > 12 && w > pad_x * 2 + 8) {
+        int bcut = (sc > 4) ? (sc - 3) : 3;
+        psz_fill_scanline_inset(ren, x + pad_x, in_y, w - pad_x * 2, in_h, 0, bcut);
+    }
+
+    /* Bold white-outlined PSZ title tucked inside the raised metallic sky-blue header tab */
+    if (title && title[0]) {
+        int px_h = (tab_h * 66) / 100;
+        if (px_h < 14) px_h = 14;
+        int tx = x + sc + 8;
+        int ty = y + (tab_h - px_h) / 2 + 2;
+        psz_hd_draw_outlined_bold(ren, tx, ty, px_h, 250, 253, 255, title);
+    }
+}
+
+/* Authentic PSZ Full-Width Bottom Chamfered Metallic Sky-Blue + White-Scanline Description & Controls Bar */
+static void psz_draw_dc_desc_bar(SDL_Renderer *ren, SDL_Rect vp, SDL_Texture *prompts[4][8],
+                                 int plat, const char *desc, const PszHintItem *items, int count) {
+    int mx = fe_vx(vp, 14);
+    int bw = vp.w - (mx - vp.x) * 2;
+    int bh = fe_vh(vp, 66);
+    if (bh < 56) bh = 56;
+    int by = vp.y + vp.h - bh - fe_vh(vp, 10);
+    int cut = (bh >= 64) ? 10 : 7;
+
+    /* Metallic sky-blue outer shell + #1a2638 outline + #ffffff bevel + inset white scanline box */
+    psz_fill_chamfer(ren, mx + 3, by + 4, bw, bh, cut, 12, 22, 38, 88);
+    psz_fill_chamfer(ren, mx, by, bw, bh, cut, 26, 38, 56, 255);
+    psz_fill_chamfer(ren, mx + 2, by + 2, bw - 4, bh - 4, cut > 2 ? cut - 2 : 1, 255, 255, 255, 238);
+    for (int dy = 4; dy < bh - 4; dy++) {
+        int c = 0;
+        if (dy < cut + 4) c = (cut + 4) - dy;
+        else if (dy >= bh - cut - 4) c = dy - (bh - cut - 5);
+        int lx = mx + 4 + c, rw = bw - (4 + c) * 2;
+        if (rw <= 0) continue;
+        uint8_t fr, fg, fb;
+        psz_frame_grad_rgb(dy, bh, &fr, &fg, &fb);
+        SDL_SetRenderDrawColor(ren, fr, fg, fb, 248);
+        SDL_Rect row = { lx, by + dy, rw, 1 };
+        SDL_RenderFillRect(ren, &row);
+    }
+    psz_fill_scanline_inset(ren, mx + 10, by + 7, bw - 20, bh - 14, cut > 5 ? cut - 4 : 3, cut > 5 ? cut - 4 : 3);
+
+    int pad_x = fe_vw(vp, 22);
+    int dpx = fe_spx(vp, 16);
+    int top_y = by + (bh * 14) / 100;
+    if (desc && desc[0]) {
+        psz_hd_draw_text(ren, mx + pad_x, top_y, dpx, 16, 24, 38, 255, desc);
+    }
+
+    /* Bottom prompt row inside the white scanline bar */
+    int ic = fe_spx(vp, 18);
+    int ppx = fe_spx(vp, 14);
+    int row_y = by + bh - ic - (bh * 14) / 100;
+    int cx = mx + pad_x;
+    for (int i = 0; i < count; i++) {
+        if (cx + ic > mx + bw - pad_x) break;
+        if (items[i].icon >= 0 && items[i].icon < 8 && prompts) {
+            psz_draw_prompt_icon(ren, prompts, plat, items[i].icon, cx, row_y, ic);
+            cx += ic + 7;
+        }
+        psz_hd_draw_text(ren, cx, row_y + (ic - ppx) / 2, ppx, 20, 32, 52, 255, items[i].label);
+        cx += psz_hd_text_width(ppx, items[i].label) + fe_vw(vp, 22);
+    }
+}
+
 /* Native Mock 2 Single-Screen Submenus: Action Palette (HUD[3]), Items (HUD[4]), Equip (HUD[5]),
  * Mags (HUD[6]), Techniques (HUD[11]), Save (HUD[12]).
  * Uses the exact same 9-slice icy-blue chamfered PSZ windows, smooth orange selection bars,
  * authentic DS pixel-art top-left Status Card, angled royal-blue Section Banner, original DS icons,
- * and 1/4 Info Panel while keeping the live 3D character completely unobstructed in the center! */
+ * and Dreamcast-inspired Mag Feed colored stat progress bars + bottom description bar! */
 static void psz_draw_desktop_native_submenu(SDL_Renderer *ren, SDL_Rect vp, SDL_Texture *prompts[4][8],
                                             SDL_Texture *act_icons[2], SDL_Texture *menu_icons,
                                             int plat, int confirm_south, const PszFrontendUiState *fe,
                                             const PszSubmenuUiState *sub, int info_page,
                                             int res_scale, int fps_mode, const char *gpu_tag) {
     if (!ren || !fe || !sub || !sub->active) return;
-    (void)info_page; (void)res_scale; (void)fps_mode; (void)gpu_tag;
+    (void)res_scale; (void)fps_mode; (void)gpu_tag;
     SDL_SetRenderDrawBlendMode(ren, SDL_BLENDMODE_BLEND);
     PszUiSkin *sk = psz_ui_skin_get(ren);
     int cut = (vp.h >= 620) ? 10 : 7;
 
-    /* 1. Top-Left Authentic DS Pixel-Art Player Status Card */
-    psz_draw_desktop_status_card(ren, vp, fe);
-
-    /* 2. Top-Right Angled Royal-Blue Section Banner */
-    {
+    /* 1. Top-Left Status Card & Top-Right Section Banner (omitted on Mag Feed to match Image 1's clean open layout!) */
+    if (sub->hud_id != 6) {
+        psz_draw_desktop_status_card(ren, vp, fe);
         int bw = fe_vw(vp, 272);
         if (bw < 216) bw = 216;
         int bh = fe_vh(vp, 48);
@@ -2163,24 +2811,13 @@ static void psz_draw_desktop_native_submenu(SDL_Renderer *ren, SDL_Rect vp, SDL_
         if (hdr_px < 13) hdr_px = 13;
 
         /* 1. Top-Left Card: Set Actions (2 staggered 3-slot palettes with original DS icons) */
-        if (sk && sk->window_hdr) {
-            int sm = (lw * 24) / 308;
-            if (sm < 18) sm = 18;
-            psz_skin_draw_9slice(ren, sk->window_hdr,
-                                 PSZ_SKIN_WINDOW_HDR_9SLICE_W, PSZ_SKIN_WINDOW_HDR_9SLICE_H,
-                                 30, 30, 50, 28,
-                                 lx, ly, lw, set_h,
-                                 sm, sm, hdr_h, fe_vh(vp, 12));
-        } else {
-            psz_draw_glass_panel(ren, lx, ly, lw, set_h, cut);
-        }
-        psz_hd_draw_text(ren, lx + fe_vw(vp, 16), ly + (hdr_h - hdr_px) / 2, hdr_px, 18, 26, 40, 255, "Set Actions");
+        psz_draw_dc_stepped_window(ren, lx, ly, lw, set_h, (lw * 56) / 100, hdr_h, cut, "Set Actions");
         {
             const char *mode_lbl = sub->pal_in_list ? "Editing" : "Select Slot";
             int mlw = psz_hd_text_width(hdr_px - 3, mode_lbl);
-            psz_hd_draw_text(ren, lx + lw - mlw - fe_vw(vp, 16), ly + (hdr_h - (hdr_px - 3)) / 2,
-                             hdr_px - 3, sub->pal_in_list ? 176 : 48, sub->pal_in_list ? 96 : 74,
-                             sub->pal_in_list ? 12 : 108, 255, mode_lbl);
+            psz_hd_draw_text(ren, lx + lw - mlw - fe_vw(vp, 14), ly + hdr_h + 6,
+                             hdr_px - 3, sub->pal_in_list ? 176 : 42, sub->pal_in_list ? 96 : 82,
+                             sub->pal_in_list ? 12 : 136, 255, mode_lbl);
         }
 
         {
@@ -2234,27 +2871,13 @@ static void psz_draw_desktop_native_submenu(SDL_Renderer *ren, SDL_Rect vp, SDL_
 
         /* 2. Bottom-Left Card: Action List (exact 2x4 visible grid + vertical scrollbar) */
         int lst_y = ly + set_h + gap_y;
-        if (sk && sk->window_hdr) {
-            int sm = (lw * 24) / 308;
-            if (sm < 18) sm = 18;
-            psz_skin_draw_9slice(ren, sk->window_hdr,
-                                 PSZ_SKIN_WINDOW_HDR_9SLICE_W, PSZ_SKIN_WINDOW_HDR_9SLICE_H,
-                                 30, 30, 50, 28,
-                                 lx, lst_y, lw, lst_h,
-                                 sm, sm, hdr_h, fe_vh(vp, 12));
-        } else {
-            psz_draw_glass_panel(ren, lx, lst_y, lw, lst_h, cut);
-        }
-        psz_hd_draw_text(ren, lx + fe_vw(vp, 16), lst_y + (hdr_h - hdr_px) / 2, hdr_px, 18, 26, 40, 255, "Action List");
         {
             int total_rows = (sub->pal_list_count + 3) / 4;
             if (total_rows < 1) total_rows = 1;
             int cur_row = (sub->pal_list_cur / 4) + 1;
-            char rbuf[20];
-            snprintf(rbuf, sizeof(rbuf), "Row %d / %d", cur_row, total_rows);
-            int rw = psz_hd_text_width(hdr_px - 3, rbuf);
-            psz_hd_draw_text(ren, lx + lw - rw - fe_vw(vp, 16), lst_y + (hdr_h - (hdr_px - 3)) / 2,
-                             hdr_px - 3, 48, 74, 108, 255, rbuf);
+            char atitle[32];
+            snprintf(atitle, sizeof(atitle), "Action List (%d/%d)", cur_row, total_rows);
+            psz_draw_dc_stepped_window(ren, lx, lst_y, lw, lst_h, (lw * 66) / 100, hdr_h, cut, atitle);
         }
 
         {
@@ -2374,7 +2997,6 @@ static void psz_draw_desktop_native_submenu(SDL_Renderer *ren, SDL_Rect vp, SDL_
         }
 
         /* 4. Bottom Chrome */
-        psz_draw_start_close_tab(ren, vp);
         int ok_ic   = confirm_south ? PSZ_PROMPT_SOUTH : PSZ_PROMPT_EAST;
         int back_ic = confirm_south ? PSZ_PROMPT_EAST  : PSZ_PROMPT_SOUTH;
         const PszHintItem items[3] = {
@@ -2399,22 +3021,9 @@ static void psz_draw_desktop_native_submenu(SDL_Renderer *ren, SDL_Rect vp, SDL_
         int hdr_h = fe_vh(vp, 32);
         if (hdr_h < 26) hdr_h = 26;
 
-        /* 1. Left 9-Slice PSZ Window (Categories or Element/Effect List with original DS icons) */
-        if (sk && sk->window_hdr) {
-            int sm = (lw * 24) / 308;
-            if (sm < 18) sm = 18;
-            psz_skin_draw_9slice(ren, sk->window_hdr,
-                                 PSZ_SKIN_WINDOW_HDR_9SLICE_W, PSZ_SKIN_WINDOW_HDR_9SLICE_H,
-                                 30, 30, 50, 28,
-                                 lx, ly, lw, lh,
-                                 sm, sm, hdr_h, fe_vh(vp, 14));
-        } else {
-            psz_draw_glass_panel(ren, lx, ly, lw, lh, cut);
-        }
-        int hdr_px = (hdr_h * 60) / 100;
-        if (hdr_px < 13) hdr_px = 13;
-        psz_hd_draw_text(ren, lx + fe_vw(vp, 16), ly + (hdr_h - hdr_px) / 2, hdr_px, 18, 26, 40, 255,
-                         sub->list_title[0] ? sub->list_title : "Techniques");
+        /* 1. Left Unified Stepped PSZ Window (Categories or Element/Effect List with original DS icons) */
+        psz_draw_dc_stepped_window(ren, lx, ly, lw, lh, (lw * 62) / 100, hdr_h, cut,
+                                   sub->list_title[0] ? sub->list_title : "Techniques");
 
         int ix = lx + fe_vw(vp, 16);
         int iw = lw - fe_vw(vp, 32);
@@ -2553,7 +3162,6 @@ static void psz_draw_desktop_native_submenu(SDL_Renderer *ren, SDL_Rect vp, SDL_
         }
 
         /* 3. Bottom Chrome */
-        psz_draw_start_close_tab(ren, vp);
         int ok_ic   = confirm_south ? PSZ_PROMPT_SOUTH : PSZ_PROMPT_EAST;
         int back_ic = confirm_south ? PSZ_PROMPT_EAST  : PSZ_PROMPT_SOUTH;
         if (sub->sub_state == 1) {
@@ -2581,20 +3189,7 @@ static void psz_draw_desktop_native_submenu(SDL_Renderer *ren, SDL_Rect vp, SDL_
         int hdr_h = fe_vh(vp, 32);
         if (hdr_h < 26) hdr_h = 26;
 
-        if (sk && sk->window_hdr) {
-            int sm = (lw * 24) / 344;
-            if (sm < 18) sm = 18;
-            psz_skin_draw_9slice(ren, sk->window_hdr,
-                                 PSZ_SKIN_WINDOW_HDR_9SLICE_W, PSZ_SKIN_WINDOW_HDR_9SLICE_H,
-                                 30, 30, 50, 28,
-                                 lx, ly, lw, lh,
-                                 sm, sm, hdr_h, fe_vh(vp, 14));
-        } else {
-            psz_draw_glass_panel(ren, lx, ly, lw, lh, cut);
-        }
-        int hdr_px = (hdr_h * 60) / 100;
-        if (hdr_px < 13) hdr_px = 13;
-        psz_hd_draw_text(ren, lx + fe_vw(vp, 16), ly + (hdr_h - hdr_px) / 2, hdr_px, 18, 26, 40, 255, "Save Game");
+        psz_draw_dc_stepped_window(ren, lx, ly, lw, lh, (lw * 54) / 100, hdr_h, cut, "Save Game");
 
         int ix = lx + fe_vw(vp, 16);
         int iw = lw - fe_vw(vp, 32);
@@ -2636,7 +3231,6 @@ static void psz_draw_desktop_native_submenu(SDL_Renderer *ren, SDL_Rect vp, SDL_
             }
         }
 
-        psz_draw_start_close_tab(ren, vp);
         int ok_ic   = confirm_south ? PSZ_PROMPT_SOUTH : PSZ_PROMPT_EAST;
         int back_ic = confirm_south ? PSZ_PROMPT_EAST  : PSZ_PROMPT_SOUTH;
         const PszHintItem items[3] = {
@@ -2646,77 +3240,357 @@ static void psz_draw_desktop_native_submenu(SDL_Renderer *ren, SDL_Rect vp, SDL_
         return;
     }
 
-    /* ---- ITEMS (4) / EQUIP (5) / MAGS (6) ---- */
+    /* ---- MAGS SUBMENU (HUD[6]): Dreamcast Image 1 Layout in PSZ Icy-Blue Colors! ---- */
+    if (sub->hud_id == 6) {
+        int is_feed = (sub->sub_state == 6 || sub->sub_state == 8);
+        int desc_h = fe_vh(vp, 64);
+        if (desc_h < 54) desc_h = 54;
+        int bottom_lim = vp.y + vp.h - desc_h - fe_vh(vp, 18);
+
+        int lx = fe_vx(vp, 18);
+        int ly = fe_vy(vp, 22);
+        int lw = fe_vw(vp, is_feed ? 416 : 368);
+        if (lw < 300) lw = 300;
+        int lh = fe_vh(vp, 344);
+        if (ly + lh > bottom_lim - fe_vh(vp, 12)) lh = bottom_lim - ly - fe_vh(vp, 12);
+        if (lh < 236) lh = 236;
+        int hdr_h = fe_vh(vp, 34);
+        if (hdr_h < 28) hdr_h = 28;
+
+        /* 1. Left Stepped-Tab Window: "Feed Items" / "Select Mag" (exact Image 1 silhouette!) */
+        psz_draw_dc_stepped_window(ren, lx, ly, lw, lh, (lw * 46) / 100, hdr_h, cut,
+                                   is_feed ? "Feed Items" : (sub->list_title[0] ? sub->list_title : "Select Mag"));
+
+        int ix = lx + fe_vw(vp, 16);
+        int iw = lw - fe_vw(vp, 32);
+        int cy = ly + hdr_h + fe_vh(vp, 10);
+
+        /* Clean Airy 4-Tab Bar (Golden yellow active pill + clean royal-blue inactive text like Image 1!) */
+        if (sub->tab_count > 0) {
+            int tab_h = fe_vh(vp, 26);
+            if (tab_h < 22) tab_h = 22;
+            int gap = 6;
+            int tw = (iw - gap * (sub->tab_count - 1)) / sub->tab_count;
+            int tpx = (tab_h * 64) / 100;
+            if (tpx < 12) tpx = 12;
+            for (int ti = 0; ti < sub->tab_count; ti++) {
+                int tx = ix + ti * (tw + gap);
+                int act = (ti == sub->active_tab);
+                if (act) {
+                    fe_fill_rect(ren, tx, cy, tw, tab_h, 244, 194, 34, 255);
+                    fe_fill_rect(ren, tx + 1, cy + 1, tw - 2, tab_h / 2, 255, 224, 96, 170);
+                    fe_draw_rect(ren, tx, cy, tw, tab_h, 186, 124, 16, 255);
+                }
+                const char *tl = sub->tab_labels[ti];
+                int lw_t = psz_hd_text_width(tpx, tl);
+                psz_hd_draw_text(ren, tx + (tw - lw_t) / 2, cy + (tab_h - tpx) / 2, tpx,
+                                 act ? 20 : 28, act ? 22 : 94, act ? 30 : 186, 255, tl);
+            }
+            cy += tab_h + fe_vh(vp, 8);
+        }
+
+        /* Bottom Footer inside Left Window: "Item Pack 23/40    1,236 Meseta" (exact Image 1 footer!) */
+        int foot_h = fe_vh(vp, 26);
+        if (foot_h < 22) foot_h = 22;
+        int foot_y = ly + lh - foot_h - fe_vh(vp, 8);
+        fe_fill_rect(ren, ix, foot_y - 3, iw, 1, 140, 174, 208, 175);
+        {
+            int fpx = fe_spx(vp, 15);
+            int fy_t = foot_y + (foot_h - fpx) / 2;
+            char pbuf[32], mbuf[24], mline[36];
+            if (sub->bag_cap > 0) snprintf(pbuf, sizeof(pbuf), "Item Pack %d/%d", sub->bag_used, sub->bag_cap);
+            else snprintf(pbuf, sizeof(pbuf), "Mags: %d", sub->item_count);
+            psz_hd_draw_text(ren, ix + 4, fy_t, fpx, 28, 92, 178, 255, pbuf);
+            psz_fmt_commas(mbuf, sizeof(mbuf), fe->play_meseta);
+            snprintf(mline, sizeof(mline), "%s Meseta", mbuf);
+            int mw = psz_hd_text_width(fpx, mline);
+            psz_hd_draw_text(ren, ix + iw - mw - 4, fy_t, fpx, 28, 92, 178, 255, mline);
+        }
+
+        /* Scrollable Item / Mag List */
+        int list_h = (foot_y - 6) - cy;
+        int row_h = fe_vh(vp, 33);
+        if (row_h < 26) row_h = 26;
+        int max_vis = list_h / row_h;
+        if (max_vis < 4) max_vis = 4;
+        if (max_vis > 10) max_vis = 10;
+
+        int need_sb = (sub->item_count > max_vis);
+        int sb_w = need_sb ? 12 : 0;
+        int list_w = iw - (need_sb ? (sb_w + 6) : 0);
+
+        if (sub->item_count <= 0) {
+            int epx = fe_spx(vp, 14);
+            psz_hd_draw_text(ren, ix + 10, cy + 12, epx, 84, 108, 136, 255,
+                             is_feed ? "No feedable items here." : "No Mags in pack.");
+        } else {
+            int top = 0;
+            if (sub->sel >= max_vis) top = sub->sel - max_vis + 1;
+            if (top > sub->item_count - max_vis) top = sub->item_count - max_vis;
+            if (top < 0) top = 0;
+
+            int any_badge = 0;
+            for (int vi = 0; vi < max_vis && (top + vi) < sub->item_count; vi++) {
+                int ri = (top + vi) - sub->row_base;
+                if (ri >= 0 && ri < sub->row_count && sub->rows[ri].status_badge != 0) { any_badge = 1; break; }
+            }
+
+            for (int vi = 0; vi < max_vis && (top + vi) < sub->item_count; vi++) {
+                int idx = top + vi;
+                int ri = idx - sub->row_base;
+                if (ri < 0 || ri >= sub->row_count) continue;
+                const PszSubmenuRow *r = &sub->rows[ri];
+                int is_sel = (idx == sub->sel);
+                int rmode = r->equipped ? 1 : (r->is_special ? 2 : 0);
+                int item_slot = -1;
+                if (r->icon_bank == 0 && r->icon_spr < 9)      item_slot = (int)r->icon_spr;
+                else if (r->icon_bank == 1 && r->icon_spr < 4) item_slot = 9 + (int)r->icon_spr;
+                int badge_slot = (r->status_badge == 1) ? 13 : ((r->status_badge == 2) ? 14 : -1);
+                psz_draw_glass_row_icons(ren, ix, cy + vi * row_h, list_w, row_h,
+                                         is_sel, r->dim, r->name, r->right_tag, rmode,
+                                         menu_icons, item_slot, badge_slot, any_badge);
+            }
+
+            if (need_sb) {
+                int sbx = ix + list_w + 6;
+                int sbh = max_vis * row_h;
+                psz_fill_chamfer(ren, sbx, cy, sb_w, sbh, 3, 206, 226, 244, 220);
+                psz_draw_chamfer_border(ren, sbx, cy, sb_w, sbh, 3, 114, 148, 184, 230);
+                int th = (sbh * max_vis) / sub->item_count;
+                if (th < 22) th = 22;
+                int max_top = sub->item_count - max_vis;
+                int ty = cy + 2 + ((sbh - th - 4) * top) / (max_top > 0 ? max_top : 1);
+                psz_fill_chamfer(ren, sbx + 2, ty, sb_w - 4, th, 2, 118, 158, 198, 248);
+            }
+        }
+
+        /* 2. Right Stepped-Tab Window: Mag Status Panel ("Othel") with 4 Colored Progress Bars (exact Image 1!) */
+        if (sub->detail_valid && sub->mag_active) {
+            int dw = fe_vw(vp, 336);
+            if (dw < 264) dw = 264;
+            int dh = fe_vh(vp, 324);
+            if (dh > bottom_lim - fe_vy(vp, 64)) dh = bottom_lim - fe_vy(vp, 64);
+            if (dh < 244) dh = 244;
+            int dx = vp.x + vp.w - dw - fe_vw(vp, 18);
+            int dy = bottom_lim - dh;
+            int m_hdr = fe_vh(vp, 34);
+            if (m_hdr < 28) m_hdr = 28;
+
+            psz_draw_dc_stepped_window(ren, dx, dy, dw, dh, (dw * 56) / 100, m_hdr, cut,
+                                       sub->detail_name[0] ? sub->detail_name : "Mag");
+
+            int mx = dx + fe_vw(vp, 18);
+            int mw = dw - fe_vw(vp, 36);
+            int my = dy + m_hdr + fe_vh(vp, 10);
+            int m_foot_h = fe_vh(vp, 30);
+            int m_foot_y = dy + dh - m_foot_h - fe_vh(vp, 8);
+            int mag_pg = (info_page & 1);
+            int lbl_px = fe_spx(vp, 17);
+            int val_px = fe_spx(vp, 17);
+
+            if (mag_pg == 0) {
+                /* PAGE 1/2: Lv + Power/Guard/Hit/Mind colored progress bars + Hungry */
+                int any_lvup = 0;
+                for (int si = 0; si < 4; si++) {
+                    if (sub->mag_stat_delta[si] > 0 && sub->mag_stat_bar[si] + sub->mag_stat_delta[si] >= 10 && sub->mag_lv < 100) {
+                        any_lvup++;
+                    }
+                }
+                char lvbuf[24];
+                if (any_lvup > 0) snprintf(lvbuf, sizeof(lvbuf), "%d (+%d)", sub->mag_lv, any_lvup);
+                else snprintf(lvbuf, sizeof(lvbuf), "%d", sub->mag_lv);
+                psz_hd_draw_text(ren, mx, my, lbl_px, 28, 94, 186, 255, "Lv");
+                int lvw = psz_hd_text_width(val_px, lvbuf);
+                psz_hd_draw_text(ren, mx + mw - lvw, my, val_px,
+                                 any_lvup > 0 ? 18 : 18, any_lvup > 0 ? 142 : 24, any_lvup > 0 ? 64 : 38, 255, lvbuf);
+                my += lbl_px + fe_vh(vp, 8);
+
+                int hungry_h = lbl_px + fe_vh(vp, 12);
+                int bars_avail = (m_foot_y - hungry_h - fe_vh(vp, 4)) - my;
+                int slot_h = bars_avail / 4;
+                if (slot_h < 34) slot_h = 34;
+                int bar_h = fe_vh(vp, 13);
+                if (bar_h < 10) bar_h = 10;
+                if (bar_h > 18) bar_h = 18;
+
+                for (int si = 0; si < 4; si++) {
+                    int sy = my + si * slot_h;
+                    int slv = sub->mag_stat_lv[si];
+                    int sbar = sub->mag_stat_bar[si];
+                    int sdel = is_feed ? sub->mag_stat_delta[si] : 0;
+                    int lv_up = (sdel > 0 && sbar + sdel >= 10 && sub->mag_lv < 100);
+
+                    psz_hd_draw_text(ren, mx, sy, lbl_px, 28, 94, 186, 255, k_psz_mag_stat_lbl[si]);
+
+                    char vbuf[28];
+                    if (lv_up) snprintf(vbuf, sizeof(vbuf), "%d +1", slv);
+                    else if (sdel > 0) snprintf(vbuf, sizeof(vbuf), "%d (+)", slv);
+                    else if (sdel < 0) snprintf(vbuf, sizeof(vbuf), "%d (-)", slv);
+                    else snprintf(vbuf, sizeof(vbuf), "%d", slv);
+                    int vw = psz_hd_text_width(val_px, vbuf);
+                    uint8_t vr = lv_up ? 16 : (sdel > 0 ? 57 : (sdel < 0 ? 239 : 18));
+                    uint8_t vg = lv_up ? 148 : (sdel > 0 ? 173 : (sdel < 0 ? 66 : 24));
+                    uint8_t vb = lv_up ? 64 : (sdel > 0 ? 66 : (sdel < 0 ? 66 : 38));
+                    psz_hd_draw_text(ren, mx + mw - vw, sy, val_px, vr, vg, vb, 255, vbuf);
+
+                    int by_bar = sy + lbl_px + fe_vh(vp, 4);
+                    psz_draw_mag_progress_bar(ren, mx, by_bar, mw, bar_h, sbar, sdel, 10,
+                                              k_psz_mag_stat_col[si][0], k_psz_mag_stat_col[si][1], k_psz_mag_stat_col[si][2]);
+                }
+
+                /* Hungry: Yes (green) / No (red) */
+                int hy = m_foot_y - lbl_px - fe_vh(vp, 8);
+                psz_hd_draw_text(ren, mx, hy, lbl_px, 28, 94, 186, 255, "Hungry");
+                const char *htxt = sub->mag_hungry ? "Yes" : "No";
+                int hw = psz_hd_text_width(val_px, htxt);
+                psz_hd_draw_text(ren, mx + mw - hw, hy, val_px,
+                                 sub->mag_hungry ? 24 : 186, sub->mag_hungry ? 148 : 44, sub->mag_hungry ? 62 : 50, 255, htxt);
+            } else {
+                /* PAGE 2/2: Lv, Sync gauge, Photon Blast, Nature, Hungry */
+                int row_step = fe_vh(vp, 40);
+                char buf[32];
+
+                psz_hd_draw_text(ren, mx, my, lbl_px, 28, 94, 186, 255, "Lv");
+                snprintf(buf, sizeof(buf), "%d", sub->mag_lv);
+                psz_hd_draw_text(ren, mx + mw - psz_hd_text_width(val_px, buf), my, val_px, 18, 24, 38, 255, buf);
+                my += fe_vh(vp, 28);
+
+                psz_hd_draw_text(ren, mx, my, lbl_px, 28, 94, 186, 255, "Sync");
+                snprintf(buf, sizeof(buf), "%d%%", sub->mag_sync);
+                psz_hd_draw_text(ren, mx + mw - psz_hd_text_width(val_px, buf), my, val_px, 18, 24, 38, 255, buf);
+                psz_draw_mag_progress_bar(ren, mx, my + lbl_px + 4, mw, fe_vh(vp, 12),
+                                          sub->mag_sync, 0, 100, 68, 198, 246);
+                my += row_step + fe_vh(vp, 10);
+
+                psz_hd_draw_text(ren, mx, my, lbl_px, 28, 94, 186, 255, "Photon Blast");
+                const char *pb = sub->mag_pb_name[0] ? sub->mag_pb_name : "None";
+                psz_hd_draw_text(ren, mx + mw - psz_hd_text_width(val_px, pb), my, val_px, 18, 24, 38, 255, pb);
+                fe_fill_rect(ren, mx, my + lbl_px + 8, mw, 1, 152, 184, 214, 175);
+                my += row_step;
+
+                psz_hd_draw_text(ren, mx, my, lbl_px, 28, 94, 186, 255, "Nature");
+                const char *nt = sub->mag_nature_name[0] ? sub->mag_nature_name : "None";
+                psz_hd_draw_text(ren, mx + mw - psz_hd_text_width(val_px, nt), my, val_px, 18, 24, 38, 255, nt);
+                fe_fill_rect(ren, mx, my + lbl_px + 8, mw, 1, 152, 184, 214, 175);
+
+                int hy = m_foot_y - lbl_px - fe_vh(vp, 8);
+                psz_hd_draw_text(ren, mx, hy, lbl_px, 28, 94, 186, 255, "Hungry");
+                const char *htxt = sub->mag_hungry ? "Yes" : "No";
+                psz_hd_draw_text(ren, mx + mw - psz_hd_text_width(val_px, htxt), hy, val_px,
+                                 sub->mag_hungry ? 24 : 186, sub->mag_hungry ? 148 : 44, sub->mag_hungry ? 62 : 50, 255, htxt);
+            }
+
+            /* Bottom [L]  1/2  [R] Page Control Row (crisp dark square caps like Image 1!) */
+            {
+                int cap = fe_spx(vp, 22);
+                int py_mid = m_foot_y + m_foot_h / 2;
+                int ppx = fe_spx(vp, 15);
+                const char *pgs = mag_pg ? "2/2" : "1/2";
+                int pw_t = psz_hd_text_width(ppx, pgs);
+                if (prompts) {
+                    psz_draw_prompt_icon(ren, prompts, plat, PSZ_PROMPT_L, mx, py_mid - cap / 2, cap);
+                    psz_draw_prompt_icon(ren, prompts, plat, PSZ_PROMPT_R, mx + mw - cap, py_mid - cap / 2, cap);
+                }
+                psz_hd_draw_text(ren, mx + (mw - pw_t) / 2, py_mid - ppx / 2, ppx, 28, 94, 186, 255, pgs);
+            }
+        }
+
+        /* 3. Floating Action Popup (Feed / Equip) when selecting a Mag */
+        if (sub->popup_mode == 1) {
+            int pw = fe_vw(vp, 176);
+            if (pw < 156) pw = 156;
+            int phdr = fe_vh(vp, 28);
+            if (phdr < 24) phdr = 24;
+            int prow_h = fe_vh(vp, 32);
+            if (prow_h < 26) prow_h = 26;
+            int ph = phdr + sub->popup_count * prow_h + fe_vh(vp, 18);
+            int px = lx + lw + fe_vw(vp, 10);
+            int py = ly + hdr_h + fe_vh(vp, 24);
+            psz_draw_dc_stepped_window(ren, px, py, pw, ph, (pw * 66) / 100, phdr, 8,
+                                       sub->popup_title[0] ? sub->popup_title : "Mag Action");
+            int p_ix = px + 12, p_iw = pw - 24, p_cy = py + phdr + 8;
+            for (int pi = 0; pi < sub->popup_count; pi++) {
+                psz_draw_glass_row(ren, p_ix, p_cy + pi * prow_h, p_iw, prow_h, 3, 2,
+                                   sub->popup_cursor == pi, !sub->popup_enabled[pi],
+                                   sub->popup_labels[pi], "", 0);
+            }
+        }
+
+        /* 4. Full-Width Bottom Description & Prompts Bar (exact Image 1!) */
+        int ok_ic   = confirm_south ? PSZ_PROMPT_SOUTH : PSZ_PROMPT_EAST;
+        int back_ic = confirm_south ? PSZ_PROMPT_EAST  : PSZ_PROMPT_SOUTH;
+        if (is_feed) {
+            const PszHintItem items[4] = {
+                { ok_ic, "Feed" }, { back_ic, "Back" },
+                { PSZ_PROMPT_L, "Mag Page" }, { PSZ_PROMPT_START, "Close" }
+            };
+            psz_draw_dc_desc_bar(ren, vp, prompts, plat,
+                                 sub->detail_desc[0] ? sub->detail_desc : "Select an item to feed your Mag.",
+                                 items, 4);
+        } else {
+            const PszHintItem items[4] = {
+                { ok_ic, "OK" }, { back_ic, "Back" },
+                { PSZ_PROMPT_L, "Mag Page" }, { PSZ_PROMPT_START, "Close" }
+            };
+            psz_draw_dc_desc_bar(ren, vp, prompts, plat,
+                                 sub->detail_desc[0] ? sub->detail_desc : "Select a Mag to feed or equip.",
+                                 items, 4);
+        }
+        return;
+    }
+
+    /* ---- ITEMS (4) / EQUIP (5) ---- */
     int lx = fe_vx(vp, 6);
     int ly = fe_vy(vp, 108);
-    int lw = fe_vw(vp, 308);
-    if (lw < 248) lw = 248;
-    int lh = fe_vh(vp, 386);
-    int max_lh = vp.y + vp.h - ly - fe_vh(vp, 44);
-    if (lh > max_lh) lh = max_lh;
+    int lw = fe_vw(vp, 324);
+    if (lw < 256) lw = 256;
+    int desc_bar_h = fe_vh(vp, 62);
+    if (desc_bar_h < 52) desc_bar_h = 52;
+    int lh = (vp.y + vp.h - desc_bar_h - fe_vh(vp, 16)) - ly;
+    if (lh > fe_vh(vp, 356)) lh = fe_vh(vp, 356);
     if (lh < 220) lh = 220;
     int hdr_h = fe_vh(vp, 32);
     if (hdr_h < 26) hdr_h = 26;
 
-    /* Left 9-Slice PSZ Window (exact Mock 2 Main Menu / System skin!) */
-    if (sk && sk->window_hdr) {
-        int sm = (lw * 24) / 308;
-        if (sm < 18) sm = 18;
-        psz_skin_draw_9slice(ren, sk->window_hdr,
-                             PSZ_SKIN_WINDOW_HDR_9SLICE_W, PSZ_SKIN_WINDOW_HDR_9SLICE_H,
-                             30, 30, 50, 28,
-                             lx, ly, lw, lh,
-                             sm, sm, hdr_h, fe_vh(vp, 14));
-    } else {
-        psz_draw_glass_panel(ren, lx, ly, lw, lh, cut);
-    }
-
-    int hdr_px = (hdr_h * 60) / 100;
-    if (hdr_px < 13) hdr_px = 13;
-    psz_hd_draw_text(ren, lx + fe_vw(vp, 16), ly + (hdr_h - hdr_px) / 2, hdr_px, 18, 26, 40, 255,
-                     sub->list_title[0] ? sub->list_title : sub->title);
-
-    /* Pack count right-aligned inside header on Items */
-    if (sub->hud_id == 4 && sub->bag_cap > 0) {
-        char capbuf[24];
-        snprintf(capbuf, sizeof(capbuf), "%d / %d", sub->bag_used, sub->bag_cap);
-        int cw_t = psz_hd_text_width(hdr_px - 2, capbuf);
-        psz_hd_draw_text(ren, lx + lw - cw_t - fe_vw(vp, 18), ly + (hdr_h - (hdr_px - 2)) / 2,
-                         hdr_px - 2, 36, 56, 84, 255, capbuf);
-    }
+    /* Left Unified Stepped PSZ Window (Items / Equip) */
+    psz_draw_dc_stepped_window(ren, lx, ly, lw, lh, (lw * 58) / 100, hdr_h, cut,
+                               sub->list_title[0] ? sub->list_title : sub->title);
 
     int ix = lx + fe_vw(vp, 16);
     int iw = lw - fe_vw(vp, 32);
-    int cy = ly + hdr_h + fe_vh(vp, 6);
+    int cy = ly + hdr_h + fe_vh(vp, 8);
 
-    /* Optional 4-Tab Bar (Items / Mag Feed) */
+    /* Unified 4-Tab Bar (matching Mag Feed & Shops!) */
     if (sub->tab_count > 0) {
         int tab_h = fe_vh(vp, 26);
         if (tab_h < 22) tab_h = 22;
-        int gap = 4;
-        int tw = (iw - gap * (sub->tab_count - 1)) / sub->tab_count;
-        int tpx = (tab_h * 56) / 100;
-        if (tpx < 11) tpx = 11;
-        for (int ti = 0; ti < sub->tab_count; ti++) {
-            int tx = ix + ti * (tw + gap);
-            int act = (ti == sub->active_tab);
-            if (act) {
-                psz_fill_chamfer(ren, tx, cy, tw, tab_h, 4, 246, 172, 24, 255);
-                psz_draw_chamfer_border(ren, tx, cy, tw, tab_h, 4, 184, 106, 12, 255);
-            } else {
-                psz_fill_chamfer(ren, tx, cy, tw, tab_h, 4, 212, 230, 246, 235);
-                psz_draw_chamfer_border(ren, tx, cy, tw, tab_h, 4, 118, 152, 188, 230);
-            }
-            const char *tl = sub->tab_labels[ti];
-            int lw_t = psz_hd_text_width(tpx, tl);
-            psz_hd_draw_text(ren, tx + (tw - lw_t) / 2, cy + (tab_h - tpx) / 2, tpx,
-                             act ? 20 : 38, act ? 24 : 58, act ? 36 : 86, 255, tl);
-        }
+        const char *tlbls[8];
+        int tc = sub->tab_count < 8 ? sub->tab_count : 8;
+        for (int ti = 0; ti < tc; ti++) tlbls[ti] = sub->tab_labels[ti];
+        psz_draw_tab_bar(ren, ix, cy, iw, tab_h, tlbls, tc, sub->active_tab);
         cy += tab_h + fe_vh(vp, 6);
     }
 
-    /* Scrollable Item / Equip / Mag List */
-    int list_bottom = ly + lh - fe_vh(vp, 16);
+    /* Bottom Footer inside Left Window: Item Pack X/40 + Meseta (Image 1 style!) */
+    int foot_h = fe_vh(vp, 22);
+    if (foot_h < 18) foot_h = 18;
+    int foot_y = ly + lh - foot_h - fe_vh(vp, 8);
+    fe_fill_rect(ren, ix, foot_y - 3, iw, 1, 140, 174, 208, 185);
+    {
+        int fpx = fe_spx(vp, 11);
+        int fy_t = foot_y + (foot_h - fpx) / 2;
+        char pbuf[32], mbuf[24], mline[36];
+        if (sub->bag_cap > 0) snprintf(pbuf, sizeof(pbuf), "Item Pack %d/%d", sub->bag_used, sub->bag_cap);
+        else pbuf[0] = '\0';
+        if (pbuf[0]) psz_hd_draw_text(ren, ix + 4, fy_t, fpx, 32, 82, 154, 255, pbuf);
+        psz_fmt_commas(mbuf, sizeof(mbuf), fe->play_meseta);
+        snprintf(mline, sizeof(mline), "%s Meseta", mbuf);
+        int mw = psz_hd_text_width(fpx, mline);
+        psz_hd_draw_text(ren, ix + iw - mw - 4, fy_t, fpx, 32, 82, 154, 255, mline);
+    }
+
+    /* Scrollable Item / Equip List */
+    int list_bottom = foot_y - 5;
     int list_h = list_bottom - cy;
     int row_h = fe_vh(vp, 32);
     if (row_h < 25) row_h = 25;
@@ -2774,12 +3648,12 @@ static void psz_draw_desktop_native_submenu(SDL_Renderer *ren, SDL_Rect vp, SDL_
         }
     }
 
-    /* Bottom-Right Detail Card (replaces the Start Menu 1/4 stats panel!) */
+    /* Right Detail Card positioned cleanly above the full-width bottom Description Bar */
     if (sub->detail_valid) {
-        int dw = fe_vw(vp, 360);
-        int dh = fe_vh(vp, 246);
-        int dx = vp.x + vp.w - dw - fe_vw(vp, 10);
-        int dy = vp.y + vp.h - dh - fe_vh(vp, 26);
+        int dw = fe_vw(vp, 356);
+        int dh = fe_vh(vp, sub->mag_active ? 290 : 250);
+        int dx = vp.x + vp.w - dw - fe_vw(vp, 12);
+        int dy = (vp.y + vp.h - desc_bar_h - fe_vh(vp, 16)) - dh;
         psz_draw_glass_panel(ren, dx, dy, dw, dh, cut);
 
         int d_ix = dx + fe_vw(vp, 16);
@@ -2846,8 +3720,32 @@ static void psz_draw_desktop_native_submenu(SDL_Renderer *ren, SDL_Rect vp, SDL_
             d_y += (desc_px + 2) * 2 + 4;
         }
 
-        /* Live Stats + Green/Red Upgrade Deltas */
-        if (sub->stat_count > 0) {
+        /* Live Stats: Colored MAG Progress Bars when inspecting a Mag, otherwise RPG stats + upgrade deltas */
+        if (sub->mag_active) {
+            int mpx = fe_spx(vp, 12);
+            char lvbuf[24];
+            snprintf(lvbuf, sizeof(lvbuf), "Lv %d  |  Sync %d%%", sub->mag_lv, sub->mag_sync);
+            psz_hd_draw_text(ren, d_ix + 2, d_y, mpx, 32, 82, 154, 255, lvbuf);
+            const char *htxt = sub->mag_hungry ? "Hungry: Yes" : "Hungry: No";
+            psz_hd_draw_text(ren, d_ix + d_iw - psz_hd_text_width(mpx, htxt) - 2, d_y, mpx,
+                             sub->mag_hungry ? 24 : 186, sub->mag_hungry ? 142 : 44, sub->mag_hungry ? 62 : 50, 255, htxt);
+            d_y += mpx + 6;
+            int avail_mh = (dy + dh - fe_vh(vp, 10)) - d_y;
+            int msh = avail_mh / 4;
+            if (msh < 22) msh = 22;
+            int mbar_h = fe_vh(vp, 9);
+            if (mbar_h < 7) mbar_h = 7;
+            for (int si = 0; si < 4; si++) {
+                int sy = d_y + si * msh;
+                char vbuf[12];
+                snprintf(vbuf, sizeof(vbuf), "%d", sub->mag_stat_lv[si]);
+                psz_hd_draw_text(ren, d_ix + 2, sy, mpx, 32, 82, 154, 255, k_psz_mag_stat_lbl[si]);
+                psz_hd_draw_text(ren, d_ix + d_iw - psz_hd_text_width(mpx, vbuf) - 2, sy, mpx, 18, 24, 38, 255, vbuf);
+                psz_draw_mag_progress_bar(ren, d_ix + 2, sy + mpx + 2, d_iw - 4, mbar_h,
+                                          sub->mag_stat_bar[si], 0, 10,
+                                          k_psz_mag_stat_col[si][0], k_psz_mag_stat_col[si][1], k_psz_mag_stat_col[si][2]);
+            }
+        } else if (sub->stat_count > 0) {
             int avail_sh = (dy + dh - fe_vh(vp, 12)) - d_y;
             int srh = avail_sh / sub->stat_count;
             if (srh > fe_vh(vp, 24)) srh = fe_vh(vp, 24);
@@ -2884,22 +3782,11 @@ static void psz_draw_desktop_native_submenu(SDL_Renderer *ren, SDL_Rect vp, SDL_
                                         : (phdr + fe_vh(vp, 76));
         int px = lx + lw + fe_vw(vp, 10);
         int py = ly + hdr_h + fe_vh(vp, 24);
-        if (sk && sk->window_hdr) {
-            psz_skin_draw_9slice(ren, sk->window_hdr,
-                                 PSZ_SKIN_WINDOW_HDR_9SLICE_W, PSZ_SKIN_WINDOW_HDR_9SLICE_H,
-                                 30, 30, 50, 28,
-                                 px, py, pw, ph,
-                                 16, 16, phdr, 12);
-        } else {
-            psz_draw_glass_panel(ren, px, py, pw, ph, 8);
-        }
-        int p_hpx = (phdr * 58) / 100;
-        if (p_hpx < 12) p_hpx = 12;
-        psz_hd_draw_text(ren, px + 14, py + (phdr - p_hpx) / 2, p_hpx, 18, 26, 40, 255,
-                         sub->popup_title[0] ? sub->popup_title : "Action");
+        psz_draw_dc_stepped_window(ren, px, py, pw, ph, (pw * 66) / 100, phdr, 8,
+                                   sub->popup_title[0] ? sub->popup_title : "Action");
         int p_ix = px + 12;
         int p_iw = pw - 24;
-        int p_cy = py + phdr + 5;
+        int p_cy = py + phdr + 8;
         if (sub->popup_mode == 1) {
             for (int pi = 0; pi < sub->popup_count; pi++) {
                 psz_draw_glass_row(ren, p_ix, p_cy + pi * prow_h, p_iw, prow_h, 3, 2,
@@ -2920,21 +3807,20 @@ static void psz_draw_desktop_native_submenu(SDL_Renderer *ren, SDL_Rect vp, SDL_
         }
     }
 
-    /* Bottom Chrome: Angled [START] Close tab + slim prompt bar */
-    psz_draw_start_close_tab(ren, vp);
+    /* Bottom Full-Width Description & Prompts Bar (Dreamcast Image 1 style in PSZ colors!) */
     int ok_ic   = confirm_south ? PSZ_PROMPT_SOUTH : PSZ_PROMPT_EAST;
     int back_ic = confirm_south ? PSZ_PROMPT_EAST  : PSZ_PROMPT_SOUTH;
     if (sub->tab_count > 0) {
         const PszHintItem items[4] = {
-            { ok_ic, "Select" }, { back_ic, "Back" },
-            { PSZ_PROMPT_L, "Tab" }, { PSZ_PROMPT_START, "Close" }
+            { ok_ic, "OK" }, { back_ic, "Back" },
+            { PSZ_PROMPT_L, "Next list" }, { PSZ_PROMPT_START, "Close" }
         };
-        psz_draw_floating_prompt_bar(ren, vp, prompts, plat, items, 4);
+        psz_draw_dc_desc_bar(ren, vp, prompts, plat, sub->detail_desc, items, 4);
     } else {
         const PszHintItem items[3] = {
-            { ok_ic, "Select" }, { back_ic, "Back" }, { PSZ_PROMPT_START, "Close" }
+            { ok_ic, "OK" }, { back_ic, "Back" }, { PSZ_PROMPT_START, "Close" }
         };
-        psz_draw_floating_prompt_bar(ren, vp, prompts, plat, items, 3);
+        psz_draw_dc_desc_bar(ren, vp, prompts, plat, sub->detail_desc, items, 3);
     }
 }
 
@@ -2979,63 +3865,30 @@ static void psz_draw_desktop_start_submenu_chrome(SDL_Renderer *ren, SDL_Rect vp
 static void psz_draw_desktop_msg_dialog(SDL_Renderer *ren, SDL_Rect vp, SDL_Texture *prompts[4][8],
                                         int plat, int confirm_south, const PszFrontendUiState *fe) {
     int cw = fe_vw(vp, 620);
-    int ch = fe_vh(vp, 210);
+    int ch = fe_vh(vp, 214);
     int cx = vp.x + (vp.w - cw) / 2;
-    int cy = vp.y + vp.h - ch - fe_vh(vp, 44);
-    int tsc = (vp.h >= 600) ? 2 : 1;
+    int cy = vp.y + vp.h - ch - fe_vh(vp, 48);
     int cut = (vp.h >= 600) ? 10 : 7;
-    int hdr_h = 7 * tsc + ((tsc >= 2) ? 14 : 10);
-    const char *hdr = (fe->hud_id == 16) ? "QUEST NOTICE" : "MESSAGE PACK";
+    int hdr_h = fe_vh(vp, 32);
+    if (hdr_h < 26) hdr_h = 26;
+    const char *hdr = (fe->hud_id == 16) ? "Quest Notice" : "Message Pack";
 
     SDL_SetRenderDrawBlendMode(ren, SDL_BLENDMODE_BLEND);
-    psz_draw_glass_panel(ren, cx, cy, cw, ch, cut);
-    psz_draw_diag_tab_hdr(ren, cx, cy, (cw * 46) / 100, hdr_h, cut, tsc, hdr);
+    psz_draw_dc_stepped_window(ren, cx, cy, cw, ch, (cw * 44) / 100, hdr_h, cut, hdr);
 
-    int pad = fe_vw(vp, 12);
+    int pad = fe_vw(vp, 18);
     int bx = cx + pad;
-    int by = cy + hdr_h + fe_vh(vp, 6);
+    int by = cy + hdr_h + fe_vh(vp, 12);
     int bw = cw - pad * 2;
-    int bh = ch - (by - cy) - fe_vh(vp, 36);
-    psz_draw_psz_inner_box(ren, bx, by, bw, bh);
+    int px_h = fe_spx(vp, 16);
+    const char *src = fe->msg_text[0] ? fe->msg_text : "Reading data...";
+    fe_draw_hd_wrapped(ren, bx, by, bw, px_h, 5, 5, 20, 30, 48, 255, src);
 
-    const char *src = fe->msg_text[0] ? fe->msg_text : "READING DATA...";
-    int fsc = (vp.h >= 700) ? 2 : 1;
-    int char_w = 6 * fsc;
-    int max_cols = (bw - 24) / (char_w > 0 ? char_w : 6);
-    if (max_cols < 16) max_cols = 16;
-    if (max_cols > 72) max_cols = 72;
-    int line_h = 10 * fsc + 4;
-    int ly = by + 12;
-    int max_y = by + bh - line_h;
-
-    const char *p = src;
-    while (*p && ly <= max_y) {
-        char line[80];
-        int len = 0, last_sp = -1;
-        while (p[len] && p[len] != '\n' && len < max_cols) {
-            if (p[len] == ' ') last_sp = len;
-            len++;
-        }
-        int take = len;
-        if (p[len] && p[len] != '\n' && last_sp > 0) take = last_sp;
-        memcpy(line, p, (size_t)take);
-        line[take] = '\0';
-        psz_ui_draw_text(ren, bx + 12, ly, fsc, 20, 30, 48, 255, line);
-        ly += line_h;
-        p += take;
-        if (*p == '\n' || *p == ' ') p++;
-    }
-
-    int ok_ic   = confirm_south ? PSZ_PROMPT_SOUTH : PSZ_PROMPT_EAST;
-    int back_ic = confirm_south ? PSZ_PROMPT_EAST  : PSZ_PROMPT_SOUTH;
-    int ic = (vp.h >= 620) ? 18 : 14;
-    int fy = cy + ch - ic - fe_vh(vp, 10);
-    int fx = cx + cw - fe_vw(vp, 156);
-    psz_draw_prompt_icon(ren, prompts, plat, ok_ic, fx, fy, ic);
-    fx += ic + 4;
-    psz_draw_prompt_icon(ren, prompts, plat, back_ic, fx, fy, ic);
-    fx += ic + 6;
-    psz_ui_draw_text(ren, fx, fy + (ic - 7) / 2, 1, 22, 34, 52, 255, "CLOSE");
+    int eff_south = (plat == PSZ_PROMPT_PLAT_KB) ? 1 : confirm_south;
+    int ok_ic   = eff_south ? PSZ_PROMPT_SOUTH : PSZ_PROMPT_EAST;
+    int back_ic = eff_south ? PSZ_PROMPT_EAST  : PSZ_PROMPT_SOUTH;
+    const PszHintItem items[2] = { { ok_ic, "Continue" }, { back_ic, "Close" } };
+    psz_draw_floating_prompt_bar(ren, vp, prompts, plat, items, 2);
 }
 
 /* Native Single-Screen Game Over / Revive Dialog (HUD[7]) */
@@ -3063,50 +3916,23 @@ static void psz_draw_desktop_death_dialog(SDL_Renderer *ren, SDL_Rect vp, SDL_Te
     int ch = fe_vh(vp, is_choice ? 236 : 168);
     if (ch < (is_choice ? 190 : 136)) ch = is_choice ? 190 : 136;
     int cx = vp.x + (vp.w - cw) / 2;
-    int cy = vp.y + (vp.h - ch) / 2 + fe_vh(vp, 28);
-    int tsc = (vp.h >= 600) ? 2 : 1;
-    int hdr_h = 7 * tsc + ((tsc >= 2) ? 14 : 10);
+    int cy = vp.y + (vp.h - ch) / 2 + fe_vh(vp, 20);
+    int hdr_h = fe_vh(vp, 32);
+    if (hdr_h < 26) hdr_h = 26;
 
-    psz_draw_glass_panel(ren, cx, cy, cw, ch, cut);
-    psz_draw_diag_tab_hdr(ren, cx, cy, (cw * 44) / 100, hdr_h, cut, tsc, is_choice ? "RETURN TO CITY" : "INCAPACITATED");
+    psz_draw_dc_stepped_window(ren, cx, cy, cw, ch, (cw * 48) / 100, hdr_h, cut,
+                               is_choice ? "Return to City" : "Incapacitated");
 
-    int pad = fe_vw(vp, 14);
+    int pad = fe_vw(vp, 18);
     int bx = cx + pad;
-    int by = cy + hdr_h + fe_vh(vp, 8);
+    int by = cy + hdr_h + fe_vh(vp, 12);
     int bw = cw - pad * 2;
-    int bh = ch - (by - cy) - fe_vh(vp, 14);
-    psz_draw_psz_inner_box(ren, bx, by, bw, bh);
-
-    /* Render live message text (word-wrapped inside inner box) */
+    int px_h = fe_spx(vp, 16);
     const char *src = fe->msg_text[0] ? fe->msg_text
                                       : (is_choice ? "Return to the city?" : "You have fallen!");
-    int px_h = (vp.h >= 720) ? 18 : 14;
-    int max_w = bw - 28;
-    int ly = by + fe_vh(vp, 14);
-    int line_h = px_h + 6;
-    int max_msg_y = is_choice ? (by + bh - fe_vh(vp, 84)) : (by + bh - line_h - 8);
-    const char *p = src;
-    while (*p && ly <= max_msg_y) {
-        char line[96];
-        int len = 0, last_sp = -1;
-        while (p[len] && p[len] != '\n' && len < 90) {
-            line[len] = p[len];
-            line[len + 1] = '\0';
-            if (p[len] == ' ') last_sp = len;
-            if (psz_hd_text_width(px_h, line) > max_w && len > 0) break;
-            len++;
-        }
-        int take = len;
-        if (p[len] && p[len] != '\n' && last_sp > 0) take = last_sp;
-        memcpy(line, p, (size_t)take);
-        line[take] = '\0';
-        psz_hd_draw_text(ren, bx + 14, ly, px_h, 20, 30, 48, 255, line);
-        ly += line_h;
-        p += take;
-        if (*p == '\n' || *p == ' ') p++;
-    }
+    fe_draw_hd_wrapped(ren, bx, by, bw, px_h, 5, 3, 20, 30, 48, 255, src);
 
-    /* Yes / No selectable rows when in Return-to-City confirmation state (page_id == 2) */
+    /* Yes / No unified PSZ orange-highlight rows when in Return-to-City confirmation state */
     if (is_choice) {
         char c0[64], c1[64];
         c0[0] = '\0'; c1[0] = '\0';
@@ -3120,26 +3946,12 @@ static void psz_draw_desktop_death_dialog(SDL_Renderer *ren, SDL_Rect vp, SDL_Te
         if (!c0[0]) snprintf(c0, sizeof(c0), "Yes");
         if (!c1[0]) snprintf(c1, sizeof(c1), "No");
         const char *labels[2] = { c0, c1 };
-        int row_h = fe_vh(vp, 30);
-        if (row_h < 24) row_h = 24;
-        int row_gap = 6;
-        int total_rows_h = row_h * 2 + row_gap;
-        int ry0 = by + bh - total_rows_h - 10;
-        int rx = bx + 12;
-        int rw = bw - 24;
+        int row_h = fe_vh(vp, 32);
+        if (row_h < 26) row_h = 26;
+        int ry0 = cy + ch - row_h * 2 - fe_vh(vp, 14);
         int sel = (fe->cursor == 1) ? 1 : 0;
         for (int i = 0; i < 2; i++) {
-            int ry = ry0 + i * (row_h + row_gap);
-            if (i == sel) {
-                fe_fill_rect(ren, rx, ry, rw, row_h, 248, 166, 26, 255);
-                fe_fill_rect(ren, rx + 2, ry + 2, rw - 4, row_h / 3, 255, 198, 64, 180);
-                fe_draw_rect(ren, rx, ry, rw, row_h, 196, 112, 12, 255);
-            } else {
-                fe_fill_rect(ren, rx, ry, rw, row_h, 242, 247, 252, 235);
-                fe_draw_rect(ren, rx, ry, rw, row_h, 150, 178, 206, 220);
-            }
-            int ty = ry + (row_h - px_h) / 2;
-            psz_hd_draw_text(ren, rx + 14, ty, px_h, 20, 28, 44, 255, labels[i]);
+            psz_draw_glass_row(ren, bx, ry0 + i * row_h, bw, row_h, 4, 2, i == sel, 0, labels[i], "", 0);
         }
     }
 
@@ -3205,54 +4017,468 @@ static void psz_draw_desktop_palette_badges(SDL_Renderer *ren, SDL_Rect vp, SDL_
     }
 }
 
-/* Subtle Map Toggle key badge tucked cleanly on the top-right radar corner */
+/* Subtle Map Toggle key badge tucked cleanly on the top-right radar corner (unified PSZ icy-blue!) */
 static void psz_draw_desktop_radar_badge(SDL_Renderer *ren, SDL_Rect dst_rad,
                                          SDL_Texture *prompts[4][8], int plat) {
     SDL_SetRenderDrawBlendMode(ren, SDL_BLENDMODE_BLEND);
     if (plat == PSZ_PROMPT_PLAT_KB) {
         const char *lbl = "M";
-        int bw = 18, bh = 16;
+        int bw = 20, bh = 18;
         int bx = dst_rad.x + 6;
         int by = dst_rad.y + dst_rad.h - bh - 5;
-        psz_fill_chamfer(ren, bx, by, bw, bh, 3, 20, 30, 48, 225);
-        psz_draw_chamfer_border(ren, bx, by, bw, bh, 3, 96, 148, 196, 240);
-        psz_ui_draw_text(ren, bx + (bw - 5) / 2, by + (bh - 7) / 2, 1, 232, 242, 255, 255, lbl);
+        psz_fill_chamfer(ren, bx, by, bw, bh, 3, 34, 58, 92, 245);
+        psz_fill_chamfer(ren, bx + 1, by + 1, bw - 2, bh - 2, 2, 218, 236, 250, 242);
+        int tw = psz_hd_text_width(11, lbl);
+        psz_hd_draw_text(ren, bx + (bw - tw) / 2, by + (bh - 11) / 2, 11, 20, 32, 52, 255, lbl);
     } else {
         int sz = 16;
         int bx = dst_rad.x + 6;
         int by = dst_rad.y + dst_rad.h - sz - 5;
-        psz_fill_chamfer(ren, bx - 2, by - 2, sz + 4, sz + 4, 3, 20, 30, 48, 220);
-        psz_draw_chamfer_border(ren, bx - 2, by - 2, sz + 4, sz + 4, 3, 96, 148, 196, 240);
+        psz_fill_chamfer(ren, bx - 2, by - 2, sz + 4, sz + 4, 3, 34, 58, 92, 235);
+        psz_fill_chamfer(ren, bx - 1, by - 1, sz + 2, sz + 2, 2, 218, 236, 250, 236);
         psz_draw_prompt_icon(ren, prompts, plat, PSZ_PROMPT_SELECT, bx, by, sz);
     }
 }
 
-/* Native PSZ-Style Light Icy-Blue Party Member HP Cards (Kai, Sarisa, Ogi, Reve, Co-op allies) */
+/* Crisp flat-top scanline-filled hexagon centered at (cx, cy) with half-width rx and half-height ry */
+static void psz_fill_hex(SDL_Renderer *ren, int cx, int cy, int rx, int ry,
+                         uint8_t r, uint8_t g, uint8_t b, uint8_t a) {
+    if (rx <= 1 || ry <= 1) return;
+    SDL_SetRenderDrawColor(ren, r, g, b, a);
+    int flat_hw = (rx + 1) / 2;
+    for (int dy = -ry; dy <= ry; dy++) {
+        int ady = dy < 0 ? -dy : dy;
+        int hw = rx - ((rx - flat_hw) * ady) / ry;
+        if (hw > 0) {
+            SDL_Rect row = { cx - hw, cy + dy, hw * 2 + 1, 1 };
+            SDL_RenderFillRect(ren, &row);
+        }
+    }
+}
+
+/* Crisp speech bubble with "..." icon inside the Top (North) Visual Chat hex */
+static void psz_draw_chat_bubble_icon(SDL_Renderer *ren, int cx, int cy, int sz,
+                                      uint8_t r, uint8_t g, uint8_t b) {
+    int bw = (sz * 78) / 100;
+    int bh = (sz * 54) / 100;
+    if (bw < 14) bw = 14;
+    if (bh < 10) bh = 10;
+    int bx = cx - bw / 2;
+    int by = cy - bh / 2 - (sz / 14);
+    int cut = (bh >= 18) ? 4 : 2;
+    /* Bubble body + dark inner well + speech tail */
+    psz_fill_chamfer(ren, bx, by, bw, bh, cut, r, g, b, 255);
+    int pad = (bh >= 18) ? 3 : 2;
+    psz_fill_chamfer(ren, bx + pad, by + pad, bw - pad * 2, bh - pad * 2, cut > 1 ? cut - 1 : 1, 16, 22, 36, 255);
+    /* Tail triangle bottom-left */
+    int tx = bx + (bw * 26) / 100;
+    int ty = by + bh - 1;
+    int th = (sz * 18) / 100;
+    if (th < 4) th = 4;
+    for (int i = 0; i < th; i++) {
+        int tw = th - i;
+        fe_fill_rect(ren, tx, ty + i, tw + 1, 1, r, g, b, 255);
+    }
+    /* Three crisp dots "..." inside bubble */
+    int dot = (bh >= 22) ? 4 : ((bh >= 14) ? 3 : 2);
+    int gap = dot + ((bw >= 24) ? 4 : 2);
+    int dx0 = cx - gap;
+    int dy0 = by + (bh - dot) / 2;
+    for (int k = 0; k < 3; k++) {
+        fe_fill_rect(ren, dx0 + k * gap - dot / 2, dy0, dot, dot, r, g, b, 255);
+    }
+}
+
+/* Dreamcast-inspired 4-Button Interlocking Hexagonal Diamond Action Palette (in PSZ colors +
+ * Xbox / DualShock / Super Famicom / Keyboard button color schemes!).
+ * Layout:
+ *   Top    (North / DS X): Visual Chat speech bubble (...)
+ *   Left   (West  / DS Y): Palette Slot 2 (Heavy / Tech / Item)
+ *   Bottom (South / DS B): Palette Slot 1 (Dodge / Tech / Item)
+ *   Right  (East  / DS A): Palette Slot 0 (Normal / Interact / Tech / Item)
+ *   Lower-right nook:      [R] Back-Palette flip badge (glows warm gold on Page 2!) */
+static void psz_draw_desktop_4btn_palette(SDL_Renderer *ren, SDL_Rect vp,
+                                          SDL_Texture *act_icons[2],
+                                          SDL_Texture *prompts[4][8],
+                                          int plat, const PszFrontendUiState *fe,
+                                          int show_prompts) {
+    if (!ren || !fe) return;
+    SDL_SetRenderDrawBlendMode(ren, SDL_BLENDMODE_BLEND);
+
+    int rx = fe_spx(vp, 32);
+    if (rx < 26) rx = 26;
+    int ry = (rx * 87) / 100;
+    int step_x = (rx * 150) / 100;
+    int step_y = (ry * 104) / 100;
+    int margin_r = fe_spx(vp, 18);
+    int margin_b = fe_spx(vp, 12);
+    int dcx = vp.x + vp.w - margin_r - rx - step_x;
+    int dcy = vp.y + vp.h - margin_b - ry - step_y;
+
+    /* Per-controller-scheme 4-button ring colors: [0]=Top(N), [1]=Left(W), [2]=Bottom(S), [3]=Right(E) */
+    uint8_t ring_col[4][3];
+    if (plat == PSZ_PROMPT_PLAT_XBOX) {
+        /* Xbox: Y(Top)=Yellow, X(Left)=Blue, A(Bottom)=Green, B(Right)=Red */
+        const uint8_t c[4][3] = { {246,200,36}, {52,152,248}, {54,210,92}, {236,70,74} };
+        memcpy(ring_col, c, sizeof(c));
+    } else if (plat == PSZ_PROMPT_PLAT_PS) {
+        /* DualShock / PlayStation: Triangle(Top)=Mint-Green, Square(Left)=Pink, Cross(Bottom)=Blue, Circle(Right)=Red */
+        const uint8_t c[4][3] = { {64,224,174}, {238,124,208}, {104,166,255}, {248,102,102} };
+        memcpy(ring_col, c, sizeof(c));
+    } else if (plat == PSZ_PROMPT_PLAT_SWITCH) {
+        /* Super Famicom / Nintendo Switch: X(Top)=Blue, Y(Left)=Green, B(Bottom)=Yellow, A(Right)=Red */
+        const uint8_t c[4][3] = { {52,144,246}, {48,202,92}, {248,204,40}, {238,66,70} };
+        memcpy(ring_col, c, sizeof(c));
+    } else if (plat == PSZ_PROMPT_PLAT_POS) {
+        /* Positional (N/S/E/W): N=Gold, W=Sky Blue, S=Green, E=Red (matches psz_setup_ui.h) */
+        const uint8_t c[4][3] = { {248,204,72}, {86,178,255}, {72,212,128}, {244,108,108} };
+        memcpy(ring_col, c, sizeof(c));
+    } else {
+        /* Keyboard: cohesive PSZ icy-blue / cyan action rings */
+        const uint8_t c[4][3] = { {84,220,242}, {112,174,236}, {112,174,236}, {88,194,252} };
+        memcpy(ring_col, c, sizeof(c));
+    }
+
+    const int hcx[4] = { dcx, dcx - step_x, dcx, dcx + step_x };
+    const int hcy[4] = { dcy - step_y, dcy, dcy + step_y, dcy };
+    /* Map diamond position -> DS HUD slot index (-1 for Top/Visual Chat, 2=West/Y, 1=South/B, 0=East/A) */
+    const int slot_map[4] = { -1, 2, 1, 0 };
+    (void)prompts;
+    int pal_page = (fe->pal_page == 1) ? 1 : 0;
+    int bw_out = (rx >= 36) ? 3 : 2;
+    int bw_col = (rx >= 36) ? 4 : 3;
+    int bw_in  = (rx >= 36) ? 2 : 1;
+
+    /* Crisp dark honeycomb backing joining all 4 hexagons cleanly (exact mockup look!) */
+    for (int i = 0; i < 4; i++) {
+        psz_fill_hex(ren, hcx[i] + 2, hcy[i] + 3, rx + 2, ry + 2, 4, 8, 16, 130);
+    }
+    for (int i = 0; i < 4; i++) {
+        psz_fill_hex(ren, hcx[i], hcy[i], rx + 2, ry + 2, 12, 18, 28, 255);
+        uint8_t rim_r = (pal_page && i > 0) ? 246 : 44;
+        uint8_t rim_g = (pal_page && i > 0) ? 174 : 62;
+        uint8_t rim_b = (pal_page && i > 0) ? 36  : 86;
+        psz_fill_hex(ren, hcx[i], hcy[i], rx, ry, rim_r, rim_g, rim_b, 252);
+    }
+
+    /* Draw each individual hexagon's controller-colored ring, dark charcoal well, and bold icon */
+    for (int i = 0; i < 4; i++) {
+        int cx = hcx[i], cy = hcy[i];
+        int sl = slot_map[i];
+        int active_st = (sl >= 0) ? fe->pal_states[sl] : 0;
+        int is_lit = (active_st == 2 || active_st == 3 || active_st == 4);
+
+        uint8_t rr = is_lit ? 255 : ring_col[i][0];
+        uint8_t rg = is_lit ? 220 : ring_col[i][1];
+        uint8_t rb = is_lit ? 96  : ring_col[i][2];
+        psz_fill_hex(ren, cx, cy, rx - bw_out + 1, ry - bw_out + 1, rr, rg, rb, 255);
+        int well_rx = rx - bw_out - bw_col + 1;
+        int well_ry = ry - bw_out - bw_col + 1;
+        psz_fill_hex(ren, cx, cy, well_rx, well_ry, 10, 14, 24, 255);
+        psz_fill_hex(ren, cx, cy, well_rx - bw_in, well_ry - bw_in,
+                     is_lit ? 42 : 18, is_lit ? 36 : 24, is_lit ? 24 : 36, 250);
+
+        int ic_sz = (well_ry * 146) / 100;
+        if (ic_sz < 22) ic_sz = 22;
+        if (i == 0) {
+            /* Top Hex: Visual Chat speech bubble (...) */
+            psz_draw_chat_bubble_icon(ren, cx, cy, ic_sz, 232, 244, 255);
+        } else if (sl >= 0) {
+            int bank = fe->pal_live_bank[sl];
+            int spr  = fe->pal_live_spr[sl];
+            int qty  = fe->pal_live_qty[sl];
+            if (act_icons && bank >= 0 && bank <= 1 && act_icons[bank] && spr >= 0 && spr < 32) {
+                SDL_Rect src = { spr * 24, 0, 24, 24 };
+                SDL_Rect dst = { cx - ic_sz / 2, cy - ic_sz / 2 - (qty >= 0 ? 2 : 0), ic_sz, ic_sz };
+                if (qty == 0) SDL_SetTextureAlphaMod(act_icons[bank], 125);
+                SDL_RenderCopy(ren, act_icons[bank], &src, &dst);
+                if (qty == 0) SDL_SetTextureAlphaMod(act_icons[bank], 255);
+            }
+            /* Stack count pill for slotted consumables / traps */
+            if (qty >= 0) {
+                char qbuf[10];
+                snprintf(qbuf, sizeof(qbuf), "x%d", qty);
+                int qpx = fe_spx(vp, 10);
+                int qw = psz_hd_text_width(qpx, qbuf);
+                int qx = cx - qw / 2;
+                int qy = cy + well_ry - qpx - 2;
+                fe_fill_rect(ren, qx - 3, qy - 1, qw + 6, qpx + 2, 10, 14, 24, 215);
+                psz_hd_draw_text(ren, qx, qy, qpx,
+                                 qty == 0 ? 244 : 246, qty == 0 ? 84 : 252, qty == 0 ? 88 : 255, 255, qbuf);
+            }
+        }
+    }
+
+    /* Tucked lower-right 60-deg slanted parallelogram [R] tab (exact Image 2 geometry!) */
+    {
+        int r_w = (rx * 114) / 100;
+        int r_h = (ry * 68) / 100;
+        if (r_w < 30) r_w = 30;
+        if (r_h < 22) r_h = 22;
+        int slant = (r_h * 58) / 100;
+        int r_x = dcx + (step_x * 62) / 100;
+        int r_y = dcy + step_y + ry - r_h;
+
+        /* Shadow + dark outer border + icy-blue/gold rim + dark charcoal inner fill */
+        for (int pass = 0; pass < 4; pass++) {
+            int ox = (pass == 0) ? 2 : 0;
+            int oy = (pass == 0) ? 3 : 0;
+            int ins = (pass == 0) ? 0 : (pass == 1 ? 0 : (pass == 2 ? 2 : 4));
+            uint8_t cr, cg, cb, ca;
+            if (pass == 0)      { cr = 6;   cg = 12;  cb = 22;  ca = 130; }
+            else if (pass == 1) { cr = 20;  cg = 32;  cb = 50;  ca = 255; }
+            else if (pass == 2) {
+                cr = pal_page ? 255 : 176; cg = pal_page ? 210 : 214; cb = pal_page ? 64 : 244; ca = 255;
+            } else {
+                cr = pal_page ? 236 : 16;  cg = pal_page ? 156 : 24;  cb = pal_page ? 18 : 40;  ca = 248;
+            }
+            SDL_SetRenderDrawColor(ren, cr, cg, cb, ca);
+            for (int dy = ins; dy < r_h - ins; dy++) {
+                int shift = ((r_h - 1 - dy) * slant) / (r_h > 1 ? r_h - 1 : 1);
+                int lx = r_x + ox + shift + ins;
+                int lw_row = r_w - ins * 2;
+                if (lw_row > 0) {
+                    SDL_Rect row = { lx, r_y + oy + dy, lw_row, 1 };
+                    SDL_RenderFillRect(ren, &row);
+                }
+            }
+        }
+        int rpx = (r_h * 66) / 100;
+        if (rpx < 11) rpx = 11;
+        const char *rlbl = (plat == PSZ_PROMPT_PLAT_KB) ? "W" : "R";
+        int rw_t = psz_hd_text_width(rpx, rlbl);
+        int rcx = r_x + slant / 2 + r_w / 2;
+        psz_hd_draw_text(ren, rcx - rw_t / 2, r_y + (r_h - rpx) / 2, rpx,
+                         pal_page ? 20 : 242, pal_page ? 24 : 250, pal_page ? 36 : 255, 255, rlbl);
+    }
+
+    /* On Keyboard only, tuck compact keycap letters inside the outer edge of each hex (on Gamepads,
+     * the 4 controller-colored hex rings keep Image 2's pure uncluttered honeycomb silhouette!). */
+    if (show_prompts && plat == PSZ_PROMPT_PLAT_KB) {
+        static const char *const k_kb_lbl[4] = { "S", "A", "Z", "X" };
+        int kpx = fe_spx(vp, 10);
+        int kh = kpx + 4;
+        int kw = kh + 2;
+        for (int i = 0; i < 4; i++) {
+            int kx = hcx[i] - kw / 2;
+            int ky = hcy[i] - ry + 2;
+            fe_fill_rect(ren, kx, ky, kw, kh, 12, 18, 30, 225);
+            fe_draw_rect(ren, kx, ky, kw, kh, 134, 186, 232, 235);
+            int tw = psz_hd_text_width(kpx, k_kb_lbl[i]);
+            psz_hd_draw_text(ren, kx + (kw - tw) / 2, ky + 2, kpx, 240, 248, 255, 255, k_kb_lbl[i]);
+        }
+    }
+
+    /* Context-action helper pill on Keyboard when standing near NPC / drop / door */
+    if (show_prompts && plat == PSZ_PROMPT_PLAT_KB && fe->pal_page == 0 && fe->pal_live_id[0] == 0) {
+        const char *msg = "[X] Interact";
+        int px_h = fe_spx(vp, 12);
+        int tw = psz_hd_text_width(px_h, msg);
+        int pw = tw + 14;
+        int ph = px_h + 6;
+        int px = dcx - pw / 2;
+        int py = dcy - step_y - ry - ph - 6;
+        psz_fill_chamfer(ren, px, py, pw, ph, 4, 178, 212, 240, 242);
+        psz_draw_chamfer_border(ren, px, py, pw, ph, 4, 38, 58, 88, 255);
+        psz_hd_draw_text(ren, px + 7, py + 3, px_h, 18, 26, 40, 255, msg);
+    }
+}
+
+/* Crisp HD Chamfered PSZ Icy-Blue Frame around the Top-Right Room Radar */
+static void psz_draw_desktop_radar_frame(SDL_Renderer *ren, SDL_Rect dst_rad,
+                                         SDL_Texture *tex_rad, const SDL_Rect *src_rad,
+                                         SDL_Texture *prompts[4][8], int plat, int show_prompts) {
+    if (!ren || !tex_rad || !src_rad) return;
+    SDL_SetRenderDrawBlendMode(ren, SDL_BLENDMODE_BLEND);
+    int pad = (dst_rad.w >= 180) ? 7 : 5;
+    int cut = (dst_rad.w >= 180) ? 10 : 7;
+    int fx = dst_rad.x - pad;
+    int fy = dst_rad.y - pad;
+    int fw = dst_rad.w + pad * 2;
+    int fh = dst_rad.h + pad * 2;
+
+    /* Drop shadow + icy-blue chamfered PSZ bezel + crisp dark/white rims */
+    psz_fill_chamfer(ren, fx + 3, fy + 4, fw, fh, cut, 8, 16, 30, 108);
+    psz_fill_chamfer(ren, fx, fy, fw, fh, cut, 174, 208, 238, 232);
+    psz_draw_chamfer_border(ren, fx, fy, fw, fh, cut, 32, 52, 82, 255);
+    psz_draw_chamfer_border(ren, fx + 1, fy + 1, fw - 2, fh - 2, cut > 1 ? cut - 1 : 1, 240, 249, 255, 235);
+    /* Dark sapphire inner radar screen backing */
+    int icut = cut > 3 ? cut - 3 : 3;
+    psz_fill_chamfer(ren, dst_rad.x, dst_rad.y, dst_rad.w, dst_rad.h, icut, 16, 30, 56, 224);
+    SDL_RenderCopy(ren, tex_rad, src_rad, &dst_rad);
+    psz_draw_chamfer_border(ren, dst_rad.x, dst_rad.y, dst_rad.w, dst_rad.h, icut, 68, 104, 144, 235);
+
+    if (show_prompts) {
+        psz_draw_desktop_radar_badge(ren, dst_rad, prompts, plat);
+    }
+}
+
+/* Crisp 1x DS pixel-art glyph helper for the native-grid Party Member HP Cards (104x34 DS px) */
+static void psz_px_draw_char(uint32_t *buf, int bw, int bh, int x, int y, char ch, uint32_t col, int compact) {
+    /* Clean 5x7 ASCII font (supports uppercase, lowercase, digits, '/') on the exact DS pixel grid */
+    static const uint8_t k_dig[11][7] = {
+        {0x0e,0x11,0x13,0x15,0x19,0x11,0x0e}, /* 0 */
+        {0x04,0x0c,0x04,0x04,0x04,0x04,0x0e}, /* 1 */
+        {0x0e,0x11,0x01,0x06,0x08,0x10,0x1f}, /* 2 */
+        {0x0e,0x11,0x01,0x06,0x01,0x11,0x0e}, /* 3 */
+        {0x02,0x06,0x0a,0x12,0x1f,0x02,0x02}, /* 4 */
+        {0x1f,0x10,0x1e,0x01,0x01,0x11,0x0e}, /* 5 */
+        {0x06,0x08,0x10,0x1e,0x11,0x11,0x0e}, /* 6 */
+        {0x1f,0x01,0x02,0x04,0x08,0x08,0x08}, /* 7 */
+        {0x0e,0x11,0x11,0x0e,0x11,0x11,0x0e}, /* 8 */
+        {0x0e,0x11,0x11,0x0f,0x01,0x02,0x0c}, /* 9 */
+        {0x01,0x02,0x02,0x04,0x08,0x08,0x10}  /* / */
+    };
+    static const uint8_t k_up[26][7] = {
+        {0x0e,0x11,0x11,0x1f,0x11,0x11,0x11}, /* A */
+        {0x1e,0x11,0x11,0x1e,0x11,0x11,0x1e}, /* B */
+        {0x0e,0x11,0x10,0x10,0x10,0x11,0x0e}, /* C */
+        {0x1e,0x11,0x11,0x11,0x11,0x11,0x1e}, /* D */
+        {0x1f,0x10,0x10,0x1e,0x10,0x10,0x1f}, /* E */
+        {0x1f,0x10,0x10,0x1e,0x10,0x10,0x10}, /* F */
+        {0x0e,0x11,0x10,0x17,0x11,0x11,0x0f}, /* G */
+        {0x11,0x11,0x11,0x1f,0x11,0x11,0x11}, /* H */
+        {0x0e,0x04,0x04,0x04,0x04,0x04,0x0e}, /* I */
+        {0x07,0x02,0x02,0x02,0x12,0x12,0x0c}, /* J */
+        {0x11,0x12,0x14,0x18,0x14,0x12,0x11}, /* K */
+        {0x10,0x10,0x10,0x10,0x10,0x10,0x1f}, /* L */
+        {0x11,0x1b,0x15,0x15,0x11,0x11,0x11}, /* M */
+        {0x11,0x19,0x15,0x13,0x11,0x11,0x11}, /* N */
+        {0x0e,0x11,0x11,0x11,0x11,0x11,0x0e}, /* O */
+        {0x1e,0x11,0x11,0x1e,0x10,0x10,0x10}, /* P */
+        {0x0e,0x11,0x11,0x11,0x15,0x12,0x0d}, /* Q */
+        {0x1e,0x11,0x11,0x1e,0x14,0x12,0x11}, /* R */
+        {0x0f,0x10,0x10,0x0e,0x01,0x01,0x1e}, /* S */
+        {0x1f,0x04,0x04,0x04,0x04,0x04,0x04}, /* T */
+        {0x11,0x11,0x11,0x11,0x11,0x11,0x0e}, /* U */
+        {0x11,0x11,0x11,0x11,0x11,0x0a,0x04}, /* V */
+        {0x11,0x11,0x11,0x15,0x15,0x1b,0x11}, /* W */
+        {0x11,0x11,0x0a,0x04,0x0a,0x11,0x11}, /* X */
+        {0x11,0x11,0x0a,0x04,0x04,0x04,0x04}, /* Y */
+        {0x1f,0x01,0x02,0x04,0x08,0x10,0x1f}  /* Z */
+    };
+    static const uint8_t k_lo[26][7] = {
+        {0x00,0x00,0x0e,0x01,0x0f,0x11,0x0f}, /* a */
+        {0x10,0x10,0x1e,0x11,0x11,0x11,0x1e}, /* b */
+        {0x00,0x00,0x0f,0x10,0x10,0x10,0x0f}, /* c */
+        {0x01,0x01,0x0f,0x11,0x11,0x11,0x0f}, /* d */
+        {0x00,0x00,0x0e,0x11,0x1f,0x10,0x0e}, /* e */
+        {0x06,0x08,0x1e,0x08,0x08,0x08,0x08}, /* f */
+        {0x00,0x00,0x0f,0x11,0x0f,0x01,0x0e}, /* g */
+        {0x10,0x10,0x1e,0x11,0x11,0x11,0x11}, /* h */
+        {0x04,0x00,0x0c,0x04,0x04,0x04,0x0e}, /* i */
+        {0x02,0x00,0x06,0x02,0x02,0x12,0x0c}, /* j */
+        {0x10,0x10,0x12,0x14,0x18,0x14,0x12}, /* k */
+        {0x0c,0x04,0x04,0x04,0x04,0x04,0x0e}, /* l */
+        {0x00,0x00,0x1a,0x15,0x15,0x11,0x11}, /* m */
+        {0x00,0x00,0x1e,0x11,0x11,0x11,0x11}, /* n */
+        {0x00,0x00,0x0e,0x11,0x11,0x11,0x0e}, /* o */
+        {0x00,0x00,0x1e,0x11,0x1e,0x10,0x10}, /* p */
+        {0x00,0x00,0x0f,0x11,0x0f,0x01,0x01}, /* q */
+        {0x00,0x00,0x16,0x19,0x10,0x10,0x10}, /* r */
+        {0x00,0x00,0x0f,0x10,0x0e,0x01,0x1e}, /* s */
+        {0x08,0x08,0x1e,0x08,0x08,0x09,0x06}, /* t */
+        {0x00,0x00,0x11,0x11,0x11,0x11,0x0f}, /* u */
+        {0x00,0x00,0x11,0x11,0x11,0x0a,0x04}, /* v */
+        {0x00,0x00,0x11,0x11,0x15,0x15,0x0a}, /* w */
+        {0x00,0x00,0x11,0x0a,0x04,0x0a,0x11}, /* x */
+        {0x00,0x00,0x11,0x11,0x0f,0x01,0x0e}, /* y */
+        {0x00,0x00,0x1f,0x02,0x04,0x08,0x1f}  /* z */
+    };
+    /* Compact 3x5 digits + '/' for crisp HP values (e.g. "142/165") */
+    static const uint8_t k_sdig[11][5] = {
+        {7,5,5,5,7}, {2,6,2,2,7}, {7,1,7,4,7}, {7,1,7,1,7}, {5,5,7,1,1},
+        {7,4,7,1,7}, {7,4,7,5,7}, {7,1,2,2,2}, {7,5,7,5,7}, {7,5,7,1,7},
+        {1,1,2,4,4}
+    };
+    if (compact) {
+        int di = -1;
+        if (ch >= '0' && ch <= '9') di = ch - '0';
+        else if (ch == '/') di = 10;
+        if (di >= 0) {
+            for (int r = 0; r < 5; r++) {
+                int py = y + r;
+                if (py < 0 || py >= bh) continue;
+                for (int c = 0; c < 3; c++) {
+                    int px = x + c;
+                    if (px >= 0 && px < bw && (k_sdig[di][r] & (1 << (2 - c)))) {
+                        buf[py * bw + px] = col;
+                    }
+                }
+            }
+            return;
+        }
+    }
+    const uint8_t *g = NULL;
+    if (ch >= '0' && ch <= '9') g = k_dig[ch - '0'];
+    else if (ch == '/')         g = k_dig[10];
+    else if (ch >= 'A' && ch <= 'Z') g = k_up[ch - 'A'];
+    else if (ch >= 'a' && ch <= 'z') g = k_lo[ch - 'a'];
+    if (!g) return;
+    for (int r = 0; r < 7; r++) {
+        int py = y + r;
+        if (py < 0 || py >= bh) continue;
+        for (int c = 0; c < 5; c++) {
+            int px = x + c;
+            if (px >= 0 && px < bw && (g[r] & (1 << (4 - c)))) {
+                buf[py * bw + px] = col;
+            }
+        }
+    }
+}
+
+static void psz_px_draw_str(uint32_t *buf, int bw, int bh, int x, int y, const char *s, uint32_t col, int compact) {
+    int step = compact ? 4 : 6;
+    for (; s && *s; s++) {
+        if (*s != ' ') psz_px_draw_char(buf, bw, bh, x, y, *s, col, compact);
+        x += (*s == 'i' || *s == 'l' || *s == 'I') && !compact ? 5 : step;
+    }
+}
+
+static int psz_px_str_width(const char *s, int compact) {
+    int w = 0, step = compact ? 4 : 6;
+    for (; s && *s; s++) w += (*s == 'i' || *s == 'l' || *s == 'I') && !compact ? 5 : step;
+    return w > 0 ? w - 1 : 0;
+}
+
+/* Pixel-accurate DS-grid Party Member / NPC HP Cards cloned directly from the authentic DS
+ * 128x58 HP/PP card aesthetic (exact stepped chamfered icy-blue pixel bezel, 1px alternating
+ * white/pale-blue scanline interior, 1px-black-outlined colored octagonal ally gem, crisp
+ * 1x DS pixel name + live HP values, and 1px-black-outlined mint-green HP bar!). */
 static void psz_draw_desktop_party_hud(SDL_Renderer *ren, SDL_Rect vp, const PszFrontendUiState *fe) {
     if (!fe || fe->party_count <= 0) return;
     int cnt = fe->party_count;
     if (cnt > 3) cnt = 3;
-    int x0 = fe_vx(vp, 10);
-    int st_h = fe_vh(vp, 92);
-    if (st_h < 76) st_h = 76;
-    int y0 = fe_vy(vp, 8) + st_h + fe_vh(vp, 6);
-    int card_w = fe_vw(vp, 196);
-    if (card_w < 168) card_w = 168;
-    int ts = (vp.w >= 1400) ? 2 : 1;
-    int row_h = (ts == 2) ? 40 : 28;
-    int row_gap = (ts == 2) ? 6 : 5;
-    int cut = (ts == 2) ? 7 : 5;
 
-    static const uint8_t k_ally_acc[3][3] = {
-        {  52, 174, 242 }, /* P2 blue */
-        { 244, 174,  38 }, /* P3 amber */
-        {  76, 208, 126 }  /* P4 green */
-    };
+    /* Match exact DS pixel scale of the 128x58 HP/PP card right above (w = fe_vw(vp, 218)) */
+    const int PW = 100, PH = 34;
+    static SDL_Texture *s_party_tex[3] = { NULL, NULL, NULL };
+    static SDL_Renderer *s_party_ren = NULL;
+    if (s_party_ren != ren) {
+        for (int k = 0; k < 3; k++) {
+            if (s_party_tex[k]) SDL_DestroyTexture(s_party_tex[k]);
+            s_party_tex[k] = NULL;
+        }
+        s_party_ren = ren;
+    }
+
+    int x0 = fe_vx(vp, 6);
+    int st_w = fe_vw(vp, 218);
+    if (st_w < 200) st_w = 200;
+    int st_h = (st_w * 58) / 128;
+    int y0 = fe_vy(vp, 6) + st_h + (st_w * 3) / 128;
+    int dst_w = (st_w * PW) / 128;
+    int dst_h = (st_w * PH) / 128;
+    int gap_y = (st_w * 3) / 128;
+    if (gap_y < 2) gap_y = 2;
+
+    static const uint32_t k_gem_fill[3] = { 0xff70e094u, 0xffe6dc68u, 0xff6cc4f8u }; /* Green, Yellow, Sky-Blue */
+    static const uint32_t k_gem_hi[3]   = { 0xffa6f4c0u, 0xfff8f2a8u, 0xffa8e0ffu };
+    static const uint32_t k_gem_sh[3]   = { 0xff4cb870u, 0xffc0b646u, 0xff469cd4u };
 
     SDL_SetRenderDrawBlendMode(ren, SDL_BLENDMODE_BLEND);
     for (int i = 0; i < cnt; i++) {
         const PszPartyMember *pm = &fe->party[i];
-        int ry = y0 + i * (row_h + row_gap);
         int hp = pm->hp < 0 ? 0 : pm->hp;
         int mhp = pm->max_hp > 0 ? pm->max_hp : 1;
         if (hp > mhp) hp = mhp;
@@ -3261,62 +4487,182 @@ static void psz_draw_desktop_party_hud(SDL_Renderer *ren, SDL_Rect vp, const Psz
         int is_away = (pm->flags != 0 && !is_ko);
         const char *nm = pm->name[0] ? pm->name : "ALLY";
 
-        psz_fill_chamfer(ren, x0, ry, card_w, row_h, cut, 162, 198, 230, is_away ? 176 : 232);
-        psz_draw_chamfer_border(ren, x0, ry, card_w, row_h, cut,
-                                is_ko ? 196 : 48, is_ko ? 42 : 66, is_ko ? 52 : 94, 248);
-        fe_fill_rect(ren, x0 + cut + 2, ry + 5, 5, row_h - 10,
-                     k_ally_acc[i][0], k_ally_acc[i][1], k_ally_acc[i][2], is_away ? 150 : 255);
+        uint32_t px[100 * 34];
+        uint8_t mask[100 * 34];
+        memset(px, 0, sizeof(px));
+        memset(mask, 0, sizeof(mask));
 
-        int tx = x0 + cut + 11;
-        int npx = (ts == 2) ? 14 : 12;
-        int ty = ry + ((ts == 2) ? 4 : 3);
-        psz_hd_draw_text(ren, tx, ty, npx,
-                         is_ko ? 186 : (is_away ? 84 : 20),
-                         is_ko ? 32  : (is_away ? 102 : 30),
-                         is_ko ? 40  : (is_away ? 124 : 48), 255, nm);
+        /* 1. Build exact stepped chamfered DS card mask (raised top-left tab x=0..56 dropping at 45 deg to y=7) */
+        for (int y = 0; y < PH; y++) {
+            int lx = 0, rx = PW - 1;
+            if (y < 6) lx = 6 - y;
+            if (y > PH - 7) {
+                int d = y - (PH - 7);
+                lx = d;
+                rx = PW - 1 - d;
+            }
+            if (y < 7) {
+                int tr = 54 + y;
+                if (tr < rx) rx = tr;
+            }
+            for (int x = lx; x <= rx; x++) mask[y * PW + x] = 1;
+        }
 
-        char val[24];
-        if (is_ko) snprintf(val, sizeof(val), "KO");
-        else if (is_away) snprintf(val, sizeof(val), "AWAY");
-        else snprintf(val, sizeof(val), "%d/%d", hp, pm->max_hp);
-        int vpx = (ts == 2) ? 12 : 11;
-        int vw = psz_hd_text_width(vpx, val);
-        psz_hd_draw_text(ren, x0 + card_w - vw - cut - 4, ry + ((ts == 2) ? 6 : 4), vpx,
-                         is_ko ? 186 : (pct <= 25 ? 196 : 26),
-                         is_ko ? 32  : (pct <= 25 ? 42  : 42),
-                         is_ko ? 40  : (pct <= 25 ? 46  : 64), 255, val);
+        /* 2. Compute 4-neighbor pixel distance from outside for exact 4-ring DS metallic pixel bevel */
+        uint8_t dist[100 * 34];
+        for (int y = 0; y < PH; y++) {
+            for (int x = 0; x < PW; x++) {
+                if (!mask[y * PW + x]) { dist[y * PW + x] = 0; continue; }
+                int d = 9;
+                for (int dy = -4; dy <= 4; dy++) {
+                    for (int dx = -4; dx <= 4; dx++) {
+                        int nx = x + dx, ny = y + dy;
+                        int out = (nx < 0 || nx >= PW || ny < 0 || ny >= PH || !mask[ny * PW + nx]);
+                        if (out) {
+                            int ad = (dx < 0 ? -dx : dx);
+                            int bd = (dy < 0 ? -dy : dy);
+                            int cheb = ad > bd ? ad : bd;
+                            if (cheb < d) d = cheb;
+                        }
+                    }
+                }
+                dist[y * PW + x] = (uint8_t)d;
+            }
+        }
 
-        int bx = x0 + cut + 11;
-        int bw = card_w - cut * 2 - 16;
-        int bh = (ts == 2) ? 8 : 6;
-        int by = ry + row_h - bh - ((ts == 2) ? 5 : 4);
-        uint8_t hr = (pct <= 25) ? 236 : (pct <= 50 ? 244 : 66);
-        uint8_t hg = (pct <= 25) ? 68  : (pct <= 50 ? 186 : 216);
-        uint8_t hb = (pct <= 25) ? 74  : (pct <= 50 ? 52  : 132);
-        psz_draw_slanted_bar(ren, bx, by, bw, bh, pct, hr, hg, hb, is_away ? 165 : 255);
+        /* 3. Shade the exact DS PSZ metallic frame + 1px alternating white/pale-blue scanline body */
+        uint32_t c_out  = is_ko ? 0xffa82834u : 0xff546884u;
+        uint32_t c_rim  = 0xffeef6ffu;
+        uint32_t c_mid  = 0xff9ec0e4u;
+        uint32_t c_in   = 0xffe8f3fdu;
+        uint32_t c_shad = 0xffb8d4eeu;
+        uint32_t c_sc0  = 0xffffffffu;
+        uint32_t c_sc1  = 0xffe4eff9u;
+
+        for (int y = 0; y < PH; y++) {
+            for (int x = 0; x < PW; x++) {
+                uint8_t d = dist[y * PW + x];
+                if (d == 0) continue;
+                uint32_t c;
+                if (d == 1)      c = c_out;
+                else if (d == 2) c = (y > PH - 5 || x > PW - 4) ? 0xffa8c6e4u : c_rim;
+                else if (d == 3) c = c_mid;
+                else if (d == 4) c = (y < 10) ? c_shad : c_in;
+                else {
+                    if (y < 9)        c = c_mid;
+                    else if (y == 9)  c = c_shad;
+                    else if (y == 10) c = 0xffd2e4f6u;
+                    else              c = (y & 1) ? c_sc1 : c_sc0;
+                }
+                if (is_away) c = (0xc0u << 24) | (c & 0x00ffffffu);
+                px[y * PW + x] = c;
+            }
+        }
+
+        /* 4. Left 1px-black-outlined colored pixel-art octagon/circle gem (matches Sarisa/Kai mockup!) */
+        {
+            const int gcx = 12, gcy = 18;
+            uint32_t gf = is_ko ? 0xff98343cu : k_gem_fill[i];
+            uint32_t gh = is_ko ? 0xffc0525au : k_gem_hi[i];
+            uint32_t gs = is_ko ? 0xff6e1e26u : k_gem_sh[i];
+            for (int dy = -6; dy <= 6; dy++) {
+                for (int dx = -6; dx <= 6; dx++) {
+                    int adx = dx < 0 ? -dx : dx;
+                    int ady = dy < 0 ? -dy : dy;
+                    int manh = adx + ady;
+                    if (manh > 8) continue;
+                    int border = (adx == 6 || ady == 6 || manh == 8);
+                    uint32_t c;
+                    if (border) {
+                        c = 0xff10141cu;
+                    } else if (dx + dy <= -5 || adx == 5 && dx < 0 || ady == 5 && dy < 0) {
+                        c = gh;
+                    } else if (dx + dy >= 5 || adx == 5 && dx > 0 || ady == 5 && dy > 0) {
+                        c = gs;
+                    } else {
+                        c = gf;
+                    }
+                    px[(gcy + dy) * PW + (gcx + dx)] = c;
+                }
+            }
+        }
+
+        /* 5. Crisp 1x DS pixel-art Ally Name + Right-Aligned Party HP Values */
+        {
+            uint32_t tc = is_ko ? 0xffb8242eu : (is_away ? 0xff5a7088u : 0xff10141cu);
+            psz_px_draw_str(px, PW, PH, 23, 12, nm, tc, 0);
+
+            char hpbuf[20];
+            if (is_ko) snprintf(hpbuf, sizeof(hpbuf), "KO");
+            else if (is_away) snprintf(hpbuf, sizeof(hpbuf), "AWAY");
+            else snprintf(hpbuf, sizeof(hpbuf), "%d/%d", hp, pm->max_hp);
+            int use_compact = (is_ko || is_away) ? 0 : 1;
+            int vw = psz_px_str_width(hpbuf, use_compact);
+            uint32_t vc = is_ko ? 0xffb8242eu : (pct <= 25 ? 0xffc82830u : 0xff182230u);
+            psz_px_draw_str(px, PW, PH, 93 - vw, use_compact ? 14 : 12, hpbuf, vc, use_compact);
+        }
+
+        /* 6. Exact DS 1px-black-outlined mint-green HP bar (x=23..93, y=22..27, matching player HP bar!) */
+        {
+            const int bx = 23, by = 22, bw_b = 71, bh_b = 6;
+            int inner_w = bw_b - 2;
+            int fw = (inner_w * pct) / 100;
+            uint32_t c_fill = (pct <= 25) ? 0xffee4e54u : (pct <= 50 ? 0xfff4be38u : 0xff62dc92u);
+            uint32_t c_top  = (pct <= 25) ? 0xffff888cu : (pct <= 50 ? 0xffffe07cu : 0xff9cf4beu);
+            uint32_t c_bot  = (pct <= 25) ? 0xffc43038u : (pct <= 50 ? 0xffcc9620u : 0xff3eb86eu);
+            uint32_t c_bg   = 0xff526070u;
+            for (int y = 0; y < bh_b; y++) {
+                for (int x = 0; x < bw_b; x++) {
+                    uint32_t c;
+                    if (y == 0 || y == bh_b - 1 || x == 0 || x == bw_b - 1) {
+                        c = 0xff10141cu;
+                    } else if (x - 1 < fw) {
+                        c = (y == 1) ? c_top : ((y == bh_b - 2) ? c_bot : c_fill);
+                    } else {
+                        c = c_bg;
+                    }
+                    px[(by + y) * PW + (bx + x)] = c;
+                }
+            }
+        }
+
+        if (!s_party_tex[i]) {
+            SDL_SetHint(SDL_HINT_RENDER_SCALE_QUALITY, "0");
+            s_party_tex[i] = SDL_CreateTexture(ren, SDL_PIXELFORMAT_ARGB8888,
+                                               SDL_TEXTUREACCESS_STREAMING, PW, PH);
+            if (s_party_tex[i]) SDL_SetTextureBlendMode(s_party_tex[i], SDL_BLENDMODE_BLEND);
+        }
+        if (s_party_tex[i]) {
+            SDL_UpdateTexture(s_party_tex[i], NULL, px, PW * (int)sizeof(uint32_t));
+            SDL_Rect dst = { x0, y0 + i * (dst_h + gap_y), dst_w, dst_h };
+            SDL_RenderCopy(ren, s_party_tex[i], NULL, &dst);
+        }
     }
 }
 
-/* Native PSZ-Style Target Info Card — unified Bottom-Left placement for Enemies, Items, Objects, and NPCs */
+/* Unified Stepped PSZ Target Info Card — exact bottom-left anchor & chrome as Quick Equip! */
 static void psz_draw_desktop_target_hud(SDL_Renderer *ren, SDL_Rect vp, const PszFrontendUiState *fe) {
     if (!fe || fe->target_mode <= 0 || !fe->target_name[0]) return;
     int mode = fe->target_mode;
-    int ts = (vp.w >= 1400) ? 2 : 1;
-
-    int pad = fe_vw(vp, 14);
-    int card_w = fe_vw(vp, 304);
-    if (card_w < 236) card_w = 236;
     int has_desc = (mode != 1 && fe->target_desc[0] != '\0');
-    int hdr_h = (ts == 2) ? 24 : 18;
-    int body_h = (mode == 1)
-                 ? ((ts == 2) ? 46 : 34)
-                 : ((ts == 2) ? (has_desc ? 66 : 36) : (has_desc ? 50 : 28));
-    int card_h = hdr_h + body_h;
-    int x0 = vp.x + pad;
-    int y0 = vp.y + vp.h - card_h - pad;
-    int cut = (ts == 2) ? 8 : 6;
 
-    const char *tag = "TARGET";
+    int cut = (vp.h >= 620) ? 9 : 7;
+    int hdr_h = fe_vh(vp, 28);
+    if (hdr_h < 22) hdr_h = 22;
+    int card_w = fe_vw(vp, 308);
+    if (card_w < 244) card_w = 244;
+    int pad_x = fe_vw(vp, 14);
+    if (pad_x < 10) pad_x = 10;
+    int name_px = fe_spx(vp, 16);
+    int desc_px = fe_spx(vp, 12);
+    int body_h = (mode == 1)
+                 ? (name_px + fe_vh(vp, 26))
+                 : (has_desc ? (name_px + (desc_px + 3) * 2 + fe_vh(vp, 18)) : (name_px + fe_vh(vp, 16)));
+    int card_h = hdr_h + 10 + body_h;
+    int x0 = vp.x + fe_vw(vp, 14);
+    int y0 = vp.y + vp.h - card_h - fe_vh(vp, 14);
+
+    const char *tag = "Target";
     const char *sub_pill = NULL;
     uint8_t pr = 244, pg = 152, pb = 24;
     uint8_t ptext_r = 20, ptext_g = 24, ptext_b = 36;
@@ -3324,138 +4670,105 @@ static void psz_draw_desktop_target_hud(SDL_Renderer *ren, SDL_Rect vp, const Ps
     extra_pill[0] = '\0';
 
     if (mode == 1) {
-        tag = "ENEMY";
+        tag = "Enemy";
         ptext_r = 252; ptext_g = 254; ptext_b = 255;
-        if (fe->target_attr == 0)      { sub_pill = "NATIVE";  pr = 34;  pg = 148; pb = 74; }
-        else if (fe->target_attr == 1) { sub_pill = "BEAST";   pr = 212; pg = 122; pb = 14; }
-        else if (fe->target_attr == 2) { sub_pill = "MACHINE"; pr = 36;  pg = 126; pb = 198; }
-        else if (fe->target_attr == 3) { sub_pill = "DARK";    pr = 138; pg = 58;  pb = 204; }
+        if (fe->target_attr == 0)      { sub_pill = "Native";  pr = 34;  pg = 148; pb = 74; }
+        else if (fe->target_attr == 1) { sub_pill = "Beast";   pr = 212; pg = 122; pb = 14; }
+        else if (fe->target_attr == 2) { sub_pill = "Machine"; pr = 36;  pg = 126; pb = 198; }
+        else if (fe->target_attr == 3) { sub_pill = "Dark";    pr = 138; pg = 58;  pb = 204; }
     } else if (mode == 3) {
         if (fe->target_attr == 4) {
-            tag = "MESETA";
+            tag = "Meseta";
         } else {
-            if (fe->target_attr == 0)      tag = "WEAPON";
-            else if (fe->target_attr == 1) tag = "ARMOR";
-            else if (fe->target_attr == 2) tag = "UNIT";
-            else                           tag = "ITEM";
+            if (fe->target_attr == 0)      tag = "Weapon";
+            else if (fe->target_attr == 1) tag = "Armor";
+            else if (fe->target_attr == 2) tag = "Unit";
+            else                           tag = "Item";
             if (fe->target_extra > 1) {
                 snprintf(extra_pill, sizeof(extra_pill), "x%d", fe->target_extra);
                 sub_pill = extra_pill;
             }
         }
     } else if (mode == 2) {
-        tag = "OBJECT";
+        tag = "Object";
     } else if (mode == 4) {
-        tag = "INTERACT";
+        tag = "Interact";
     }
 
     SDL_SetRenderDrawBlendMode(ren, SDL_BLENDMODE_BLEND);
-    psz_draw_glass_panel(ren, x0, y0, card_w, card_h, cut);
-    psz_draw_diag_tab_hdr(ren, x0, y0, (card_w * 42) / 100, hdr_h, cut, 1, tag);
+    psz_draw_dc_stepped_window(ren, x0, y0, card_w, card_h, (card_w * 46) / 100, hdr_h, cut, tag);
+
+    int nx = x0 + pad_x;
+    int ny = y0 + hdr_h + 10;
+    int iw = card_w - pad_x * 2;
+    psz_hd_draw_text(ren, nx, ny, name_px, 18, 26, 40, 255, fe->target_name);
+    psz_hd_draw_text(ren, nx + 1, ny, name_px, 18, 26, 40, 150, fe->target_name);
 
     if (sub_pill && sub_pill[0]) {
-        int pw = psz_ui_text_width(sub_pill, 1) + 10;
-        int px = x0 + card_w - pw - cut - 4;
-        int py = y0 + 3;
-        int ph = hdr_h - 6;
+        int ppx = fe_spx(vp, 11);
+        int pw = psz_hd_text_width(ppx, sub_pill) + 12;
+        int ph = ppx + 6;
+        int px = x0 + card_w - pad_x - pw;
+        int py = ny + (name_px - ph) / 2;
         psz_fill_chamfer(ren, px, py, pw, ph, 3, pr, pg, pb, 245);
-        psz_ui_draw_text(ren, px + 5, py + (ph - 7) / 2, 1, ptext_r, ptext_g, ptext_b, 255, sub_pill);
+        psz_hd_draw_text(ren, px + 6, py + 3, ppx, ptext_r, ptext_g, ptext_b, 255, sub_pill);
     }
 
-    psz_draw_psz_inner_box(ren, x0 + 6, y0 + hdr_h + 2, card_w - 12, body_h - 8);
-
-    int nx = x0 + 14;
-    int ny = y0 + hdr_h + ((ts == 2) ? 8 : 6);
-    psz_ui_draw_text(ren, nx, ny, ts, 20, 30, 48, 255, fe->target_name);
-
     if (mode == 1) {
-        int bx = x0 + 14;
-        int bw = card_w - 28;
-        int bh = (ts == 2) ? 8 : 6;
-        int by = y0 + card_h - bh - ((ts == 2) ? 10 : 8);
-        psz_draw_slanted_bar(ren, bx, by, bw, bh, 100, 226, 62, 70, 255);
+        int bh = fe_vh(vp, 9);
+        if (bh < 7) bh = 7;
+        int by = y0 + card_h - bh - fe_vh(vp, 10);
+        psz_draw_slanted_bar(ren, nx, by, iw, bh, 100, 226, 62, 70, 255);
         return;
     }
 
     if (has_desc) {
-        int dy = ny + 7 * ts + ((ts == 2) ? 7 : 5);
-        int max_chars = (card_w - 28) / 6;
-        if (max_chars < 20) max_chars = 20;
-        char l1[64], l2[64];
-        const char *src = fe->target_desc;
-        int len = (int)strlen(src);
-        l1[0] = '\0'; l2[0] = '\0';
-        if (len <= max_chars) {
-            snprintf(l1, sizeof(l1), "%s", src);
-        } else {
-            int brk = max_chars;
-            while (brk > 8 && src[brk] != ' ') brk--;
-            if (brk <= 8) brk = max_chars;
-            if (brk > 62) brk = 62;
-            memcpy(l1, src, (size_t)brk);
-            l1[brk] = '\0';
-            const char *rest = src + brk;
-            while (*rest == ' ') rest++;
-            int rlen = (int)strlen(rest);
-            if (rlen > max_chars) {
-                int cut_i = max_chars - 3;
-                if (cut_i < 1) cut_i = 1;
-                if (cut_i > 58) cut_i = 58;
-                memcpy(l2, rest, (size_t)cut_i);
-                l2[cut_i] = '.'; l2[cut_i + 1] = '.'; l2[cut_i + 2] = '.'; l2[cut_i + 3] = '\0';
-            } else {
-                snprintf(l2, sizeof(l2), "%s", rest);
-            }
-        }
-        psz_ui_draw_text(ren, nx, dy, 1, 46, 66, 94, 255, l1);
-        if (l2[0]) {
-            psz_ui_draw_text(ren, nx, dy + 11, 1, 46, 66, 94, 255, l2);
-        }
+        int dy = ny + name_px + 5;
+        fe_draw_hd_wrapped(ren, nx, dy, iw, desc_px, 3, 2, 40, 64, 96, 255, fe->target_desc);
     }
 }
 
-/* Adapted SELECT Map Overlay:
- * - In Single-Screen mode, replaces the compact corner radar cleanly when toggled ON
- * - Multi-room dungeons: connected PSO holographic room grid + live side-by-side Room Radar inset
- * - Single-zone areas (Dairon City / Boss Arena): 2.1x enlarged live Room Radar in a sleek PSO frame */
+/* Unified Stepped PSZ SELECT Map Overlay:
+ * - Single-zone areas (Dairon City / Boss Arena): centered enlarged live Room Radar in PSZ frosted frame
+ * - Multi-room dungeons: connected PSO holographic room grid + live side-by-side Room Radar inset */
 static void psz_draw_desktop_field_map(SDL_Renderer *ren, SDL_Rect area, const PszFieldMapState *fm,
                                        SDL_Texture *tex_eng1_alpha, int in_single_mode) {
     if (!fm || !fm->visible || area.w <= 0 || area.h <= 0) return;
 
-    int pad = (area.w * 12) / 960;
-    if (pad < 8) pad = 8;
-    int hdr_h = (area.h * 26) / 544; if (hdr_h < 20) hdr_h = 20;
-    int ftr_h = (area.h * 20) / 544; if (ftr_h < 16) ftr_h = 16;
-    int ts = (area.h >= 480) ? 2 : 1;
+    int cut = (area.h >= 620) ? 10 : 7;
+    int hdr_h = fe_vh(area, 30);
+    if (hdr_h < 24) hdr_h = 24;
+    int ftr_h = fe_vh(area, 26);
+    if (ftr_h < 20) ftr_h = 20;
+    int fpx = fe_spx(area, 12);
+    if (fpx < 10) fpx = 10;
 
     SDL_SetRenderDrawBlendMode(ren, SDL_BLENDMODE_BLEND);
 
     if (!fm->is_grid && in_single_mode && tex_eng1_alpha) {
         /* Single-zone (Dairon City / Boss Arena): centered enlarged live Room Radar */
-        int rw = (area.w * 216) / 960;
+        int rw = (area.w * 224) / 960;
         int rh = (rw * 96) / 98;
-        int inner = (area.w * 10) / 960; if (inner < 6) inner = 6;
+        int inner = fe_vw(area, 14);
+        if (inner < 10) inner = 10;
         int pw = rw + inner * 2;
-        int ph = hdr_h + rh + ftr_h + inner * 2;
+        int ph = hdr_h + 8 + rh + 8 + ftr_h + 8;
         int px = area.x + (area.w - pw) / 2;
         int py = area.y + (area.h - ph) / 2;
 
-        fe_fill_rect(ren, px, py, pw, ph, 8, 22, 48, 178);
-        fe_fill_rect(ren, px + 1, py + 1, pw - 2, hdr_h, 16, 44, 88, 205);
-        fe_draw_rect(ren, px, py, pw, ph, 108, 208, 255, 220);
-        fe_fill_rect(ren, px + 1, py + 1, pw - 2, 2, 132, 226, 255, 220);
-
-        psz_ui_draw_text(ren, px + 8, py + (hdr_h - 7) / 2, 1, 228, 246, 255, 250, "ZONE RADAR");
-        psz_ui_draw_text(ren, px + pw - 16, py + (hdr_h - 7) / 2, 1, 255, 224, 112, 245, "N");
+        psz_draw_dc_stepped_window(ren, px, py, pw, ph, (pw * 58) / 100, hdr_h, cut, "Zone Radar");
 
         SDL_Rect src_rad = { 128, 96, 98, 96 };
-        SDL_Rect dst_rad = { px + inner, py + hdr_h + inner, rw, rh };
+        SDL_Rect dst_rad = { px + inner, py + hdr_h + 10, rw, rh };
+        fe_fill_rect(ren, dst_rad.x - 2, dst_rad.y - 2, dst_rad.w + 4, dst_rad.h + 4, 34, 58, 92, 245);
+        fe_fill_rect(ren, dst_rad.x, dst_rad.y, dst_rad.w, dst_rad.h, 14, 28, 56, 232);
         SDL_RenderCopy(ren, tex_eng1_alpha, &src_rad, &dst_rad);
+        psz_hd_draw_text(ren, dst_rad.x + dst_rad.w - fpx - 6, dst_rad.y + 4, fpx, 255, 224, 112, 250, "N");
 
-        const char *hint = "SELECT: COMPACT";
-        int hw = psz_ui_text_width(hint, 1);
-        psz_ui_draw_text(ren, px + pw - hw - 8, py + ph - ftr_h + (ftr_h - 7) / 2, 1,
-                         178, 224, 255, 235, hint);
+        const char *hint = "Select: Close";
+        int hw = psz_hd_text_width(fpx, hint);
+        int fy = dst_rad.y + dst_rad.h + 8;
+        psz_hd_draw_text(ren, px + (pw - hw) / 2, fy + (ftr_h - fpx) / 2, fpx, 34, 68, 122, 255, hint);
         return;
     }
 
@@ -3466,13 +4779,14 @@ static void psz_draw_desktop_field_map(SDL_Renderer *ren, SDL_Rect area, const P
     if (rows < 1) rows = 1;
 
     int show_radar = (in_single_mode && tex_eng1_alpha != NULL);
-    int rad_w = show_radar ? ((area.w * 154) / 960) : 0;
+    int rad_w = show_radar ? ((area.w * 158) / 960) : 0;
     int rad_h = show_radar ? ((rad_w * 96) / 98) : 0;
-    int pad_x = (area.w * 14) / 960; if (pad_x < 8) pad_x = 8;
+    int pad_x = fe_vw(area, 16);
+    if (pad_x < 10) pad_x = 10;
     int div_gap = show_radar ? pad_x : 0;
 
     int max_gw = (area.w * (show_radar ? 42 : 52)) / 100;
-    int max_gh = (area.h * 56) / 100;
+    int max_gh = (area.h * 52) / 100;
     int cell = (area.h * 38) / 544; if (cell < 18) cell = 18;
     int gap  = (cell * 28) / 100;   if (gap < 5) gap = 5;
     while (cell > 14) {
@@ -3486,43 +4800,53 @@ static void psz_draw_desktop_field_map(SDL_Renderer *ren, SDL_Rect area, const P
     int grid_w = cols * cell + (cols - 1) * gap;
     int grid_h = rows * cell + (rows - 1) * gap;
     int content_h = (grid_h > rad_h) ? grid_h : rad_h;
-    int min_gw = (area.w * 156) / 960; if (min_gw < 120) min_gw = 120;
+    int min_gw = (area.w * 176) / 960; if (min_gw < 140) min_gw = 140;
     int pane_gw = (grid_w > min_gw) ? grid_w : min_gw;
-    int pw = pad_x + pane_gw + (show_radar ? (div_gap + rad_w) : 0) + pad_x;
-    int ph = hdr_h + pad_x + content_h + pad_x + ftr_h;
+    int well_w = pane_gw + (show_radar ? (div_gap + rad_w) : 0) + 16;
+    int well_h = content_h + 16;
+    int pw = pad_x * 2 + well_w;
+    int ph = hdr_h + 10 + well_h + 8 + ftr_h + 8;
 
-    /* Open SELECT Area Map cleanly centered on screen */
     int px = area.x + (area.w - pw) / 2;
     int py = area.y + (area.h - ph) / 2;
-    int gx0 = px + pad_x + (pane_gw - grid_w) / 2;
-    int gy0 = py + hdr_h + pad_x + (content_h - grid_h) / 2;
-
-    fe_fill_rect(ren, px, py, pw, ph, 8, 20, 44, 172);
-    fe_fill_rect(ren, px + 1, py + 1, pw - 2, hdr_h, 16, 42, 84, 202);
-    fe_draw_rect(ren, px, py, pw, ph, 108, 208, 255, 215);
-    fe_fill_rect(ren, px + 1, py + 1, pw - 2, 2, 132, 226, 255, 220);
+    int wx = px + pad_x;
+    int wy = py + hdr_h + 10;
+    int gx0 = wx + 8 + (pane_gw - grid_w) / 2;
+    int gy0 = wy + 8 + (content_h - grid_h) / 2;
 
     char hdr_buf[48];
-    if (fm->is_grid) snprintf(hdr_buf, sizeof(hdr_buf), "AREA MAP (%d)", fm->room_count);
-    else             snprintf(hdr_buf, sizeof(hdr_buf), "ZONE MAP");
-    psz_ui_draw_text(ren, px + 8, py + (hdr_h - 7 * (ts > 1 ? 1 : 1)) / 2, 1, 228, 246, 255, 250, hdr_buf);
+    if (fm->is_grid) snprintf(hdr_buf, sizeof(hdr_buf), "Area Map (%d)", fm->room_count);
+    else             snprintf(hdr_buf, sizeof(hdr_buf), "Zone Map");
+    psz_draw_dc_stepped_window(ren, px, py, pw, ph, (pw * 48) / 100, hdr_h, cut, hdr_buf);
 
-    /* Legend & SELECT hint in footer */
-    int fy = py + ph - ftr_h + (ftr_h - 7) / 2;
-    int lx = px + 8;
-    fe_fill_rect(ren, lx, fy + 1, 5, 5, 72, 245, 168, 235);
-    psz_ui_draw_text(ren, lx + 7, fy, 1, 178, 224, 255, 220, "OPEN");
-    lx += 38;
-    fe_fill_rect(ren, lx, fy + 1, 5, 5, 255, 76, 92, 240);
-    psz_ui_draw_text(ren, lx + 7, fy, 1, 178, 224, 255, 220, "LOCK");
-    lx += 38;
-    fe_fill_rect(ren, lx, fy + 1, 5, 5, 255, 210, 76, 240);
-    psz_ui_draw_text(ren, lx + 7, fy, 1, 178, 224, 255, 220, "KEY");
+    /* Dark-sapphire recessed holographic radar display inside frosted PSZ shell */
+    fe_fill_rect(ren, wx - 2, wy - 2, well_w + 4, well_h + 4, 34, 58, 92, 245);
+    fe_fill_rect(ren, wx, wy, well_w, well_h, 12, 26, 54, 232);
 
-    const char *hint = "SELECT: COMPACT";
-    int hw = psz_ui_text_width(hint, 1);
-    if (px + pw - hw - 8 > lx + 30) {
-        psz_ui_draw_text(ren, px + pw - hw - 8, fy, 1, 178, 224, 255, 235, hint);
+    /* Crisp HD Legend & Close hint in footer */
+    int fy = wy + well_h + 6;
+    int ty = fy + (ftr_h - fpx) / 2;
+    int lx = wx;
+    int dot_s = (fpx >= 12) ? 8 : 6;
+    fe_fill_rect(ren, lx, fy + (ftr_h - dot_s) / 2, dot_s, dot_s, 42, 198, 124, 255);
+    fe_draw_rect(ren, lx, fy + (ftr_h - dot_s) / 2, dot_s, dot_s, 20, 48, 36, 220);
+    psz_hd_draw_text(ren, lx + dot_s + 5, ty, fpx, 24, 42, 68, 255, "Open");
+    lx += dot_s + 5 + psz_hd_text_width(fpx, "Open") + 12;
+
+    fe_fill_rect(ren, lx, fy + (ftr_h - dot_s) / 2, dot_s, dot_s, 236, 66, 80, 255);
+    fe_draw_rect(ren, lx, fy + (ftr_h - dot_s) / 2, dot_s, dot_s, 68, 20, 28, 220);
+    psz_hd_draw_text(ren, lx + dot_s + 5, ty, fpx, 24, 42, 68, 255, "Lock");
+    lx += dot_s + 5 + psz_hd_text_width(fpx, "Lock") + 12;
+
+    fe_fill_rect(ren, lx, fy + (ftr_h - dot_s) / 2, dot_s, dot_s, 242, 186, 42, 255);
+    fe_draw_rect(ren, lx, fy + (ftr_h - dot_s) / 2, dot_s, dot_s, 72, 50, 12, 220);
+    psz_hd_draw_text(ren, lx + dot_s + 5, ty, fpx, 24, 42, 68, 255, "Key");
+    lx += dot_s + 5 + psz_hd_text_width(fpx, "Key") + 12;
+
+    const char *hint = "Select: Close";
+    int hw = psz_hd_text_width(fpx, hint);
+    if (wx + well_w - hw > lx + 8) {
+        psz_hd_draw_text(ren, wx + well_w - hw, ty, fpx, 34, 72, 132, 255, hint);
     }
 
     /* Draw corridor connectors & rooms */
@@ -3553,11 +4877,11 @@ static void psz_draw_desktop_field_map(SDL_Renderer *ren, SDL_Rect area, const P
         }
 
         if (is_cur) {
-            fe_fill_rect(ren, rx, ry, cell, cell, 56, 178, 255, 205);
+            fe_fill_rect(ren, rx, ry, cell, cell, 56, 178, 255, 210);
             fe_draw_rect(ren, rx, ry, cell, cell, 240, 252, 255, 250);
             if (cell >= 16) fe_draw_rect(ren, rx + 1, ry + 1, cell - 2, cell - 2, 160, 236, 255, 230);
         } else {
-            fe_fill_rect(ren, rx, ry, cell, cell, 26, 94, 168, 152);
+            fe_fill_rect(ren, rx, ry, cell, cell, 26, 94, 168, 165);
             fe_draw_rect(ren, rx, ry, cell, cell, 114, 208, 255, 215);
         }
 
@@ -3587,7 +4911,6 @@ static void psz_draw_desktop_field_map(SDL_Renderer *ren, SDL_Rect area, const P
             int cx = rx + cell / 2, cy = ry + cell / 2;
             double rad = (double)(fm->player_yaw & 0xffff) * (6.28318530718 / 65536.0);
             double sx = sin(rad), sy = -cos(rad);
-            /* Directional player heading pointer (nose + core) */
             int tipx = cx + (int)(sx * (double)(dot + 4));
             int tipy = cy + (int)(sy * (double)(dot + 4));
             int midx = cx + (int)(sx * (double)(dot));
@@ -3607,190 +4930,89 @@ static void psz_draw_desktop_field_map(SDL_Renderer *ren, SDL_Rect area, const P
 
     /* Side-by-side live Room Radar inset inside the unified SELECT Map Overlay */
     if (show_radar) {
-        int rx0 = px + pad_x + pane_gw + div_gap;
-        int ry0 = py + hdr_h + pad_x + (content_h - rad_h) / 2;
-        fe_fill_rect(ren, rx0 - div_gap / 2, py + hdr_h + 6, 1, content_h + pad_x * 2 - 12, 92, 178, 232, 140);
+        int rx0 = wx + 8 + pane_gw + div_gap;
+        int ry0 = wy + 8 + (content_h - rad_h) / 2;
+        fe_fill_rect(ren, rx0 - div_gap / 2, wy + 8, 1, well_h - 16, 92, 178, 232, 140);
         SDL_Rect src_rad = { 128, 96, 98, 96 };
         SDL_Rect dst_rad = { rx0, ry0, rad_w, rad_h };
         SDL_RenderCopy(ren, tex_eng1_alpha, &src_rad, &dst_rad);
-        psz_ui_draw_text(ren, rx0 + rad_w - 10, ry0 + 2, 1, 255, 224, 112, 245, "N");
+        psz_hd_draw_text(ren, rx0 + rad_w - fpx - 4, ry0 + 2, fpx, 255, 224, 112, 245, "N");
     }
 }
 
-/* Native psz-godot ShopColumns Glass UI for Desktop (GS == 8, matching tools/shop-3d/item):
- *   - view_mode == 1 or 2: Translucent icy-blue glass LIST panel (far-left) + DETAIL card (middle)
- *     with slanted #2a3448/#1e2838 headers, orange-gold #f0a020->#f8c840 highlights, live stats/deltas,
- *     currency footer, clerk SpeechBubble, and Yes/No confirm modal — keeping Shopkeeper unobstructed on right!
- *   - view_mode == 0 (Guild Counter, Password Machine, Title Collector): Fallback slanted header + hint bar. */
-static void psz_draw_shop_glass_panel(SDL_Renderer *ren, int x, int y, int w, int h) {
-    fe_fill_rect(ren, x, y, w, h, 168, 204, 232, 198);
-    for (int sy = y + 2; sy < y + h; sy += 4) {
-        fe_fill_rect(ren, x, sy, w, 2, 120, 160, 200, 22);
-    }
-    fe_draw_rect(ren, x, y, w, h, 122, 160, 192, 235);
-}
-
-static void psz_draw_shop_slanted_hdr(SDL_Renderer *ren, int x, int y, int w, int h, int sc,
-                                      const char *title, const char *badge) {
-    fe_fill_rect(ren, x, y, w, h, 42, 52, 72, 255);
-    int sx = x + (w * 74) / 100;
-    fe_fill_rect(ren, sx, y, w - (w * 74) / 100, h, 30, 40, 56, 255);
-    fe_fill_rect(ren, x, y + h - 2, w, 2, 20, 28, 42, 255);
-    int tsc = (h >= 7 * (sc + 1) + 10) ? (sc + 1) : sc;
-    if (tsc < 1) tsc = 1;
-    psz_ui_draw_text(ren, x + 8 * sc, y + (h - 7 * tsc) / 2, tsc, 255, 255, 255, 255, title);
-    if (badge && badge[0]) {
-        int bsc = (h >= 7 * sc + 12) ? sc : 1;
-        int bw = psz_ui_text_width(badge, bsc) + 10 * bsc;
-        int bh = (h >= 7 * bsc + 10) ? (h - 8 * bsc) : (h - 6);
-        if (bh < 7 * bsc + 4) bh = 7 * bsc + 4;
-        int bx = x + w - bw - 6 * sc;
-        int by = y + (h - bh) / 2;
-        fe_fill_rect(ren, bx, by, bw, bh, 22, 38, 62, 225);
-        fe_draw_rect(ren, bx, by, bw, bh, 118, 156, 190, 215);
-        psz_ui_draw_text(ren, bx + 5 * bsc, by + (bh - 7 * bsc) / 2, bsc, 218, 236, 252, 255, badge);
-    }
-}
-
-static void psz_draw_shop_pill(SDL_Renderer *ren, int x, int y, int w, int h, int sc,
-                               int sel, int dim, const char *left, const char *right, int right_pd) {
-    if (sel) {
-        fe_fill_rect(ren, x, y, w, h, 240, 164, 34, 246);
-        fe_fill_rect(ren, x + w / 2, y, w - w / 2, h, 248, 198, 62, 246);
-        fe_draw_rect(ren, x, y, w, h, 208, 128, 16, 255);
-        fe_draw_rect(ren, x + 1, y + 1, w - 2, h - 2, 208, 128, 16, 255);
-    } else {
-        fe_fill_rect(ren, x, y, w, h, 255, 255, 255, dim ? 150 : 220);
-        fe_draw_rect(ren, x, y, w, h, 138, 168, 200, dim ? 160 : 225);
-    }
-    int ty = y + (h - 7 * sc) / 2;
-    uint8_t ta = dim ? 140 : 255;
-    int px = 7 * sc;
-    if (left && left[0]) {
-        char clipped[40];
-        int rw_pad = (right && right[0]) ? (psz_ui_text_width(right, sc) + px * 3) : (px * 2);
-        int max_ch = (w - rw_pad) / (6 * sc);
-        if (max_ch < 4) max_ch = 4;
-        if (max_ch > 39) max_ch = 39;
-        snprintf(clipped, (size_t)max_ch + 1, "%s", left);
-        psz_ui_draw_text(ren, x + px, ty, sc, 26, 26, 42, ta, clipped);
-    }
-    if (right && right[0]) {
-        int rw = psz_ui_text_width(right, sc);
-        if (sel) psz_ui_draw_text(ren, x + w - rw - px, ty, sc, 61, 36, 0, ta, right);
-        else if (right_pd) psz_ui_draw_text(ren, x + w - rw - px, ty, sc, 119, 51, 187, ta, right);
-        else psz_ui_draw_text(ren, x + w - rw - px, ty, sc, 136, 102, 0, ta, right);
-    }
-}
-
-static void psz_draw_shop_wrapped(SDL_Renderer *ren, int x, int y, int max_w, int max_lines, int sc,
-                                  uint8_t r, uint8_t g, uint8_t b, const char *text) {
-    if (!text || !text[0] || max_w < 24) return;
-    int max_ch = max_w / (6 * sc);
-    if (max_ch < 6) max_ch = 6;
-    int lh = 10 * sc + 1;
-    const char *p = text;
-    int line = 0;
-    while (*p && line < max_lines) {
-        while (*p == ' ') p++;
-        if (!*p) break;
-        int len = 0, last_sp = -1;
-        while (p[len] && p[len] != '\n' && len < max_ch) {
-            if (p[len] == ' ') last_sp = len;
-            len++;
-        }
-        if (p[len] && p[len] != '\n' && last_sp > 0) len = last_sp;
-        char buf[96];
-        int cpy = (len < (int)sizeof(buf) - 1) ? len : (int)sizeof(buf) - 1;
-        memcpy(buf, p, (size_t)cpy);
-        buf[cpy] = '\0';
-        psz_ui_draw_text(ren, x, y + line * lh, sc, r, g, b, 255, buf);
-        p += len;
-        if (*p == '\n') p++;
-        line++;
-    }
-}
-
+/* Unified Stepped PSZ Shop UI for Desktop (GS == 8 & Inline Shops):
+ * Uses the exact same stepped frosted icy-blue PSZ windows, golden-amber tab bar, orange-gradient
+ * HD rows, comma-formatted currency footer, and frosted PSZ clerk speech bubble / confirm modal! */
 static void psz_draw_desktop_shop_chrome(SDL_Renderer *ren, SDL_Rect vp, SDL_Texture *prompts[4][8],
                                          int plat, int confirm_south, const PszFrontendUiState *fe,
                                          const PszShopUiState *sh) {
     if (!fe || vp.w <= 0 || vp.h <= 0) return;
     SDL_SetRenderDrawBlendMode(ren, SDL_BLENDMODE_BLEND);
 
-    int ok_ic   = confirm_south ? PSZ_PROMPT_SOUTH : PSZ_PROMPT_EAST;
-    int back_ic = confirm_south ? PSZ_PROMPT_EAST  : PSZ_PROMPT_SOUTH;
+    int eff_south = (plat == PSZ_PROMPT_PLAT_KB) ? 1 : confirm_south;
+    int ok_ic   = eff_south ? PSZ_PROMPT_SOUTH : PSZ_PROMPT_EAST;
+    int back_ic = eff_south ? PSZ_PROMPT_EAST  : PSZ_PROMPT_SOUTH;
+    int cut = (vp.h >= 620) ? 10 : 7;
 
     /* Native transition frame (Root <-> List or exiting shop): keep 3D backdrop clean, ZERO DS flash! */
     if (sh && sh->active && sh->view_mode == 3) return;
 
-    /* Native psz-godot ShopColumns Glass UI (view_mode == 1 Root Menu or view_mode == 2 List + Detail)
-     * #71: Scale font & row heights proportionally with viewport height so 1080p/1440p/4K/ultrawide stay crisp! */
     if (sh && sh->active && sh->view_mode > 0) {
-        int sc = (vp.h >= 1200 && vp.w >= 2100) ? 3 : ((vp.h >= 680 && vp.w >= 1100) ? 2 : 1);
-        int lx = vp.x + (vp.w * 18) / 960;
-        int ly = vp.y + (vp.h * 24) / 544;
-        int lw = (vp.w * 320) / 960;
-        int lh = (sh->view_mode == 1) ? ((vp.h * 300) / 544) : ((vp.h * 496) / 544);
-        int hdr_h = (vp.h * 34) / 544;
-        if (hdr_h < 7 * sc + 14) hdr_h = 7 * sc + 14;
-        int hint_h = (vp.h * 30) / 544;
-        if (hint_h < 7 * sc + 12) hint_h = 7 * sc + 12;
+        int lx = fe_vx(vp, 18);
+        int ly = fe_vy(vp, 22);
+        int lw = fe_vw(vp, 336);
+        if (lw < 276) lw = 276;
+        int lh = (sh->view_mode == 1) ? fe_vh(vp, 304) : fe_vh(vp, 496);
+        if (lh > vp.h - fe_vh(vp, 40)) lh = vp.h - fe_vh(vp, 40);
+        int hdr_h = fe_vh(vp, 32);
+        if (hdr_h < 26) hdr_h = 26;
+        int pad = fe_vw(vp, 14);
+        if (pad < 10) pad = 10;
+        int hint_h = fe_vh(vp, 28);
+        if (hint_h < 22) hint_h = 22;
+        int footer_h = fe_vh(vp, 26);
+        if (footer_h < 22) footer_h = 22;
         int is_pd = (sh->currency_type == 1);
-        char bag_b[24] = "";
-        if (sh->bag_cap > 0) snprintf(bag_b, sizeof(bag_b), "BAG %d/%d", sh->bag_used, sh->bag_cap);
-        char wal_v[32];
-        if (is_pd) snprintf(wal_v, sizeof(wal_v), "%d PD", sh->photon_drops);
-        else snprintf(wal_v, sizeof(wal_v), "%d M", sh->meseta);
 
-        /* Left Glass Panel (Root Menu or Item List) */
-        psz_draw_shop_glass_panel(ren, lx, ly, lw, lh);
-        psz_draw_shop_slanted_hdr(ren, lx, ly, lw, hdr_h, sc, sh->title[0] ? sh->title : "SHOP", bag_b);
+        char wal_num[24], wal_v[40];
+        psz_fmt_commas(wal_num, sizeof(wal_num), is_pd ? sh->photon_drops : sh->meseta);
+        snprintf(wal_v, sizeof(wal_v), "%s %s", wal_num, is_pd ? "PD" : "Meseta");
 
-        int pad = 6 * sc + 2;
-        int cy = ly + hdr_h + pad;
-        int footer_h = 7 * sc + 14;
-        int footer_y = ly + lh - hint_h - footer_h;
+        /* 1. Left Stepped PSZ Window (Root Menu or Item List) */
+        psz_draw_dc_stepped_window(ren, lx, ly, lw, lh, (lw * 62) / 100, hdr_h, cut,
+                                   sh->title[0] ? sh->title : "Shop");
+
+        int ix = lx + pad;
+        int iw = lw - pad * 2;
+        int cy = ly + hdr_h + fe_vh(vp, 10);
+        int hint_y = ly + lh - hint_h - 6;
+        int footer_y = hint_y - footer_h - 4;
 
         if (sh->view_mode == 1) {
-            int rh = 7 * sc + 16;
-            int gap = 4 * sc + 2;
+            int rh = fe_vh(vp, 34);
+            if (rh < 26) rh = 26;
             for (int i = 0; i < sh->root_count && i < PSZ_SHOP_MAX_ROOT; i++) {
-                psz_draw_shop_pill(ren, lx + pad, cy, lw - pad * 2, rh, sc,
-                                   i == sh->root_cursor, 0, sh->root_labels[i],
-                                   i == sh->root_cursor ? ">" : "", 0);
-                cy += rh + gap;
+                psz_draw_glass_row(ren, ix, cy, iw, rh, 4, 2,
+                                   i == sh->root_cursor, 0, sh->root_labels[i], "", 0);
+                cy += rh;
             }
         } else {
-            /* Category Tabs */
+            /* Unified Airy Tab Bar (matching Mags & Items!) */
             if (sh->tab_count > 1) {
-                int tab_h = 7 * sc + 12;
-                int tab_gap = 3 * sc;
-                int tw = (lw - pad * 2 - (sh->tab_count - 1) * tab_gap) / sh->tab_count;
-                int tab_sc = sc;
-                for (int t = 0; t < sh->tab_count && t < PSZ_SHOP_MAX_TABS; t++) {
-                    if (psz_ui_text_width(sh->tab_labels[t], tab_sc) + 6 > tw && tab_sc > 1) tab_sc--;
-                }
-                for (int t = 0; t < sh->tab_count && t < PSZ_SHOP_MAX_TABS; t++) {
-                    int tx = lx + pad + t * (tw + tab_gap);
-                    int act = (t == sh->active_tab);
-                    if (act) {
-                        fe_fill_rect(ren, tx, cy, tw, tab_h, 244, 180, 44, 245);
-                        fe_draw_rect(ren, tx, cy, tw, tab_h, 208, 128, 16, 255);
-                    } else {
-                        fe_fill_rect(ren, tx, cy, tw, tab_h, 255, 255, 255, 195);
-                        fe_draw_rect(ren, tx, cy, tw, tab_h, 138, 168, 200, 215);
-                    }
-                    int tlw = psz_ui_text_width(sh->tab_labels[t], tab_sc);
-                    psz_ui_draw_text(ren, tx + (tw - tlw) / 2, cy + (tab_h - 7 * tab_sc) / 2,
-                                     tab_sc, 26, 26, 42, 255, sh->tab_labels[t]);
-                }
-                cy += tab_h + 4 * sc;
+                int tab_h = fe_vh(vp, 26);
+                if (tab_h < 22) tab_h = 22;
+                const char *tlbls[PSZ_SHOP_MAX_TABS];
+                int tc = sh->tab_count < PSZ_SHOP_MAX_TABS ? sh->tab_count : PSZ_SHOP_MAX_TABS;
+                for (int t = 0; t < tc; t++) tlbls[t] = sh->tab_labels[t];
+                psz_draw_tab_bar(ren, ix, cy, iw, tab_h, tlbls, tc, sh->active_tab);
+                cy += tab_h + fe_vh(vp, 8);
             }
 
-            /* Scrollable PillRow Item List */
-            int avail_h = footer_y - cy - 4 * sc;
-            int row_h = 7 * sc + 14, gap = 3 * sc + 1;
-            int vis = avail_h / (row_h + gap);
+            /* Scrollable HD Item List */
+            int avail_h = footer_y - cy - 6;
+            int row_h = fe_vh(vp, 32);
+            if (row_h < 25) row_h = 25;
+            int vis = avail_h / row_h;
             if (vis < 3) vis = 3;
             int rel_sel = sh->sel - sh->row_base;
             int win_start = 0;
@@ -3799,209 +5021,223 @@ static void psz_draw_desktop_shop_chrome(SDL_Renderer *ren, SDL_Rect vp, SDL_Tex
                 if (win_start < 0) win_start = 0;
                 if (win_start + vis > sh->row_count) win_start = sh->row_count - vis;
             }
+            int need_sb = (sh->row_count > vis);
+            int sb_w = need_sb ? 9 : 0;
+            int list_w = iw - (need_sb ? (sb_w + 5) : 0);
+
             if (sh->row_count == 0) {
-                psz_draw_shop_pill(ren, lx + pad, cy, lw - pad * 2, row_h, sc, 0, 1, "No items", "", 0);
+                int epx = fe_spx(vp, 14);
+                psz_hd_draw_text(ren, ix + 8, cy + 8, epx, 76, 98, 126, 255, "No items available.");
             } else {
                 for (int r = 0; r < vis && (win_start + r) < sh->row_count; r++) {
                     const PszShopItemRow *it = &sh->items[win_start + r];
                     int abs_i = sh->row_base + win_start + r;
-                    char left[40], right[20] = "";
+                    char left[44], right[28] = "";
                     if (it->equipped) snprintf(left, sizeof(left), "[E] %s", it->name);
                     else snprintf(left, sizeof(left), "%s", it->name);
-                    if (it->price > 0) snprintf(right, sizeof(right), is_pd ? "%d PD" : "%d M", it->price);
-                    else if (it->qty > 0) snprintf(right, sizeof(right), "x%d", it->qty);
-                    psz_draw_shop_pill(ren, lx + pad, cy + r * (row_h + gap), lw - pad * 2, row_h, sc,
-                                       abs_i == sh->sel, !it->affordable, left, right, is_pd);
+                    if (it->price > 0) {
+                        char pb[20];
+                        psz_fmt_commas(pb, sizeof(pb), it->price);
+                        snprintf(right, sizeof(right), "%s %s", pb, is_pd ? "PD" : "M");
+                    } else if (it->qty > 0) {
+                        snprintf(right, sizeof(right), "x%d", it->qty);
+                    }
+                    psz_draw_glass_row(ren, ix, cy + r * row_h, list_w, row_h, 4, 2,
+                                       abs_i == sh->sel, !it->affordable, left, right, is_pd ? 2 : 1);
+                }
+                if (need_sb) {
+                    int sbx = ix + list_w + 5;
+                    int sbh = vis * row_h;
+                    psz_fill_chamfer(ren, sbx, cy, sb_w, sbh, 2, 212, 230, 246, 220);
+                    psz_draw_chamfer_border(ren, sbx, cy, sb_w, sbh, 2, 114, 148, 184, 230);
+                    int th = (sbh * vis) / sh->row_count;
+                    if (th < 18) th = 18;
+                    int max_ws = sh->row_count - vis;
+                    int ty = cy + 2 + ((sbh - th - 4) * win_start) / (max_ws > 0 ? max_ws : 1);
+                    psz_fill_chamfer(ren, sbx + 2, ty, sb_w - 4, th, 2, 118, 158, 198, 248);
                 }
             }
         }
 
-        /* Divider + Wallet Footer */
-        fe_fill_rect(ren, lx + pad, footer_y - 2, lw - pad * 2, 1, 108, 146, 180, 220);
+        /* Pack & Wallet Footer (matching Mag Feed & Items!) */
+        fe_fill_rect(ren, ix, footer_y - 2, iw, 1, 140, 174, 208, 180);
         {
-            int fy_txt = footer_y + (footer_h - 7 * sc) / 2;
-            psz_ui_draw_text(ren, lx + pad + 2, fy_txt, sc, 42, 52, 72, 255,
-                             is_pd ? "Photon Drops:" : "Your Meseta:");
-            int wvw = psz_ui_text_width(wal_v, sc);
-            if (is_pd) psz_ui_draw_text(ren, lx + lw - pad - wvw - 2, fy_txt, sc, 119, 51, 187, 255, wal_v);
-            else       psz_ui_draw_text(ren, lx + lw - pad - wvw - 2, fy_txt, sc, 122, 88, 0, 255, wal_v);
+            int fpx = fe_spx(vp, 13);
+            int fy_txt = footer_y + (footer_h - fpx) / 2;
+            char bag_b[28];
+            if (sh->bag_cap > 0) snprintf(bag_b, sizeof(bag_b), "Item Pack %d/%d", sh->bag_used, sh->bag_cap);
+            else snprintf(bag_b, sizeof(bag_b), is_pd ? "Photon Drops" : "Wallet");
+            psz_hd_draw_text(ren, ix + 2, fy_txt, fpx, 30, 82, 158, 255, bag_b);
+            int wvw = psz_hd_text_width(fpx, wal_v);
+            if (is_pd) psz_hd_draw_text(ren, ix + iw - wvw - 2, fy_txt, fpx, 118, 52, 186, 255, wal_v);
+            else       psz_hd_draw_text(ren, ix + iw - wvw - 2, fy_txt, fpx, 30, 82, 158, 255, wal_v);
         }
 
-        /* Rounded Hint Bar */
+        /* Bottom Controller Hints inside Left Window */
+        fe_fill_rect(ren, ix, hint_y - 2, iw, 1, 140, 174, 208, 160);
         {
-            int hy = ly + lh - hint_h;
-            int hsc = (lw >= 360 * sc) ? sc : (sc > 1 ? sc - 1 : 1);
-            int ic_sz = (hint_h >= 24) ? (hint_h - 8) : 13;
-            if (ic_sz > 28) ic_sz = 28;
-            fe_fill_rect(ren, lx + 1, hy, lw - 2, hint_h - 1, 255, 255, 255, 196);
-            fe_fill_rect(ren, lx + 1, hy, lw - 2, 1, 138, 168, 200, 225);
-            int fx = lx + pad, iy = hy + (hint_h - ic_sz) / 2, tyh = hy + (hint_h - 7 * hsc) / 2;
+            int hpx = fe_spx(vp, 11);
+            if (hpx < 10) hpx = 10;
+            int ic_sz = hpx + 5;
+            int fx = ix + 2, iy = hint_y + (hint_h - ic_sz) / 2, tyh = hint_y + (hint_h - hpx) / 2;
             psz_draw_prompt_icon(ren, prompts, plat, ok_ic, fx, iy, ic_sz);
-            fx += ic_sz + 4 * hsc;
-            const char *albl = (sh->view_mode == 2 && sh->action_label[0]) ? sh->action_label : "SELECT";
-            psz_ui_draw_text(ren, fx, tyh, hsc, 26, 36, 56, 255, albl);
-            fx += psz_ui_text_width(albl, hsc) + 10 * hsc;
+            fx += ic_sz + 4;
+            const char *albl = (sh->view_mode == 2 && sh->action_label[0]) ? sh->action_label : "Select";
+            psz_hd_draw_text(ren, fx, tyh, hpx, 22, 34, 52, 255, albl);
+            fx += psz_hd_text_width(hpx, albl) + 12;
             psz_draw_prompt_icon(ren, prompts, plat, back_ic, fx, iy, ic_sz);
-            fx += ic_sz + 4 * hsc;
-            psz_ui_draw_text(ren, fx, tyh, hsc, 26, 36, 56, 255, "BACK");
+            fx += ic_sz + 4;
+            psz_hd_draw_text(ren, fx, tyh, hpx, 22, 34, 52, 255, "Back");
             if (sh->view_mode == 2 && sh->tab_count > 1) {
-                const char *tl = "L/R:TABS";
-                int tlw = psz_ui_text_width(tl, hsc);
-                psz_ui_draw_text(ren, lx + lw - tlw - pad, tyh, hsc, 48, 72, 104, 255, tl);
+                const char *tl = "Tabs";
+                int tlw = psz_hd_text_width(hpx, tl);
+                int rx = ix + iw - tlw - 2;
+                psz_hd_draw_text(ren, rx, tyh, hpx, 36, 72, 124, 255, tl);
+                rx -= ic_sz + 3;
+                psz_draw_prompt_icon(ren, prompts, plat, PSZ_PROMPT_R, rx, iy, ic_sz);
+                rx -= ic_sz + 2;
+                psz_draw_prompt_icon(ren, prompts, plat, PSZ_PROMPT_L, rx, iy, ic_sz);
             }
         }
 
-        /* Middle Glass Panel: DETAIL CARD (view_mode == 2) */
+        /* 2. Middle Stepped PSZ Window: Detail Card (view_mode == 2) */
         if (sh->view_mode == 2 && sh->item_count > 0 && sh->sel_name[0]) {
-            int dx = lx + lw + (vp.w * 12) / 960;
-            int dw = (vp.w * 264) / 960;
-            int dh = (vp.h * 392) / 544;
-            int btn_h = 7 * sc + 14;
-            psz_draw_shop_glass_panel(ren, dx, ly, dw, dh);
-            psz_draw_shop_slanted_hdr(ren, dx, ly, dw, hdr_h, sc, "DETAIL", "");
+            int dx = lx + lw + fe_vw(vp, 12);
+            int dw = fe_vw(vp, 276);
+            if (dw < 232) dw = 232;
+            int dh = fe_vh(vp, 396);
+            int btn_h = fe_vh(vp, 32);
+            if (btn_h < 26) btn_h = 26;
 
-            int cx = dx + pad, cy0 = ly + hdr_h + pad, cw = dw - pad * 2;
-            int ch = dh - hdr_h - btn_h - pad * 3;
-            fe_fill_rect(ren, cx, cy0, cw, ch, 255, 255, 255, 236);
-            fe_draw_rect(ren, cx, cy0, cw, ch, 150, 178, 204, 235);
+            psz_draw_dc_stepped_window(ren, dx, ly, dw, dh, (dw * 46) / 100, hdr_h, cut, "Detail");
 
-            int iy = cy0 + pad;
-            int line_step = 10 * sc + 2;
-            psz_ui_draw_text(ren, cx + pad, iy, sc, 26, 26, 42, 255, sh->sel_name);
-            iy += line_step;
-            psz_ui_draw_text(ren, cx + pad, iy, sc, 70, 90, 112, 255, sh->sel_subtitle);
-            iy += line_step;
-            fe_fill_rect(ren, cx + pad, iy, cw - pad * 2, 1, 140, 168, 196, 200);
-            iy += 5 * sc;
+            int d_ix = dx + pad;
+            int d_iw = dw - pad * 2;
+            int iy = ly + hdr_h + fe_vh(vp, 12);
+            int npx = fe_spx(vp, 16);
+            int spx = fe_spx(vp, 12);
+            psz_hd_draw_text(ren, d_ix, iy, npx, 16, 24, 38, 255, sh->sel_name);
+            psz_hd_draw_text(ren, d_ix + 1, iy, npx, 16, 24, 38, 160, sh->sel_name);
+            iy += npx + 5;
+            if (sh->sel_subtitle[0]) {
+                psz_hd_draw_text(ren, d_ix, iy, spx, 48, 80, 124, 255, sh->sel_subtitle);
+                iy += spx + 6;
+            }
+            fe_fill_rect(ren, d_ix, iy, d_iw, 1, 140, 174, 208, 190);
+            iy += 8;
 
+            int st_px = fe_spx(vp, 13);
+            int st_step = st_px + 8;
             for (int s = 0; s < sh->stat_count && s < PSZ_SHOP_MAX_STATS; s++) {
                 const PszShopStatRow *sr = &sh->stats[s];
-                psz_ui_draw_text(ren, cx + pad, iy, sc, 68, 88, 108, 255, sr->label);
-                int vw = psz_ui_text_width(sr->value, sc);
-                if (sr->delta > 0)      psz_ui_draw_text(ren, cx + cw - pad - vw, iy, sc, 22, 122, 56, 255, sr->value);
-                else if (sr->delta < 0) psz_ui_draw_text(ren, cx + cw - pad - vw, iy, sc, 196, 36, 36, 255, sr->value);
-                else                    psz_ui_draw_text(ren, cx + cw - pad - vw, iy, sc, 26, 26, 42, 255, sr->value);
-                iy += line_step;
+                psz_hd_draw_text(ren, d_ix + 2, iy, st_px, 34, 58, 92, 255, sr->label);
+                int vw = psz_hd_text_width(st_px, sr->value);
+                if (sr->delta > 0)      psz_hd_draw_text(ren, d_ix + d_iw - vw - 2, iy, st_px, 18, 136, 68, 255, sr->value);
+                else if (sr->delta < 0) psz_hd_draw_text(ren, d_ix + d_iw - vw - 2, iy, st_px, 196, 38, 44, 255, sr->value);
+                else                    psz_hd_draw_text(ren, d_ix + d_iw - vw - 2, iy, st_px, 18, 26, 40, 255, sr->value);
+                iy += st_step;
             }
-            fe_fill_rect(ren, cx + pad, iy + 2, cw - pad * 2, 1, 140, 168, 196, 200);
-            iy += 6 * sc;
-            psz_draw_shop_wrapped(ren, cx + pad, iy, cw - pad * 2, 5, sc, 38, 52, 68,
-                                  sh->sel_desc[0] ? sh->sel_desc : "No description.");
+            if (sh->stat_count > 0) {
+                fe_fill_rect(ren, d_ix, iy + 2, d_iw, 1, 140, 174, 208, 185);
+                iy += 10;
+            }
+            fe_draw_hd_wrapped(ren, d_ix, iy, d_iw, spx + 1, 4, 5, 28, 44, 68, 255,
+                               sh->sel_desc[0] ? sh->sel_desc : "No description.");
 
-            /* Pinned Orange ActionButton */
-            char btxt[40];
-            if (sh->sel_price > 0) snprintf(btxt, sizeof(btxt), "%s - %d %s",
-                                            sh->action_label[0] ? sh->action_label : "Buy",
-                                            sh->sel_price, is_pd ? "PD" : "M");
-            else snprintf(btxt, sizeof(btxt), "%s", sh->action_label[0] ? sh->action_label : "Select");
+            /* Pinned Action Button (orange-gold when actionable) */
+            char btxt[44];
+            if (sh->sel_price > 0) {
+                char pb[20];
+                psz_fmt_commas(pb, sizeof(pb), sh->sel_price);
+                snprintf(btxt, sizeof(btxt), "%s - %s %s",
+                         sh->action_label[0] ? sh->action_label : "Buy", pb, is_pd ? "PD" : "M");
+            } else {
+                snprintf(btxt, sizeof(btxt), "%s", sh->action_label[0] ? sh->action_label : "Select");
+            }
             int by = ly + dh - btn_h - pad;
-            psz_draw_shop_pill(ren, dx + pad, by, dw - pad * 2, btn_h, sc, sh->sel_can_act, !sh->sel_can_act, btxt, "", 0);
+            psz_draw_glass_row(ren, d_ix, by, d_iw, btn_h, 4, 2, sh->sel_can_act, !sh->sel_can_act, btxt, "", 0);
         }
 
-        /* Clerk SpeechBubble (Root Menu greeting, bottom-right) */
+        /* 3. Clerk Speech Bubble (Root Menu greeting, bottom-right frosted PSZ stepped window!) */
         if (sh->view_mode == 1 && !sh->dialog_active && sh->dialog_text[0]) {
-            int bx = vp.x + (vp.w * 560) / 960;
-            int bw = (vp.w * 378) / 960;
-            int bh = (vp.h * 92) / 544;
-            int by = vp.y + vp.h - bh - (vp.h * 22) / 544;
-            fe_fill_rect(ren, bx, by, bw, bh, 248, 252, 255, 240);
-            fe_draw_rect(ren, bx, by, bw, bh, 42, 52, 72, 255);
-            fe_draw_rect(ren, bx + 1, by + 1, bw - 2, bh - 2, 42, 52, 72, 255);
-            psz_ui_draw_text(ren, bx + pad, by + pad, sc, 42, 52, 72, 255, sh->title);
-            psz_draw_shop_wrapped(ren, bx + pad, by + pad + 10 * sc + 2, bw - pad * 2, 4, sc, 26, 26, 42, sh->dialog_text);
+            int bx = fe_vx(vp, 548);
+            int bw = fe_vw(vp, 392);
+            int bh = fe_vh(vp, 112);
+            int by = vp.y + vp.h - bh - fe_vh(vp, 22);
+            int bhdr = fe_vh(vp, 28);
+            if (bhdr < 22) bhdr = 22;
+            psz_draw_dc_stepped_window(ren, bx, by, bw, bh, (bw * 48) / 100, bhdr, cut,
+                                       sh->title[0] ? sh->title : "Clerk");
+            fe_draw_hd_wrapped(ren, bx + pad, by + bhdr + 10, bw - pad * 2, fe_spx(vp, 14), 4, 3,
+                               20, 30, 48, 255, sh->dialog_text);
         }
 
-        /* Confirm / Info Modal (over left columns, keeps Shopkeeper unobstructed!) */
+        /* 4. Confirm / Info Modal (stepped PSZ window over left columns, keeping Shopkeeper unobstructed!) */
         if (sh->dialog_active > 0) {
-            int mw = (vp.w * 340) / 960;
-            int mh = (vp.h * 170) / 544;
-            int mhdr = 7 * sc + 14;
-            int btn_h = 7 * sc + 14;
-            int mx = lx + ((vp.w * 596) / 960 - mw) / 2;
+            int mw = fe_vw(vp, 356);
+            int mh = fe_vh(vp, 178);
+            int mhdr = fe_vh(vp, 30);
+            if (mhdr < 24) mhdr = 24;
+            int btn_h = fe_vh(vp, 32);
+            if (btn_h < 26) btn_h = 26;
+            int mx = lx + (fe_vw(vp, 610) - mw) / 2;
             int my = ly + (lh - mh) / 2;
-            fe_fill_rect(ren, lx, ly, (vp.w * 596) / 960, (vp.h * 496) / 544, 14, 24, 42, 96);
-            psz_draw_shop_glass_panel(ren, mx, my, mw, mh);
-            psz_draw_shop_slanted_hdr(ren, mx, my, mw, mhdr, sc, sh->title[0] ? sh->title : "CONFIRM", "");
-            fe_fill_rect(ren, mx + pad, my + mhdr + pad, mw - pad * 2, mh - mhdr - btn_h - pad * 3, 255, 255, 255, 232);
-            fe_draw_rect(ren, mx + pad, my + mhdr + pad, mw - pad * 2, mh - mhdr - btn_h - pad * 3, 150, 178, 204, 230);
-            psz_draw_shop_wrapped(ren, mx + pad * 2, my + mhdr + pad * 2, mw - pad * 4, 4, sc, 26, 26, 42,
-                                  sh->dialog_text[0] ? sh->dialog_text : "Confirm?");
+            fe_fill_rect(ren, lx, ly, fe_vw(vp, 624), fe_vh(vp, 496), 10, 20, 38, 86);
+            psz_draw_dc_stepped_window(ren, mx, my, mw, mh, (mw * 52) / 100, mhdr, cut,
+                                       sh->title[0] ? sh->title : "Confirm");
+            fe_draw_hd_wrapped(ren, mx + pad + 2, my + mhdr + 12, mw - pad * 2 - 4, fe_spx(vp, 14), 4, 3,
+                               20, 30, 48, 255, sh->dialog_text[0] ? sh->dialog_text : "Confirm?");
             int by = my + mh - btn_h - pad;
             if (sh->dialog_active == 2) {
                 int bw = (mw - pad * 3) / 2;
-                psz_draw_shop_pill(ren, mx + pad, by, bw, btn_h, sc, sh->dialog_cursor == 0, 0, "Yes", "", 0);
-                psz_draw_shop_pill(ren, mx + pad * 2 + bw, by, bw, btn_h, sc, sh->dialog_cursor == 1, 0, "No", "", 0);
+                psz_draw_glass_row(ren, mx + pad, by, bw, btn_h, 4, 2, sh->dialog_cursor == 0, 0, "Yes", "", 0);
+                psz_draw_glass_row(ren, mx + pad * 2 + bw, by, bw, btn_h, 4, 2, sh->dialog_cursor == 1, 0, "No", "", 0);
             } else {
-                psz_draw_shop_pill(ren, mx + pad, by, mw - pad * 2, btn_h, sc, 1, 0, "OK", "", 0);
+                psz_draw_glass_row(ren, mx + pad, by, mw - pad * 2, btn_h, 4, 2, 1, 0, "OK", "", 0);
             }
         }
         return;
     }
 
     /* Fallback Chrome (view_mode == 0: Guild Counter, Password Machine, Title Collector) */
-    int lx = vp.x + (vp.w * 16) / 960;
-    int lw = (vp.w * 560) / 960;
-    int ty = vp.y + (vp.h * 14) / 544;
-    int th = (vp.h * 36) / 544;
-    if (th < 24) th = 24;
+    int lx = fe_vx(vp, 16);
+    int lw = fe_vw(vp, 560);
+    int ty = fe_vy(vp, 14);
+    int th = fe_vh(vp, 38);
+    if (th < 28) th = 28;
 
-    fe_fill_rect(ren, lx, ty, lw, th, 42, 52, 72, 255);
-    int slant_x = lx + (lw * 80) / 100;
-    fe_fill_rect(ren, slant_x, ty, lw - (lw * 80) / 100, th, 30, 40, 56, 255);
-    fe_fill_rect(ren, lx, ty, lw, 2, 94, 128, 166, 200);
-    fe_fill_rect(ren, lx, ty + th - 2, lw, 2, 20, 28, 42, 255);
-
-    int tsc = (vp.h >= 620) ? 2 : 1;
+    psz_draw_glass_panel(ren, lx, ty, lw, th, 7);
     const char *title = psz_facility_title(fe->page_id);
-    psz_ui_draw_text(ren, lx + 12, ty + (th - 7 * tsc) / 2, tsc, 255, 255, 255, 255, title);
+    int tpx = fe_spx(vp, 16);
+    psz_hd_draw_text(ren, lx + 16, ty + (th - tpx) / 2, tpx, 18, 26, 40, 255, title);
+    psz_hd_draw_text(ren, lx + 17, ty + (th - tpx) / 2, tpx, 18, 26, 40, 150, title);
 
-    int rx = lx + lw - 8;
+    int rx = lx + lw - 12;
+    int bpx = fe_spx(vp, 13);
     if (fe->play_meseta >= 0) {
-        char mbuf[32];
-        snprintf(mbuf, sizeof(mbuf), "%d M", fe->play_meseta);
-        int mw = psz_ui_text_width(mbuf, 1) + 14;
-        int mh = th - 10;
-        if (mh < 14) mh = 14;
+        char mn[24], mbuf[36];
+        psz_fmt_commas(mn, sizeof(mn), fe->play_meseta);
+        snprintf(mbuf, sizeof(mbuf), "%s Meseta", mn);
+        int mw = psz_hd_text_width(bpx, mbuf);
         rx -= mw;
-        fe_fill_rect(ren, rx, ty + (th - mh) / 2, mw, mh, 240, 246, 252, 238);
-        fe_draw_rect(ren, rx, ty + (th - mh) / 2, mw, mh, 138, 168, 200, 220);
-        psz_ui_draw_text(ren, rx + 7, ty + (th - 7) / 2, 1, 26, 26, 42, 255, mbuf);
-        rx -= 6;
+        psz_hd_draw_text(ren, rx, ty + (th - bpx) / 2, bpx, 30, 82, 158, 255, mbuf);
+        rx -= 16;
     }
     if (fe->sub_cursor > 0) {
-        char bbuf[24];
-        snprintf(bbuf, sizeof(bbuf), "BAG %d/%d", fe->item_count, fe->sub_cursor);
-        int bw = psz_ui_text_width(bbuf, 1) + 12;
-        int mh = th - 10;
-        if (mh < 14) mh = 14;
+        char bbuf[28];
+        snprintf(bbuf, sizeof(bbuf), "Pack %d/%d", fe->item_count, fe->sub_cursor);
+        int bw = psz_hd_text_width(bpx, bbuf);
         rx -= bw;
-        fe_fill_rect(ren, rx, ty + (th - mh) / 2, bw, mh, 26, 46, 74, 225);
-        fe_draw_rect(ren, rx, ty + (th - mh) / 2, bw, mh, 122, 160, 192, 200);
-        psz_ui_draw_text(ren, rx + 6, ty + (th - 7) / 2, 1, 214, 234, 252, 250, bbuf);
+        psz_hd_draw_text(ren, rx, ty + (th - bpx) / 2, bpx, 42, 74, 118, 255, bbuf);
     }
 
-    int hy = vp.y + (vp.h * 496) / 544;
-    int hh = (vp.h * 34) / 544;
-    if (hh < 22) hh = 22;
-    fe_fill_rect(ren, lx, hy, lw, hh, 240, 247, 253, 218);
-    fe_draw_rect(ren, lx, hy, lw, hh, 138, 168, 200, 235);
-
-    int ic_sz = (hh >= 30) ? 18 : 14;
-    int fx = lx + 14;
-    int iy = hy + (hh - ic_sz) / 2;
-    int ty_h = hy + (hh - 7) / 2;
-    struct { int ic; const char *lbl; } hints[4] = {
-        { ok_ic,        "SELECT" },
-        { back_ic,      "BACK" },
-        { PSZ_PROMPT_L, "PREV TAB" },
-        { PSZ_PROMPT_R, "NEXT TAB" }
+    const PszHintItem fhints[4] = {
+        { ok_ic,        "Select" },
+        { back_ic,      "Back" },
+        { PSZ_PROMPT_L, "Prev Tab" },
+        { PSZ_PROMPT_R, "Next Tab" }
     };
-    for (int i = 0; i < 4; i++) {
-        psz_draw_prompt_icon(ren, prompts, plat, hints[i].ic, fx, iy, ic_sz);
-        fx += ic_sz + 5;
-        psz_ui_draw_text(ren, fx, ty_h, 1, 26, 36, 56, 255, hints[i].lbl);
-        fx += psz_ui_text_width(hints[i].lbl, 1) + 18;
-    }
+    psz_draw_floating_prompt_bar(ren, vp, prompts, plat, fhints, 4);
 }
 
 /* Custom Desktop Single-Screen Options Menu (GS 10 / Title -> Select File -> Options) */
@@ -4019,12 +5255,12 @@ static void psz_draw_desktop_options(SDL_Renderer *ren, SDL_Rect vp, SDL_Texture
     if (card_w > vp.w - margin * 2) card_w = vp.w - margin * 2;
     int card_x = vp.x + margin;
     int card_y = vp.y + margin;
-    int card_h = vp.h - margin * 2 - fe_vh(vp, 46);
+    int card_h = vp.h - margin * 2 - fe_vh(vp, 48);
     if (card_h < 340) card_h = 340;
     int cut = (tsc >= 2) ? 10 : 7;
-    int rib_h = 7 * tsc + ((tsc >= 2) ? 16 : 12);
-    psz_draw_glass_panel(ren, card_x, card_y, card_w, card_h, cut);
-    psz_draw_diag_tab_hdr(ren, card_x, card_y, (card_w * 70) / 100, rib_h, cut, tsc, "PORT OPTIONS");
+    int rib_h = fe_vh(vp, 32);
+    if (rib_h < 26) rib_h = 26;
+    psz_draw_dc_stepped_window(ren, card_x, card_y, card_w, card_h, (card_w * 46) / 100, rib_h, cut, "Port Options");
 
     const char *labels[14] = {
         "BUTTON PROMPTS",
@@ -4080,6 +5316,217 @@ static void psz_draw_desktop_options(SDL_Renderer *ren, SDL_Rect vp, SDL_Texture
         { ok_ic, "CHANGE / SELECT" }, { back_ic, "BACK" }, { PSZ_PROMPT_START, "F1 FULL SETUP" }
     };
     psz_draw_floating_prompt_bar(ren, vp, prompts, plat, hints, 3);
+}
+
+/* Single-Screen PSZ Visual Chat Overlay (HUD[2]):
+ * Keeps the live 3D world, character, and floating speech bubbles 100% unobstructed in the upper/center
+ * viewport while docking a crisp stepped PSZ icy-blue Visual Chat touch pad in the bottom-right corner.
+ * Maps *out_touch_rect 1:1 to the inner 256x192 canvas so mouse drawing, Send, Clear, Bubble Styles,
+ * Presets, and Chat Log all work natively with pixel-accurate hits! */
+static void psz_draw_desktop_visual_chat(SDL_Renderer *ren, SDL_Rect vp,
+                                         SDL_Texture *tex_eng1,
+                                         SDL_Texture *prompts[4][8],
+                                         int plat, int confirm_south,
+                                         const PszFrontendUiState *fe,
+                                         SDL_Rect *out_touch_rect) {
+    if (!ren || !tex_eng1) return;
+    SDL_SetRenderDrawBlendMode(ren, SDL_BLENDMODE_BLEND);
+
+    /* Keep top-left authentic DS HP/PP card & Party HUD visible over the live 3D scene */
+    if (fe) {
+        psz_draw_desktop_status_card(ren, vp, fe);
+        psz_draw_desktop_party_hud(ren, vp, fe);
+    }
+
+    int cut = (vp.h >= 620) ? 10 : 7;
+    int hdr_h = fe_vh(vp, 30);
+    if (hdr_h < 24) hdr_h = 24;
+    int pad_x = fe_vw(vp, 10);
+    if (pad_x < 8) pad_x = 8;
+    int pad_top = fe_vh(vp, 6);
+    if (pad_top < 4) pad_top = 4;
+    int foot_h = fe_vh(vp, 26);
+    if (foot_h < 22) foot_h = 22;
+    int margin_r = fe_vw(vp, 14);
+    int margin_b = fe_vh(vp, 12);
+
+    /* Size inner DS 256x192 Visual Chat pad comfortably (~48% viewport height, 4:3 exact aspect) */
+    int pad_h = (vp.h * 48) / 100;
+    if (pad_h < 216) pad_h = 216;
+    if (pad_h > vp.h - hdr_h - foot_h - margin_b * 3) {
+        pad_h = vp.h - hdr_h - foot_h - margin_b * 3;
+    }
+    int pad_w = (pad_h * 256) / 192;
+    int max_w = (vp.w * 48) / 100;
+    if (pad_w > max_w) {
+        pad_w = max_w;
+        pad_h = (pad_w * 192) / 256;
+    }
+
+    int win_w = pad_w + pad_x * 2;
+    int win_h = hdr_h + pad_top + pad_h + foot_h + 6;
+    int win_x = vp.x + vp.w - win_w - margin_r;
+    int win_y = vp.y + vp.h - win_h - margin_b;
+
+    psz_draw_dc_stepped_window(ren, win_x, win_y, win_w, win_h, (win_w * 54) / 100, hdr_h, cut, "Visual Chat");
+
+    /* Crisp dark steel inner bevel framing the live 256x192 Visual Chat touch screen */
+    SDL_Rect dst_vc = { win_x + pad_x, win_y + hdr_h + pad_top, pad_w, pad_h };
+    fe_fill_rect(ren, dst_vc.x - 2, dst_vc.y - 2, dst_vc.w + 4, dst_vc.h + 4, 34, 58, 92, 245);
+    fe_fill_rect(ren, dst_vc.x - 1, dst_vc.y - 1, dst_vc.w + 2, dst_vc.h + 2, 214, 232, 248, 255);
+    SDL_RenderCopy(ren, tex_eng1, NULL, &dst_vc);
+    if (out_touch_rect) *out_touch_rect = dst_vc;
+
+    /* Compact PSZ footer prompt strip inside the window */
+    {
+        int fy = dst_vc.y + dst_vc.h + 4;
+        int fpx = fe_spx(vp, 12);
+        if (fpx < 10) fpx = 10;
+        int ic = fpx + 4;
+        int fx = win_x + pad_x;
+        int ty = fy + (foot_h - fpx) / 2;
+
+        const char *draw_lbl = "Mouse: Draw / Tap";
+        psz_hd_draw_text(ren, fx, ty, fpx, 28, 72, 134, 255, draw_lbl);
+
+        /* Right-aligned Close hint matching current controller */
+        int eff_south = (plat == PSZ_PROMPT_PLAT_KB) ? 1 : confirm_south;
+        int back_ic = eff_south ? PSZ_PROMPT_EAST : PSZ_PROMPT_SOUTH;
+        const char *close_lbl = "Close";
+        int cw = psz_hd_text_width(fpx, close_lbl);
+        int rx = win_x + win_w - pad_x - cw;
+        psz_hd_draw_text(ren, rx, ty, fpx, 22, 34, 52, 255, close_lbl);
+        rx -= ic + 4;
+        psz_draw_prompt_icon(ren, prompts, plat, back_ic, rx, fy + (foot_h - ic) / 2, ic);
+        rx -= ic + 4;
+        psz_draw_prompt_icon(ren, prompts, plat, PSZ_PROMPT_NORTH, rx, fy + (foot_h - ic) / 2, ic);
+    }
+}
+
+/* PSZ-Styled Quick Weapon Swap Menu (Bottom-Left overlay, replaces Target Info while open).
+ * Behavior matches psz-godot's QuickWeaponMenu (5 visible rows, non-equipped weapons first,
+ * currently equipped weapon sorted last to unequip to barehanded, Live Menu Walk enabled),
+ * styled in authentic PSZ icy-blue stepped frosted glass with DS 16x16 weapon icons & [E] badge! */
+static void psz_draw_desktop_quick_menu(SDL_Renderer *ren, SDL_Rect vp,
+                                        SDL_Texture *menu_icons,
+                                        SDL_Texture *prompts[4][8],
+                                        int plat, int confirm_south,
+                                        const PszQuickWeaponState *qm,
+                                        int cursor) {
+    if (!ren || !qm) return;
+    SDL_SetRenderDrawBlendMode(ren, SDL_BLENDMODE_BLEND);
+
+    const int max_vis = 5;
+    int count = qm->count;
+    if (count < 0) count = 0;
+    if (count > PSZ_QUICK_MAX_WEAPONS) count = PSZ_QUICK_MAX_WEAPONS;
+    int vis_rows = (count > 0) ? (count < max_vis ? count : max_vis) : 1;
+
+    int cut = (vp.h >= 620) ? 9 : 7;
+    int hdr_h = fe_vh(vp, 28);
+    if (hdr_h < 22) hdr_h = 22;
+    int row_h = fe_vh(vp, 30);
+    if (row_h < 24) row_h = 24;
+    int foot_h = fe_vh(vp, 24);
+    if (foot_h < 20) foot_h = 20;
+
+    int qw = fe_vw(vp, 308);
+    if (qw < 244) qw = 244;
+    int pad_x = fe_vw(vp, 12);
+    if (pad_x < 10) pad_x = 10;
+    int qh = hdr_h + 10 + vis_rows * row_h + 8 + foot_h + 6;
+    int qx = vp.x + fe_vw(vp, 14);
+    int qy = vp.y + vp.h - qh - fe_vh(vp, 14);
+
+    /* Authentic PSZ icy-blue stepped frosted glass panel */
+    {
+        char hdr[32];
+        snprintf(hdr, sizeof(hdr), "Quick Equip (%d)", count);
+        psz_draw_dc_stepped_window(ren, qx, qy, qw, qh, (qw * 64) / 100, hdr_h, cut, hdr);
+    }
+
+    int ix = qx + pad_x;
+    int iy = qy + hdr_h + 8;
+    int iw = qw - pad_x * 2;
+
+    if (count == 0) {
+        int epx = fe_spx(vp, 14);
+        const char *msg = "No equippable weapons";
+        int mw = psz_hd_text_width(epx, msg);
+        psz_hd_draw_text(ren, ix + (iw - mw) / 2, iy + (row_h - epx) / 2, epx, 68, 92, 122, 235, msg);
+    } else {
+        if (cursor < 0) cursor = 0;
+        if (cursor >= count) cursor = count - 1;
+        int top = 0;
+        if (cursor >= max_vis) top = cursor - max_vis + 1;
+        if (top > count - max_vis) top = count - max_vis;
+        if (top < 0) top = 0;
+
+        int need_sb = (count > max_vis);
+        int sb_w = need_sb ? 9 : 0;
+        int list_w = iw - (need_sb ? (sb_w + 5) : 0);
+
+        int any_badge = 0;
+        for (int vi = 0; vi < vis_rows && (top + vi) < count; vi++) {
+            if (qm->entries[top + vi].equipped) { any_badge = 1; break; }
+        }
+
+        for (int vi = 0; vi < vis_rows && (top + vi) < count; vi++) {
+            int idx = top + vi;
+            const PszQuickWeaponEntry *e = &qm->entries[idx];
+            int is_sel = (idx == cursor);
+            int item_slot = -1;
+            if (e->icon_bank == 0 && e->icon_spr < 9)      item_slot = (int)e->icon_spr;
+            else if (e->icon_bank == 1 && e->icon_spr < 4) item_slot = 9 + (int)e->icon_spr;
+            int badge_slot = e->equipped ? 13 : -1;
+            char rtag[16];
+            if (e->grind > 0) snprintf(rtag, sizeof(rtag), "+%u", (unsigned)e->grind);
+            else if (e->equipped) snprintf(rtag, sizeof(rtag), "UNEQUIP");
+            else rtag[0] = '\0';
+            psz_draw_glass_row_icons(ren, ix, iy + vi * row_h, list_w, row_h,
+                                     is_sel, 0, e->name, rtag, e->equipped ? 1 : 0,
+                                     menu_icons, item_slot, badge_slot, any_badge);
+        }
+
+        if (need_sb) {
+            int sbx = ix + list_w + 5;
+            int sbh = vis_rows * row_h;
+            psz_fill_chamfer(ren, sbx, iy, sb_w, sbh, 2, 212, 230, 246, 220);
+            psz_draw_chamfer_border(ren, sbx, iy, sb_w, sbh, 2, 114, 148, 184, 230);
+            int th = (sbh * vis_rows) / count;
+            if (th < 18) th = 18;
+            int max_top = count - vis_rows;
+            int ty = iy + 2 + ((sbh - th - 4) * top) / (max_top > 0 ? max_top : 1);
+            psz_fill_chamfer(ren, sbx + 2, ty, sb_w - 4, th, 2, 118, 158, 198, 248);
+        }
+    }
+
+    /* Footer divider + crisp Confirm / Close prompts */
+    {
+        int fy = iy + vis_rows * row_h + 6;
+        fe_fill_rect(ren, ix, fy - 2, iw, 1, 140, 174, 208, 175);
+        int eff_south = (plat == PSZ_PROMPT_PLAT_KB) ? 1 : confirm_south;
+        int ok_ic   = eff_south ? PSZ_PROMPT_SOUTH : PSZ_PROMPT_EAST;
+        int back_ic = eff_south ? PSZ_PROMPT_EAST  : PSZ_PROMPT_SOUTH;
+        int fpx = fe_spx(vp, 11);
+        if (fpx < 10) fpx = 10;
+        int ic = fpx + 4;
+        int ty = fy + (foot_h - fpx) / 2;
+        int fx = ix;
+
+        int is_cur_eq = (count > 0 && cursor >= 0 && cursor < count && qm->entries[cursor].equipped);
+        const char *ok_lbl = is_cur_eq ? "Unequip" : "Equip";
+        psz_draw_prompt_icon(ren, prompts, plat, ok_ic, fx, fy + (foot_h - ic) / 2, ic);
+        fx += ic + 4;
+        psz_hd_draw_text(ren, fx, ty, fpx, 22, 34, 52, 255, ok_lbl);
+
+        const char *back_lbl = "Close";
+        int bw = psz_hd_text_width(fpx, back_lbl);
+        int rx = ix + iw - bw;
+        psz_hd_draw_text(ren, rx, ty, fpx, 22, 34, 52, 255, back_lbl);
+        rx -= ic + 4;
+        psz_draw_prompt_icon(ren, prompts, plat, back_ic, rx, fy + (foot_h - ic) / 2, ic);
+    }
 }
 
 #endif /* PSZ_FRONTEND_UI_H */

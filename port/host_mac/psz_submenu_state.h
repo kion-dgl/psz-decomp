@@ -109,6 +109,17 @@ typedef struct {
 
     PszSubmenuStat stats[PSZ_SUB_MAX_STATS];
     PszSubmenuRow  rows[PSZ_SUB_MAX_ROWS];
+
+    /* ---- Mag Colored Stat Progress Bars & Page 2 Info (append-only) ---- */
+    int32_t mag_active;                         /* 1 when Detail Card is inspecting a Mag (Mags/Items/Equip) */
+    int32_t mag_lv;                             /* Total Mag level (0..100) */
+    int32_t mag_sync;                           /* Synchro gauge (0..100) */
+    int32_t mag_hungry;                         /* 1 = Yes / Ready to feed, 0 = No / Full */
+    int32_t mag_stat_lv[4];                     /* 0=Power, 1=Guard, 2=Hit, 3=Mind (0..100) */
+    int32_t mag_stat_bar[4];                    /* Sub-level growth progress toward next level (0..10) */
+    int32_t mag_stat_delta[4];                  /* Signed feed preview progress delta (non-zero in Feed Mag) */
+    char    mag_pb_name[32];                    /* Photon Blast name (or "None") */
+    char    mag_nature_name[32];                /* Mag Nature name (or "None") */
 } PszSubmenuUiState;
 
 #endif /* PSZ_SUBMENU_STATE_H */

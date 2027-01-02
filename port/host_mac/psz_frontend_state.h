@@ -114,6 +114,13 @@ typedef struct {
     /* Full 15-slot save directory snapshot for scrollable Select File (append-only) */
     psz_i32_t all_slots_valid;
     PszFrontendSlot all_slots[15];
+    /* Live 4-button Action Palette & Party Ally Levels (append-only) */
+    psz_i32_t party_lv[3];     /* Live party member / NPC level (1..100, 0 if unknown) */
+    psz_i32_t party_slot[3];   /* Live party actor slot id (0..3, -1 if none) */
+    psz_i32_t pal_live_id[3];  /* Active page live action ID (0=East/A, 1=South/B, 2=West/Y; includes ctx/charged) */
+    psz_i32_t pal_live_bank[3];/* Active page ROM icon bank (0=obs_btlap2a, 1=obs_btlap2b, -1=none) */
+    psz_i32_t pal_live_spr[3]; /* Active page ROM icon sprite index (0..30) */
+    psz_i32_t pal_live_qty[3]; /* Active page item/trap stack count (-1 if not an item) */
 } PszFrontendUiState;
 
 /* Class ID 0..13 metadata (exact NTR-C24E retail ROM ordering) */

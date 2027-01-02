@@ -10,6 +10,7 @@
 #ifndef WINHTTP_ACCESS_TYPE_AUTOMATIC_PROXY
 #define WINHTTP_ACCESS_TYPE_AUTOMATIC_PROXY WINHTTP_ACCESS_TYPE_DEFAULT_PROXY
 #endif
+#include <ctype.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -39,6 +40,42 @@ static uint8_t g_host_beacon[80];
 static uint32_t g_host_beacon_len = 0;
 static char g_room_ids[4][64];
 static int g_room_count = 0;
+
+static char g_my_fc[16] = "";
+static char g_my_name[32] = "";
+static int  g_host_friends_only = 0;
+static char g_friends_csv[1024] = "";
+
+static PszWsRoomMeta g_scanned_rooms[PSZ_WS_MAX_ROOMS];
+static int g_scanned_room_count = 0;
+static PszWsRoomMeta g_friend_rooms[PSZ_WS_MAX_ROOMS];
+static int g_friend_room_count = 0;
+static PszWsPeerMeta g_room_peers[PSZ_WS_MAX_PEERS];
+static int g_room_peer_count = 0;
+
+static int     g_direct_armed = 0;
+static char    g_direct_room_id[64] = "";
+static uint8_t g_direct_beacon[80];
+
+static void ws_url_encode(const char *src, char *dst, size_t cap) {
+    static const char hex[] = "0123456789ABCDEF";
+    size_t o = 0;
+    if (!dst || cap == 0) return;
+    if (!src) { dst[0] = '\0'; return; }
+    for (const unsigned char *p = (const unsigned char *)src; *p && o + 1 < cap; p++) {
+        unsigned char c = *p;
+        if (isalnum(c) || c == '-' || c == '_' || c == '.' || c == ',') {
+            dst[o++] = (char)c;
+        } else if (o + 3 < cap) {
+            dst[o++] = '%';
+            dst[o++] = hex[(c >> 4) & 0xf];
+            dst[o++] = hex[c & 0xf];
+        } else {
+            break;
+        }
+    }
+    dst[o] = '\0';
+}
 
 static WsEv g_q[WS_Q_CAP];
 static int g_q_head = 0, g_q_tail = 0, g_q_count = 0;
@@ -136,33 +173,100 @@ static void handle_text_msg(HINTERNET ws, LONG gen, const char *txt) {
     }
 
     if (strcmp(t, "rooms") == 0) {
-        uint8_t ev[2 + 4 * 80];
-        memset(ev, 0, sizeof(ev));
-        ev[0] = PSZ_WS_EV_ROOMS;
-        int cnt = 0;
         cJSON *arr = cJSON_GetObjectItemCaseSensitive(root, "rooms");
         cJSON *item = NULL;
+        if (g_role == 4) {
+            int cnt = 0;
+            cJSON_ArrayForEach(item, arr) {
+                if (cnt >= PSZ_WS_MAX_ROOMS) break;
+                cJSON *rid = cJSON_GetObjectItemCaseSensitive(item, "id");
+                cJSON *b64 = cJSON_GetObjectItemCaseSensitive(item, "beacon");
+                if (!cJSON_IsString(rid) || !cJSON_IsString(b64)) continue;
+                PszWsRoomMeta *rm = &g_friend_rooms[cnt];
+                memset(rm, 0, sizeof(*rm));
+                snprintf(rm->id, sizeof(rm->id), "%s", rid->valuestring);
+                cJSON *hc = cJSON_GetObjectItemCaseSensitive(item, "hostCode");
+                cJSON *hn = cJSON_GetObjectItemCaseSensitive(item, "hostName");
+                cJSON *pl = cJSON_GetObjectItemCaseSensitive(item, "players");
+                cJSON *fo = cJSON_GetObjectItemCaseSensitive(item, "friendsOnly");
+                if (cJSON_IsString(hc) && hc->valuestring) snprintf(rm->host_code, sizeof(rm->host_code), "%s", hc->valuestring);
+                if (cJSON_IsString(hn) && hn->valuestring) snprintf(rm->host_name, sizeof(rm->host_name), "%s", hn->valuestring);
+                rm->players = cJSON_IsNumber(pl) ? pl->valueint : 1;
+                rm->friends_only = cJSON_IsTrue(fo) ? 1 : 0;
+                rm->is_friend = 1;
+                b64_decode(b64->valuestring, rm->beacon, 80);
+                cnt++;
+            }
+            g_friend_room_count = cnt;
+        } else {
+            uint8_t ev[2 + 4 * 80];
+            memset(ev, 0, sizeof(ev));
+            ev[0] = PSZ_WS_EV_ROOMS;
+            int cnt = 0;
+            cJSON_ArrayForEach(item, arr) {
+                if (cnt >= 4) break;
+                cJSON *rid = cJSON_GetObjectItemCaseSensitive(item, "id");
+                cJSON *b64 = cJSON_GetObjectItemCaseSensitive(item, "beacon");
+                if (!cJSON_IsString(rid) || !cJSON_IsString(b64)) continue;
+                snprintf(g_room_ids[cnt], sizeof(g_room_ids[cnt]), "%s", rid->valuestring);
+                b64_decode(b64->valuestring, ev + 2 + cnt * 80, 80);
+
+                PszWsRoomMeta *rm = &g_scanned_rooms[cnt];
+                memset(rm, 0, sizeof(*rm));
+                snprintf(rm->id, sizeof(rm->id), "%s", rid->valuestring);
+                cJSON *hc = cJSON_GetObjectItemCaseSensitive(item, "hostCode");
+                cJSON *hn = cJSON_GetObjectItemCaseSensitive(item, "hostName");
+                cJSON *pl = cJSON_GetObjectItemCaseSensitive(item, "players");
+                cJSON *fo = cJSON_GetObjectItemCaseSensitive(item, "friendsOnly");
+                cJSON *isf = cJSON_GetObjectItemCaseSensitive(item, "isFriend");
+                if (cJSON_IsString(hc) && hc->valuestring) snprintf(rm->host_code, sizeof(rm->host_code), "%s", hc->valuestring);
+                if (cJSON_IsString(hn) && hn->valuestring) snprintf(rm->host_name, sizeof(rm->host_name), "%s", hn->valuestring);
+                rm->players = cJSON_IsNumber(pl) ? pl->valueint : 1;
+                rm->friends_only = cJSON_IsTrue(fo) ? 1 : 0;
+                rm->is_friend = cJSON_IsTrue(isf) ? 1 : 0;
+                memcpy(rm->beacon, ev + 2 + cnt * 80, 80);
+                cnt++;
+            }
+            g_room_count = cnt;
+            g_scanned_room_count = cnt;
+            ev[1] = (uint8_t)cnt;
+            q_push_locked(ev, (uint32_t)(2 + cnt * 80));
+        }
+    } else if (strcmp(t, "peers") == 0) {
+        cJSON *arr = cJSON_GetObjectItemCaseSensitive(root, "peers");
+        cJSON *item = NULL;
+        int cnt = 0;
         cJSON_ArrayForEach(item, arr) {
-            if (cnt >= 4) break;
-            cJSON *rid = cJSON_GetObjectItemCaseSensitive(item, "id");
-            cJSON *b64 = cJSON_GetObjectItemCaseSensitive(item, "beacon");
-            if (!cJSON_IsString(rid) || !cJSON_IsString(b64)) continue;
-            snprintf(g_room_ids[cnt], sizeof(g_room_ids[cnt]), "%s", rid->valuestring);
-            b64_decode(b64->valuestring, ev + 2 + cnt * 80, 80);
+            if (cnt >= PSZ_WS_MAX_PEERS) break;
+            PszWsPeerMeta *pm = &g_room_peers[cnt];
+            memset(pm, 0, sizeof(*pm));
+            cJSON *sl = cJSON_GetObjectItemCaseSensitive(item, "slot");
+            cJSON *fc = cJSON_GetObjectItemCaseSensitive(item, "fc");
+            cJSON *nm = cJSON_GetObjectItemCaseSensitive(item, "name");
+            pm->slot = cJSON_IsNumber(sl) ? sl->valueint : 0;
+            if (cJSON_IsString(fc) && fc->valuestring) snprintf(pm->fc, sizeof(pm->fc), "%s", fc->valuestring);
+            if (cJSON_IsString(nm) && nm->valuestring) snprintf(pm->name, sizeof(pm->name), "%s", nm->valuestring);
             cnt++;
         }
-        g_room_count = cnt;
-        ev[1] = (uint8_t)cnt;
-        q_push_locked(ev, (uint32_t)(2 + cnt * 80));
+        g_room_peer_count = cnt;
     } else if (strcmp(t, "hosted") == 0) {
         uint8_t ev[2] = { PSZ_WS_EV_HOSTED, 0 };
         q_push_locked(ev, 2);
         if (g_host_beacon_len > 0) {
             char b64[160];
-            char msg[256];
             b64_encode(g_host_beacon, g_host_beacon_len, b64);
-            snprintf(msg, sizeof(msg), "{\"t\":\"beacon\",\"beacon\":\"%s\"}", b64);
-            ws_send_text_handle(ws, msg);
+            cJSON *obj = cJSON_CreateObject();
+            cJSON_AddStringToObject(obj, "t", "beacon");
+            cJSON_AddStringToObject(obj, "beacon", b64);
+            cJSON_AddStringToObject(obj, "vis", g_host_friends_only ? "friends" : "public");
+            if (g_my_fc[0]) cJSON_AddStringToObject(obj, "fc", g_my_fc);
+            if (g_my_name[0]) cJSON_AddStringToObject(obj, "name", g_my_name);
+            char *msg = cJSON_PrintUnformatted(obj);
+            if (msg) {
+                ws_send_text_handle(ws, msg);
+                cJSON_free(msg);
+            }
+            cJSON_Delete(obj);
         }
     } else if (strcmp(t, "joined") == 0) {
         cJSON *sj = cJSON_GetObjectItemCaseSensitive(root, "slot");
@@ -177,8 +281,10 @@ static void handle_text_msg(HINTERNET ws, LONG gen, const char *txt) {
         uint8_t ev[2] = { PSZ_WS_EV_PEER_LEAVE, (uint8_t)(cJSON_IsNumber(sj) ? sj->valueint : 0) };
         q_push_locked(ev, 2);
     } else if (strcmp(t, "host_left") == 0 || strcmp(t, "error") == 0) {
-        uint8_t ev[2] = { PSZ_WS_EV_DISCONNECTED, 1 };
-        q_push_locked(ev, 2);
+        if (g_role != 4) {
+            uint8_t ev[2] = { PSZ_WS_EV_DISCONNECTED, 1 };
+            q_push_locked(ev, 2);
+        }
     }
 
     LeaveCriticalSection(&g_lock);
@@ -189,7 +295,7 @@ typedef struct {
     int tls;
     INTERNET_PORT port;
     wchar_t whost[256];
-    wchar_t wpath[512];
+    wchar_t wpath[1536];
     LONG gen;
 } RecvArgs;
 
@@ -219,8 +325,10 @@ static DWORD WINAPI recv_thread_proc(LPVOID param) {
         if (hSess) WinHttpCloseHandle(hSess);
         EnterCriticalSection(&g_lock);
         if (gen == g_gen && g_role != 0) {
-            uint8_t ev[2] = { PSZ_WS_EV_DISCONNECTED, 2 };
-            q_push_locked(ev, 2);
+            if (g_role != 4) {
+                uint8_t ev[2] = { PSZ_WS_EV_DISCONNECTED, 2 };
+                q_push_locked(ev, 2);
+            }
             g_role = 0;
         }
         LeaveCriticalSection(&g_lock);
@@ -279,8 +387,10 @@ static DWORD WINAPI recv_thread_proc(LPVOID param) {
 
     EnterCriticalSection(&g_lock);
     if (gen == g_gen && g_role != 0) {
-        uint8_t ev[2] = { PSZ_WS_EV_DISCONNECTED, 2 };
-        q_push_locked(ev, 2);
+        if (g_role != 4) {
+            uint8_t ev[2] = { PSZ_WS_EV_DISCONNECTED, 2 };
+            q_push_locked(ev, 2);
+        }
         g_role = 0;
     }
     LeaveCriticalSection(&g_lock);
@@ -330,7 +440,7 @@ static int parse_ws_url(const char *base, const char *path_suffix,
         if (pt > 0 && pt <= 65535) port = (INTERNET_PORT)pt;
     }
 
-    char full_path[512];
+    char full_path[1536];
     snprintf(full_path, sizeof(full_path), "%s%s", base_path, path_suffix);
 
     *out_tls = tls;
@@ -344,7 +454,7 @@ static int connect_path(const char *path, int role) {
     ensure_init();
     RecvArgs *ra = (RecvArgs *)calloc(1, sizeof(RecvArgs));
     if (!ra) return -1;
-    if (parse_ws_url(g_server_url, path, &ra->tls, ra->whost, 256, &ra->port, ra->wpath, 512) != 0) {
+    if (parse_ws_url(g_server_url, path, &ra->tls, ra->whost, 256, &ra->port, ra->wpath, 1536) != 0) {
         free(ra);
         return -1;
     }
@@ -353,6 +463,7 @@ static int connect_path(const char *path, int role) {
     disconnect_locked();
     ra->gen = g_gen;
     g_role = role;
+    if (role == 2 || role == 3) g_room_peer_count = 0;
     g_thread = CreateThread(NULL, 0, recv_thread_proc, ra, 0, NULL);
     int ok = (g_thread != NULL);
     if (!ok) {
@@ -373,8 +484,67 @@ void psz_ws_set_server(const char *base_url) {
 
 const char *psz_ws_get_server(void) { return g_server_url; }
 
+void psz_ws_set_identity(const char *fc12, const char *player_name) {
+    ensure_init();
+    EnterCriticalSection(&g_lock);
+    if (fc12) snprintf(g_my_fc, sizeof(g_my_fc), "%s", fc12);
+    if (player_name) snprintf(g_my_name, sizeof(g_my_name), "%s", player_name);
+    LeaveCriticalSection(&g_lock);
+}
+
+void psz_ws_set_host_privacy(int friends_only) {
+    ensure_init();
+    EnterCriticalSection(&g_lock);
+    g_host_friends_only = friends_only ? 1 : 0;
+    LeaveCriticalSection(&g_lock);
+}
+
+void psz_ws_set_friends_csv(const char *csv_codes) {
+    ensure_init();
+    HINTERNET scan_ws = NULL;
+    int scan_role = 0;
+    char csv_copy[1024];
+    EnterCriticalSection(&g_lock);
+    snprintf(g_friends_csv, sizeof(g_friends_csv), "%s", csv_codes ? csv_codes : "");
+    snprintf(csv_copy, sizeof(csv_copy), "%s", g_friends_csv);
+    if (g_hWs && (g_role == 1 || g_role == 4)) {
+        scan_ws = g_hWs;
+        scan_role = g_role;
+    }
+    LeaveCriticalSection(&g_lock);
+    if (scan_ws) {
+        cJSON *obj = cJSON_CreateObject();
+        cJSON_AddStringToObject(obj, "t", "scan");
+        cJSON_AddStringToObject(obj, "friends", csv_copy);
+        cJSON_AddStringToObject(obj, "mode", (scan_role == 4) ? "friends" : "all");
+        char *msg = cJSON_PrintUnformatted(obj);
+        if (msg) {
+            ws_send_text_handle(scan_ws, msg);
+            cJSON_free(msg);
+        }
+        cJSON_Delete(obj);
+    }
+}
+
+void psz_ws_arm_direct_join(const char *room_id, const uint8_t *beacon80) {
+    ensure_init();
+    EnterCriticalSection(&g_lock);
+    if (room_id && room_id[0]) {
+        g_direct_armed = 1;
+        snprintf(g_direct_room_id, sizeof(g_direct_room_id), "%s", room_id);
+        memset(g_direct_beacon, 0, sizeof(g_direct_beacon));
+        if (beacon80) memcpy(g_direct_beacon, beacon80, 80);
+    } else {
+        g_direct_armed = 0;
+        g_direct_room_id[0] = '\0';
+    }
+    LeaveCriticalSection(&g_lock);
+}
+
 int psz_ws_host(const uint8_t *beacon, uint32_t beacon_len) {
     ensure_init();
+    char path[512];
+    char enc_name[128];
     EnterCriticalSection(&g_lock);
     memset(g_host_beacon, 0, sizeof(g_host_beacon));
     if (beacon && beacon_len > 0) {
@@ -383,21 +553,81 @@ int psz_ws_host(const uint8_t *beacon, uint32_t beacon_len) {
     } else {
         g_host_beacon_len = 80u;
     }
+    ws_url_encode(g_my_name, enc_name, sizeof(enc_name));
+    snprintf(path, sizeof(path), "/ws/host?vis=%s%s%s%s%s",
+             g_host_friends_only ? "friends" : "public",
+             g_my_fc[0] ? "&fc=" : "", g_my_fc,
+             enc_name[0] ? "&name=" : "", enc_name);
     LeaveCriticalSection(&g_lock);
-    return connect_path("/ws/host", 2);
+    return connect_path(path, 2);
 }
 
-int psz_ws_scan(void) { return connect_path("/ws/scan", 1); }
+int psz_ws_scan(void) {
+    ensure_init();
+    EnterCriticalSection(&g_lock);
+    if (g_direct_armed && g_direct_room_id[0]) {
+        disconnect_locked();
+        g_direct_armed = 0;
+        snprintf(g_room_ids[0], sizeof(g_room_ids[0]), "%s", g_direct_room_id);
+        g_room_count = 1;
+        g_scanned_room_count = 1;
+        memset(&g_scanned_rooms[0], 0, sizeof(g_scanned_rooms[0]));
+        snprintf(g_scanned_rooms[0].id, sizeof(g_scanned_rooms[0].id), "%s", g_direct_room_id);
+        memcpy(g_scanned_rooms[0].beacon, g_direct_beacon, 80);
+        g_scanned_rooms[0].is_friend = 1;
+        uint8_t ev[2 + 80];
+        ev[0] = PSZ_WS_EV_ROOMS;
+        ev[1] = 1;
+        memcpy(ev + 2, g_direct_beacon, 80);
+        q_push_locked(ev, sizeof(ev));
+        LeaveCriticalSection(&g_lock);
+        return 0;
+    }
+    char path[1280];
+    if (g_friends_csv[0]) {
+        snprintf(path, sizeof(path), "/ws/scan?mode=all&friends=%s", g_friends_csv);
+    } else {
+        snprintf(path, sizeof(path), "/ws/scan?mode=all");
+    }
+    g_scanned_room_count = 0;
+    LeaveCriticalSection(&g_lock);
+    return connect_path(path, 1);
+}
+
+int psz_ws_scan_friends(void) {
+    ensure_init();
+    char path[1280];
+    EnterCriticalSection(&g_lock);
+    g_friend_room_count = 0;
+    if (g_friends_csv[0]) {
+        snprintf(path, sizeof(path), "/ws/scan?mode=friends&friends=%s", g_friends_csv);
+    } else {
+        snprintf(path, sizeof(path), "/ws/scan?mode=friends");
+    }
+    LeaveCriticalSection(&g_lock);
+    return connect_path(path, 4);
+}
+
+void psz_ws_stop_friend_scan(void) {
+    ensure_init();
+    EnterCriticalSection(&g_lock);
+    if (g_role == 4) disconnect_locked();
+    LeaveCriticalSection(&g_lock);
+}
 
 int psz_ws_join(uint32_t room_idx) {
     ensure_init();
-    char path[128];
+    char path[512];
+    char enc_name[128];
     EnterCriticalSection(&g_lock);
     if (room_idx >= (uint32_t)g_room_count || !g_room_ids[room_idx][0]) {
         LeaveCriticalSection(&g_lock);
         return -1;
     }
-    snprintf(path, sizeof(path), "/ws/join/%s", g_room_ids[room_idx]);
+    ws_url_encode(g_my_name, enc_name, sizeof(enc_name));
+    snprintf(path, sizeof(path), "/ws/join/%s?fc=%s%s%s",
+             g_room_ids[room_idx], g_my_fc,
+             enc_name[0] ? "&name=" : "", enc_name);
     LeaveCriticalSection(&g_lock);
     return connect_path(path, 3);
 }
@@ -405,6 +635,7 @@ int psz_ws_join(uint32_t room_idx) {
 void psz_ws_disconnect(void) {
     ensure_init();
     EnterCriticalSection(&g_lock);
+    g_direct_armed = 0;
     disconnect_locked();
     LeaveCriticalSection(&g_lock);
 }
@@ -454,4 +685,37 @@ int psz_ws_poll_event(uint8_t *out, uint32_t max_len) {
     LeaveCriticalSection(&g_lock);
     if (ping_ws) ws_send_text_handle(ping_ws, "{\"t\":\"ping\"}");
     return (int)n;
+}
+
+int psz_ws_get_scanned_rooms(PszWsRoomMeta *out, int max_count) {
+    ensure_init();
+    if (!out || max_count <= 0) return 0;
+    EnterCriticalSection(&g_lock);
+    int n = g_scanned_room_count;
+    if (n > max_count) n = max_count;
+    if (n > 0) memcpy(out, g_scanned_rooms, (size_t)n * sizeof(PszWsRoomMeta));
+    LeaveCriticalSection(&g_lock);
+    return n;
+}
+
+int psz_ws_get_friend_rooms(PszWsRoomMeta *out, int max_count) {
+    ensure_init();
+    if (!out || max_count <= 0) return 0;
+    EnterCriticalSection(&g_lock);
+    int n = g_friend_room_count;
+    if (n > max_count) n = max_count;
+    if (n > 0) memcpy(out, g_friend_rooms, (size_t)n * sizeof(PszWsRoomMeta));
+    LeaveCriticalSection(&g_lock);
+    return n;
+}
+
+int psz_ws_get_room_peers(PszWsPeerMeta *out, int max_count) {
+    ensure_init();
+    if (!out || max_count <= 0) return 0;
+    EnterCriticalSection(&g_lock);
+    int n = g_room_peer_count;
+    if (n > max_count) n = max_count;
+    if (n > 0) memcpy(out, g_room_peers, (size_t)n * sizeof(PszWsPeerMeta));
+    LeaveCriticalSection(&g_lock);
+    return n;
 }

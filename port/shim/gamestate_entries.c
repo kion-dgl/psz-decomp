@@ -1475,6 +1475,7 @@ extern int  psz_inline_shop_cam_active(void);
 extern int  psz_inline_npc_active(void);
 extern void psz_inline_shop_query_ui(PszShopUiState *out);
 #include "../host_mac/psz_submenu_state.h"
+#include "../host_mac/psz_quick_menu_state.h"
 
 extern u8    g_ov004_mem[];
 extern int   FUN_0209ca8c(char *, const void *);
@@ -1494,14 +1495,22 @@ extern s32   FUN_020b086c(void *);
 extern s32   FUN_020b08e4(void *, u32);
 extern s32   FUN_0208a094(const void *);
 extern int   FUN_020a8b1c(const void *);
+extern int   FUN_020a8bb0(const void *);
 extern int   FUN_020a8898(int *, int *, int *, int *, const void *, int);
 extern int   FUN_020a7c64(int);
 extern int   FUN_020a8c38(const void *, const void *);
+extern void *FUN_02077c18(void *, s32);
+extern u32   FUN_overlay_4__02120084(void *, s32);
+extern void *FUN_0208f068(void);
+extern void *FUN_0208efa8(void *, int, int, int);
+extern u32   FUN_02077d98(void *);
+extern u8    g_arm9_mem[];
 
 static PszFrontendUiState g_psz_frontend_ui;
 static PszFieldMapState   g_psz_field_map;
 static PszShopUiState     g_psz_shop_ui;
 static PszSubmenuUiState  g_psz_sub_ui;
+static PszQuickWeaponState g_psz_quick_weapons;
 static s32                g_psz_field_map_overlay = 0;
 
 static void sub_copy_clean(char *dst, int cap, const char *src) {
@@ -1636,10 +1645,16 @@ static void sub_fill_mag_stats(PszSubmenuUiState *out, const u8 *mag, const u8 *
     u32 w1 = *(const u32 *)(mag + 4);
     u32 w2 = *(const u32 *)(mag + 8);
     s32 lv    = FUN_0208a094(mag);
+    s32 sync  = (s32)(((w1 & 0xfe000000u) >> 25) & 0x7fu);
     s32 pow   = (s32)((w1 >> 18) & 0x7fu);
     s32 guard = (s32)((w1 >> 11) & 0x7fu);
     s32 hit   = (s32)((w1 >> 4)  & 0x7fu);
     s32 mind  = (s32)((w2 >> 24) & 0x7fu);
+    s32 pbar  = (s32)(w1 & 0x0fu);
+    s32 gbar  = (s32)((w2 >> 20) & 0x0fu);
+    s32 hbar  = (s32)((w2 >> 16) & 0x0fu);
+    s32 mbar  = (s32)((w2 >> 12) & 0x0fu);
+    s32 hungry = FUN_020a8b1c(mag) ? 1 : 0;
     int d0 = 0, d1 = 0, d2 = 0, d3 = 0;
     if (feed_item && FUN_0203a1fc(feed_item) == 0) {
         if (FUN_020a8898(&d0, &d1, &d2, &d3, feed_item, FUN_020a7c64((s32)mag[3]))) {
@@ -1651,16 +1666,64 @@ static void sub_fill_mag_stats(PszSubmenuUiState *out, const u8 *mag, const u8 *
             }
         }
     }
+
+    out->mag_active        = 1;
+    out->mag_lv            = lv;
+    out->mag_sync          = sync;
+    out->mag_hungry        = hungry;
+    out->mag_stat_lv[0]    = pow;
+    out->mag_stat_lv[1]    = guard;
+    out->mag_stat_lv[2]    = hit;
+    out->mag_stat_lv[3]    = mind;
+    out->mag_stat_bar[0]   = (pbar > 10) ? 10 : pbar;
+    out->mag_stat_bar[1]   = (gbar > 10) ? 10 : gbar;
+    out->mag_stat_bar[2]   = (hbar > 10) ? 10 : hbar;
+    out->mag_stat_bar[3]   = (mbar > 10) ? 10 : mbar;
+    out->mag_stat_delta[0] = d0;
+    out->mag_stat_delta[1] = d1;
+    out->mag_stat_delta[2] = d2;
+    out->mag_stat_delta[3] = d3;
+
+    /* Populate localized Photon Blast & Nature strings (matches FUN_02089c30 case 2) */
+    {
+        void *strings = FUN_0208f068();
+        s32 lang = (s32)FUN_02077d98(FUN_02077930());
+        const s32 *pb_keys  = (const s32 *)(g_arm9_mem + (0x020f3f24u - 0x02000000u));
+        const s32 *nat_keys = (const s32 *)(g_arm9_mem + (0x020f3fa0u - 0x02000000u));
+        s32 pb_kind  = FUN_020a8bb0(mag);
+        s32 pb_valid = 0;
+        s32 pb_key   = 0;
+        s32 nat_kind = (s32)((w2 >> 8) & 0x0fu);
+        s32 nat_key  = 1;
+        if (lv >= 10 && pb_kind >= 0 && pb_kind < 5) {
+            pb_key = pb_keys[pb_kind];
+            if (pb_key != 0) pb_valid = 1;
+        }
+        if (lv >= 10 && nat_kind >= 0 && nat_kind < 12 && pb_valid == 1) {
+            nat_key = nat_keys[nat_kind];
+        }
+        if (strings) {
+            const char *pbs = (const char *)FUN_0208efa8(strings, lang, 3, pb_key);
+            const char *nts = (const char *)FUN_0208efa8(strings, lang, 3, nat_key);
+            sub_copy_clean(out->mag_pb_name, (int)sizeof(out->mag_pb_name), (pbs && pbs[0]) ? pbs : "None");
+            sub_copy_clean(out->mag_nature_name, (int)sizeof(out->mag_nature_name), (nts && nts[0]) ? nts : "None");
+        } else {
+            sub_copy_clean(out->mag_pb_name, (int)sizeof(out->mag_pb_name), "None");
+            sub_copy_clean(out->mag_nature_name, (int)sizeof(out->mag_nature_name), "None");
+        }
+    }
+
+    /* Keep fallback text stats populated for non-desktop hosts (Web/Android/Vita) */
     {
         char lvbuf[24];
         sub_app_int(lvbuf, (int)sizeof(lvbuf), 0, lv);
         sub_add_stat(out, "Mag Level", lvbuf, 0);
     }
-    sub_add_stat_cmp(out, "Power", pow, d0);
-    sub_add_stat_cmp(out, "Guard", guard, d1);
-    sub_add_stat_cmp(out, "Hit",   hit, d2);
-    sub_add_stat_cmp(out, "Mind",  mind, d3);
-    sub_add_stat(out, "Feed Status", FUN_020a8b1c(mag) ? "Ready" : "Full", FUN_020a8b1c(mag) ? 1 : 0);
+    sub_add_stat_cmp(out, "Power", pow, (pbar + d0 >= 10 && lv < 100) ? 1 : 0);
+    sub_add_stat_cmp(out, "Guard", guard, (gbar + d1 >= 10 && lv < 100) ? 1 : 0);
+    sub_add_stat_cmp(out, "Hit",   hit,   (hbar + d2 >= 10 && lv < 100) ? 1 : 0);
+    sub_add_stat_cmp(out, "Mind",  mind,  (mbar + d3 >= 10 && lv < 100) ? 1 : 0);
+    sub_add_stat(out, "Feed Status", hungry ? "Ready" : "Full", hungry ? 1 : 0);
 }
 
 extern int   FUN_0208b604(void *, void *);
@@ -1899,6 +1962,157 @@ static int sub_count_learned_techs(void *pl, const u8 *tbl, int cnt) {
         if (FUN_020b7030((u8 *)pl + 0x20, tidx) > 0) n++;
     }
     return n;
+}
+
+extern void FUN_020ac684(void *, int);
+extern void FUN_020ac6fc(void *);
+extern u32  FUN_02098d84(const void *);
+extern int  FUN_0203ae60(void *);
+
+static void qm_fill_weapon_entry(PszQuickWeaponEntry *e, const u8 *item, s32 bag_slot, int is_equipped) {
+    char nbuf[40];
+    e->bag_slot  = bag_slot;
+    e->equipped  = is_equipped ? 1 : 0;
+    e->icon_bank = 255u;
+    e->icon_spr  = 0u;
+    e->grind     = (u8)(((*(const u32 *)(item + 4)) >> 25) & 0x7fu);
+    e->rarity    = (u8)sub_item_rarity(item);
+    e->name[0]   = '\0';
+
+    if (FUN_0208b6b0((void *)0, (void *)item) == 1) {
+        int ic = FUN_0208b670((void *)0, (void *)item);
+        if (ic >= 56 && ic <= 59) {
+            e->icon_bank = 1u;
+            e->icon_spr  = (u8)(ic - 56);
+        }
+    } else {
+        u8 hdr[4];
+        hdr[0] = item[0]; hdr[1] = item[1]; hdr[2] = item[2]; hdr[3] = item[3];
+        int ic = FUN_0208b604((void *)0, hdr);
+        if (ic >= 0x20 && ic <= 0x28) {
+            e->icon_bank = 0u;
+            e->icon_spr  = (u8)(ic - 0x20);
+        }
+    }
+
+    nbuf[0] = '\0';
+    if (FUN_0209ca8c(nbuf, item) == 1) {
+        sub_copy_clean(e->name, (int)sizeof(e->name), nbuf);
+    }
+    if (!e->name[0]) {
+        sub_copy_clean(e->name, (int)sizeof(e->name), "Weapon");
+    }
+}
+
+__attribute__((export_name("psz_port_query_quick_weapons")))
+u32 psz_port_query_quick_weapons(void) {
+    PszQuickWeaponState *out = &g_psz_quick_weapons;
+    u8 *gsm = (u8 *)FUN_0200d16c();
+    s32 gs = gsm ? *(s32 *)(gsm + 12) : -1;
+    s32 *hm = (gs == 1) ? (s32 *)FUN_02072af0() : (s32 *)0;
+    s32 hud_id = hm ? hm[2] : -1;
+    u8 *sm = (u8 *)FUN_02086e3c();
+    void *pl = DAT_02108d04;
+    int i, j;
+
+    for (i = 0; i < (int)sizeof(*out); i++) ((u8 *)out)[i] = 0;
+    out->equipped_slot = -1;
+    for (i = 0; i < PSZ_QUICK_MAX_WEAPONS; i++) {
+        out->entries[i].bag_slot = -1;
+        out->entries[i].icon_bank = 255u;
+    }
+
+    if (gs != 1 || hud_id != 0 || !sm || !pl || FUN_0203ae60(pl)) {
+        return (u32)(unsigned long)out;
+    }
+
+    out->can_open = 1;
+    s32 eq_slot = FUN_020b077c(sm);
+    out->equipped_slot = eq_slot;
+
+    /* Collect non-equipped class-legal weapons first (sorted by retail item key) */
+    u32 keys[PSZ_QUICK_MAX_WEAPONS];
+    int count = 0;
+    for (i = 0; i < 80 && count < PSZ_QUICK_MAX_WEAPONS - 1; i++) {
+        if (i == eq_slot) continue;
+        const u8 *item = (const u8 *)FUN_020b00ac(sm + 0x10, i);
+        if (!item || FUN_0203a1fc(item) != 0) continue;
+        if (item[0] != 0u || item[1] == 0x11u) continue;
+        if (FUN_0208b99c((void *)0, (void *)item) != 1) continue;
+        qm_fill_weapon_entry(&out->entries[count], item, i, 0);
+        {
+            u8 hdr[4];
+            hdr[0] = item[0]; hdr[1] = item[1]; hdr[2] = item[2]; hdr[3] = item[3];
+            keys[count] = FUN_02098d84(hdr);
+        }
+        count++;
+    }
+    /* Insertion sort non-equipped weapons by retail key (tie-break by bag slot) */
+    for (i = 1; i < count; i++) {
+        PszQuickWeaponEntry tmp = out->entries[i];
+        u32 tk = keys[i];
+        j = i - 1;
+        while (j >= 0 && (keys[j] > tk || (keys[j] == tk && out->entries[j].bag_slot > tmp.bag_slot))) {
+            out->entries[j + 1] = out->entries[j];
+            keys[j + 1] = keys[j];
+            j--;
+        }
+        out->entries[j + 1] = tmp;
+        keys[j + 1] = tk;
+    }
+
+    /* Append currently equipped weapon LAST (matches psz-godot: cursor 0 swaps fast, last unequips!) */
+    if (eq_slot >= 0 && eq_slot < 80 && count < PSZ_QUICK_MAX_WEAPONS) {
+        const u8 *eq_item = (const u8 *)FUN_020b00ac(sm + 0x10, eq_slot);
+        if (eq_item && FUN_0203a1fc(eq_item) == 0 && eq_item[0] == 0u && eq_item[1] != 0x11u) {
+            qm_fill_weapon_entry(&out->entries[count], eq_item, eq_slot, 1);
+            sub_copy_clean(out->equipped_name, (int)sizeof(out->equipped_name), out->entries[count].name);
+            count++;
+        }
+    }
+    out->count = count;
+    return (u32)(unsigned long)out;
+}
+
+__attribute__((export_name("psz_port_quick_equip_weapon")))
+s32 psz_port_quick_equip_weapon(s32 bag_slot) {
+    u8 *gsm = (u8 *)FUN_0200d16c();
+    s32 gs = gsm ? *(s32 *)(gsm + 12) : -1;
+    s32 *hm = (gs == 1) ? (s32 *)FUN_02072af0() : (s32 *)0;
+    s32 hud_id = hm ? hm[2] : -1;
+    u8 *sm = (u8 *)FUN_02086e3c();
+    void *pl = DAT_02108d04;
+
+    if (gs != 1 || hud_id != 0 || !sm || !pl || FUN_0203ae60(pl)) {
+        FUN_020c193c(0, 5, 0, 0, -1);
+        return 0;
+    }
+    s32 eq_slot = FUN_020b077c(sm);
+    if (bag_slot < 0 || bag_slot == eq_slot) {
+        FUN_020ac6fc(pl);
+        FUN_020c193c(0, 0, 0, 0, -1);
+        return 1;
+    }
+    if (bag_slot >= 80) {
+        FUN_020c193c(0, 5, 0, 0, -1);
+        return 0;
+    }
+    {
+        const u8 *item = (const u8 *)FUN_020b00ac(sm + 0x10, bag_slot);
+        if (!item || FUN_0203a1fc(item) != 0 || item[0] != 0u || item[1] == 0x11u ||
+            FUN_0208b99c((void *)0, (void *)item) != 1) {
+            FUN_020c193c(0, 5, 0, 0, -1);
+            return 0;
+        }
+        FUN_020ac684(pl, bag_slot);
+        FUN_020c193c(0, 0, 0, 0, -1);
+        return 1;
+    }
+}
+
+__attribute__((export_name("psz_port_play_ui_sfx")))
+void psz_port_play_ui_sfx(s32 sfx_id) {
+    FUN_020c193c(0, sfx_id, 0, 0, -1);
 }
 
 __attribute__((export_name("psz_port_query_submenu_ui")))
@@ -2358,7 +2572,7 @@ u32 psz_port_query_submenu_ui(void) {
                     sub_app_int(r->right_tag, 16, p, (s32)FUN_020849d4(ent));
                 }
             }
-            /* Show active Mag's stats + feed preview deltas from hovered item! */
+            /* Show active Mag's stats + feed preview deltas + hovered item's authentic description! */
             out->detail_valid = 1;
             {
                 char mnb[36]; mnb[0] = '\0';
@@ -2366,10 +2580,15 @@ u32 psz_port_query_submenu_ui(void) {
                 sub_copy_clean(out->detail_subtitle, 36, "Feed Preview");
                 u8 *feed_ent = (cnt > 0) ? (tab_base + sel * 0x18) : (u8 *)0;
                 if (feed_ent) {
-                    char fnb[36]; fnb[0] = '\0';
-                    if (FUN_0209ca8c(fnb, feed_ent) == 1) {
-                        int p = sub_app_str(out->detail_desc, 144, 0, "Feeding: ");
-                        sub_app_str(out->detail_desc, 144, p, fnb);
+                    const char *idsc = (const char *)FUN_0209e0b0(feed_ent);
+                    if (idsc && idsc[0]) {
+                        sub_copy_clean(out->detail_desc, 144, idsc);
+                    } else {
+                        char fnb[36]; fnb[0] = '\0';
+                        if (FUN_0209ca8c(fnb, feed_ent) == 1) {
+                            int p = sub_app_str(out->detail_desc, 144, 0, "Feed: ");
+                            sub_app_str(out->detail_desc, 144, p, fnb);
+                        }
                     }
                 }
                 sub_fill_mag_stats(out, self, feed_ent);
@@ -2976,6 +3195,17 @@ u32 psz_port_query_frontend_ui(void) {
     st->target_extra = 0;
     st->target_name[0] = '\0';
     st->target_desc[0] = '\0';
+    {
+        int pi;
+        for (pi = 0; pi < 3; pi++) {
+            st->party_lv[pi]      = 0;
+            st->party_slot[pi]    = -1;
+            st->pal_live_id[pi]   = -1;
+            st->pal_live_bank[pi] = -1;
+            st->pal_live_spr[pi]  = 0;
+            st->pal_live_qty[pi]  = -1;
+        }
+    }
     st->party_count = 0;
     {
         int pi;
@@ -3062,11 +3292,15 @@ u32 psz_port_query_frontend_ui(void) {
             st->party_count = pcnt;
             for (pi = 0; pi < pcnt; pi++) {
                 const u8 *r = prec + pi * 0x2c;
+                s32 pslot = *(const s32 *)(r + 0x0c);
+                u8 *pactor = (pslot >= 0 && pslot < 4) ? FUN_0208555c(pslot) : (u8 *)0;
                 st->party[pi].max_hp = *(const s32 *)(r + 0x00);
                 st->party[pi].hp     = *(const s32 *)(r + 0x04);
                 st->party[pi].flags  = (s32)((*(const u32 *)(r + 0x08) >> 5) & 3u);
                 st->party[pi].status = (*(const s32 *)(r + 0x10) > 0) ? *(const s32 *)(r + 0x14) : 0;
                 fe_decode_psz_name(st->party[pi].name, (int)sizeof(st->party[pi].name), r + 0x1c);
+                st->party_slot[pi]   = pslot;
+                st->party_lv[pi]     = pactor ? (s32)pactor[0x7a] : 0;
             }
         }
         if (DAT_02108d04 && hud_src) {
@@ -3090,7 +3324,7 @@ u32 psz_port_query_frontend_ui(void) {
                 st->play_evp = FUN_020b5f5c(pl + 0x20, eq_b, -1);
                 st->play_ata = FUN_020b5d54(pl + 0x20, eq_a, -1);
             }
-            /* Live 6-slot Action Palette (Page 1 & Page 2) */
+            /* Live 6-slot Action Palette (Page 1 & Page 2) + Active Page Live Icons (context/charged/qty) */
             {
                 u8 *ap = (u8 *)FUN_overlay_4__0211fa60();
                 s32 cur_set = (ap && *(s32 *)ap == 1) ? 1 : 0;
@@ -3102,6 +3336,24 @@ u32 psz_port_query_frontend_ui(void) {
                         if (ent) {
                             st->pal_slots[s * 3 + k] = *(s32 *)(ent + 4);
                             if (s == cur_set) st->pal_states[k] = *(s32 *)(ent + 0);
+                        }
+                    }
+                }
+                for (k = 0; k < 3; k++) {
+                    u8 *ent = (u8 *)FUN_02077c18(hud_src, k);
+                    if (ent) {
+                        s32 act_id = *(s32 *)(ent + 4);
+                        st->pal_live_id[k] = act_id;
+                        if (act_id >= 0 && act_id != 0x2a && act_id != 0x2b) {
+                            u32 bank = FUN_020afdf4((u32)act_id);
+                            u32 spr  = FUN_020afe00((u32)act_id);
+                            if (bank <= 1u && spr < 32u) {
+                                st->pal_live_bank[k] = (s32)bank;
+                                st->pal_live_spr[k]  = (s32)spr;
+                            }
+                            if (act_id >= 0x1b && act_id <= 0x29) {
+                                st->pal_live_qty[k] = (s32)FUN_overlay_4__02120084((void *)0, act_id);
+                            }
                         }
                     }
                 }

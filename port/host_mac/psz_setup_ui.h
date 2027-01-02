@@ -201,12 +201,12 @@ static const char *psz_aspect_label(int a) {
 }
 
 static const char *psz_ctrl_label(int c) {
-    if (c == PSZ_CTRL_PLAYSTATION) return "PLAYSTATION (CC0)";
-    if (c == PSZ_CTRL_XBOX) return "XBOX (CC0)";
-    if (c == PSZ_CTRL_SWITCH) return "NINTENDO SWITCH (CC0)";
+    if (c == PSZ_CTRL_PLAYSTATION) return "DUALSHOCK / PLAYSTATION";
+    if (c == PSZ_CTRL_XBOX) return "XBOX";
+    if (c == PSZ_CTRL_SWITCH) return "SUPER FAMICOM / NINTENDO";
     if (c == PSZ_CTRL_POSITIONAL) return "POSITIONAL (N/S/E/W)";
-    if (c == PSZ_CTRL_KEYBOARD) return "KEYBOARD (CC0)";
-    return "AUTO-DETECT (CC0)";
+    if (c == PSZ_CTRL_KEYBOARD) return "KEYBOARD";
+    return "AUTO-DETECT";
 }
 
 static const char *psz_gpu_label(int b) {
@@ -247,6 +247,19 @@ static int psz_gpu_cycle_option(int cur, int dir) {
     return k_opts[(idx + dir + n) % n];
 }
 
+static int psz_str_contains_ci(const char *hay, const char *needle) {
+    if (!hay || !needle || !needle[0]) return 0;
+    size_t nlen = strlen(needle);
+    for (const char *p = hay; *p; p++) {
+        size_t i = 0;
+        while (i < nlen && p[i] && tolower((unsigned char)p[i]) == tolower((unsigned char)needle[i])) {
+            i++;
+        }
+        if (i == nlen) return 1;
+    }
+    return 0;
+}
+
 static int psz_resolve_prompt_platform(int ctrl_style, SDL_GameController *pad) {
     if (ctrl_style == PSZ_CTRL_PLAYSTATION) return PSZ_PROMPT_PLAT_PS;
     if (ctrl_style == PSZ_CTRL_XBOX)        return PSZ_PROMPT_PLAT_XBOX;
@@ -254,21 +267,54 @@ static int psz_resolve_prompt_platform(int ctrl_style, SDL_GameController *pad) 
     if (ctrl_style == PSZ_CTRL_POSITIONAL)  return PSZ_PROMPT_PLAT_POS;
     if (ctrl_style == PSZ_CTRL_KEYBOARD)    return PSZ_PROMPT_PLAT_KB;
     if (pad) {
+#if SDL_VERSION_ATLEAST(2, 0, 12)
+        SDL_GameControllerType ct = SDL_GameControllerGetType(pad);
+        if (ct == SDL_CONTROLLER_TYPE_PS3 || ct == SDL_CONTROLLER_TYPE_PS4
+#if SDL_VERSION_ATLEAST(2, 0, 14)
+            || ct == SDL_CONTROLLER_TYPE_PS5
+#endif
+        ) {
+            return PSZ_PROMPT_PLAT_PS;
+        }
+        if (ct == SDL_CONTROLLER_TYPE_NINTENDO_SWITCH_PRO
+#if SDL_VERSION_ATLEAST(2, 24, 0)
+            || ct == SDL_CONTROLLER_TYPE_NINTENDO_SWITCH_JOYCON_LEFT
+            || ct == SDL_CONTROLLER_TYPE_NINTENDO_SWITCH_JOYCON_RIGHT
+            || ct == SDL_CONTROLLER_TYPE_NINTENDO_SWITCH_JOYCON_PAIR
+#endif
+        ) {
+            return PSZ_PROMPT_PLAT_SWITCH;
+        }
+        if (ct == SDL_CONTROLLER_TYPE_XBOX360 || ct == SDL_CONTROLLER_TYPE_XBOXONE) {
+            return PSZ_PROMPT_PLAT_XBOX;
+        }
+#endif
         const char *name = SDL_GameControllerName(pad);
         if (name) {
-            if (strstr(name, "PS4") || strstr(name, "PS5") || strstr(name, "PS3") ||
-                strstr(name, "DualShock") || strstr(name, "DualSense") ||
-                strstr(name, "PlayStation") || strstr(name, "Vita")) {
+            if (psz_str_contains_ci(name, "PS4") || psz_str_contains_ci(name, "PS5") ||
+                psz_str_contains_ci(name, "PS3") || psz_str_contains_ci(name, "DualShock") ||
+                psz_str_contains_ci(name, "DualSense") || psz_str_contains_ci(name, "PlayStation") ||
+                psz_str_contains_ci(name, "Vita") || psz_str_contains_ci(name, "Sony")) {
                 return PSZ_PROMPT_PLAT_PS;
             }
-            if (strstr(name, "Switch") || strstr(name, "Nintendo") || strstr(name, "Joy-Con") ||
-                strstr(name, "Pro Controller")) {
+            if (psz_str_contains_ci(name, "Switch") || psz_str_contains_ci(name, "Nintendo") ||
+                psz_str_contains_ci(name, "Joy-Con") || psz_str_contains_ci(name, "Pro Controller") ||
+                psz_str_contains_ci(name, "SNES") || psz_str_contains_ci(name, "Super Famicom") ||
+                psz_str_contains_ci(name, "SN30") || psz_str_contains_ci(name, "SF30") ||
+                psz_str_contains_ci(name, "8BitDo")) {
                 return PSZ_PROMPT_PLAT_SWITCH;
             }
         }
         return PSZ_PROMPT_PLAT_XBOX;
     }
     return PSZ_PROMPT_PLAT_KB;
+}
+
+static int psz_resolve_prompt_platform_live(int ctrl_style, SDL_GameController *pad, int last_input_kb) {
+    if (ctrl_style == PSZ_CTRL_AUTO && last_input_kb) {
+        return PSZ_PROMPT_PLAT_KB;
+    }
+    return psz_resolve_prompt_platform(ctrl_style, pad);
 }
 
 static void psz_draw_prompt_icon(SDL_Renderer *ren, SDL_Texture *prompts[4][8],

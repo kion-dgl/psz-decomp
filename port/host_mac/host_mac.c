@@ -187,6 +187,14 @@ struct w2c_env {
     int pso_info_page;       /* 0..3 Start Menu Info Panel page (cycled with L/R) */
     int opt_cursor;          /* 0..8 Desktop GS 10 Options cursor */
     int opt_exit_frames;     /* Pulse DS B to exit GS 10 back to Select File */
+    int vc_close_frames;     /* Pulse DS START to cleanly close Visual Chat (HUD[2]) */
+    int last_input_kb;       /* 1 if last gameplay input was keyboard (for AUTO prompt/color switching) */
+    int qm_open;             /* 1 when bottom-left PSZ Quick Weapon Menu is open in free-roam */
+    int qm_cursor;           /* Selected row index inside Quick Weapon Menu */
+    int qm_r2_was_down;      /* Rising-edge latch for Gamepad R2/RT Quick Menu toggle */
+    PszQuickWeaponState qm_state;
+    PszFriendsState friends; /* Persistent Friend Code, Friend Roster, & Direct Join UI state */
+    int friends_scan_active; /* 1 while background /ws/scan?mode=friends is connected in GS 4 lstate 0 */
     int controller_style; /* PSZ_CTRL_AUTO / PLAYSTATION / XBOX / SWITCH / KEYBOARD / POSITIONAL */
     int confirm_south;    /* 1 = Western Standard (South = Confirm & Interact), 0 = Japanese/Nintendo (East) */
     int confirm_south_set;/* 1 if user/settings explicitly chose confirm_south */
@@ -1436,13 +1444,212 @@ static void recreate_eng0_texture(struct w2c_env *env) {
 }
 
 static void env_apply_controller_auto_default(struct w2c_env *env) {
-    if (!env || env->confirm_south_set || !env->pad) return;
+    if (!env || !env->pad) return;
     int plat = psz_resolve_prompt_platform(env->controller_style, env->pad);
+    const char *cname = SDL_GameControllerName(env->pad);
+    const char *pname = (plat == PSZ_PROMPT_PLAT_PS) ? "PlayStation"
+                      : (plat == PSZ_PROMPT_PLAT_SWITCH ? "Switch/SFC"
+                      : (plat == PSZ_PROMPT_PLAT_XBOX ? "Xbox"
+                      : (plat == PSZ_PROMPT_PLAT_POS ? "Positional" : "Keyboard")));
+#if SDL_VERSION_ATLEAST(2, 0, 12)
+    HOST_LOG("[host] Controller active: \"%s\" (sdl_type=%d) -> %s\n",
+             cname ? cname : "(unnamed)", (int)SDL_GameControllerGetType(env->pad), pname);
+#else
+    HOST_LOG("[host] Controller active: \"%s\" -> %s\n", cname ? cname : "(unnamed)", pname);
+#endif
+    env->last_input_kb = 0;
+    if (env->confirm_south_set) return;
     if (plat == PSZ_PROMPT_PLAT_SWITCH) {
         env->confirm_south = 0; /* Switch: East (A) confirms, South (B) cancels in menus */
     } else if (plat == PSZ_PROMPT_PLAT_XBOX || plat == PSZ_PROMPT_PLAT_PS) {
         env->confirm_south = 1; /* Xbox/PS: South (A / Cross) confirms by default in menus */
     }
+}
+
+static int host_refresh_quick_weapons(struct w2c_env *env) {
+    if (!env || !env->game) return 0;
+    wasm_rt_memory_t *m = w2c_psz__game_memory(env->game);
+    if (!m || !m->data) return 0;
+    u32 qp = w2c_psz__game_psz_port_query_quick_weapons(env->game);
+    if (!qp || (size_t)qp + sizeof(PszQuickWeaponState) > m->size) return 0;
+    memcpy(&env->qm_state, m->data + qp, sizeof(PszQuickWeaponState));
+    if (env->qm_state.count <= 0) {
+        env->qm_cursor = 0;
+    } else {
+        if (env->qm_cursor < 0) env->qm_cursor = 0;
+        if (env->qm_cursor >= env->qm_state.count) env->qm_cursor = env->qm_state.count - 1;
+    }
+    return env->qm_state.can_open ? 1 : 0;
+}
+
+static void host_open_quick_menu(struct w2c_env *env) {
+    if (!env || !env->game) return;
+    if (!host_refresh_quick_weapons(env)) return;
+    env->qm_open = 1;
+    env->qm_cursor = 0; /* Always start at index 0 (first non-equipped weapon) for 1-tap swap! */
+    w2c_psz__game_psz_port_play_ui_sfx(env->game, 4u);
+}
+
+static void host_close_quick_menu(struct w2c_env *env, int play_sfx) {
+    if (!env || !env->qm_open) return;
+    env->qm_open = 0;
+    env->resume_suppress_frames = 5;
+    if (play_sfx && env->game) {
+        w2c_psz__game_psz_port_play_ui_sfx(env->game, 1u);
+    }
+}
+
+static void host_confirm_quick_menu(struct w2c_env *env) {
+    if (!env || !env->qm_open || !env->game) return;
+    host_refresh_quick_weapons(env);
+    if (env->qm_state.count > 0 && env->qm_cursor >= 0 && env->qm_cursor < env->qm_state.count) {
+        s32 slot = env->qm_state.entries[env->qm_cursor].bag_slot;
+        w2c_psz__game_psz_port_quick_equip_weapon(env->game, (u32)slot);
+    } else {
+        w2c_psz__game_psz_port_play_ui_sfx(env->game, 5u);
+    }
+    env->qm_open = 0;
+    env->resume_suppress_frames = 6;
+}
+
+/* ---- Friend Roster & Direct Friend Party Join helpers (GS 4 Multi-Play Lobby) ---- */
+static void host_friends_sfx(struct w2c_env *env, u32 sfx_id) {
+    if (env && env->game) w2c_psz__game_psz_port_play_ui_sfx(env->game, sfx_id);
+}
+
+static void host_friends_copy_my_code(struct w2c_env *env) {
+    if (!env || !env->friends.my_code[0]) return;
+    char fmt[20];
+    psz_fc_format(env->friends.my_code, fmt);
+    SDL_SetClipboardText(fmt);
+    psz_friends_set_toast(&env->friends, "FRIEND CODE COPIED TO CLIPBOARD!", 150);
+    host_friends_sfx(env, 0u);
+}
+
+static void host_friends_paste_clipboard(struct w2c_env *env) {
+    if (!env) return;
+    char *clip = SDL_GetClipboardText();
+    if (!clip) {
+        psz_friends_set_toast(&env->friends, "CLIPBOARD IS EMPTY", 120);
+        host_friends_sfx(env, 1u);
+        return;
+    }
+    /* Extract up to 12 digits (works even on "JayNeko | 3656-7582-7473"!) */
+    int n = 0;
+    for (const char *p = clip; *p && n < 12; p++) {
+        if (*p >= '0' && *p <= '9') {
+            env->friends.input_digits[n++] = *p;
+        }
+    }
+    env->friends.input_digits[n] = '\0';
+    env->friends.input_len = n;
+    /* If clipboard looks like "Name | 3656-7582-7473", prefill optional nickname if empty */
+    if (!env->friends.input_name[0]) {
+        const char *bar = strchr(clip, '|');
+        if (bar && bar > clip) {
+            char tmp[32];
+            size_t len = (size_t)(bar - clip);
+            if (len >= sizeof(tmp)) len = sizeof(tmp) - 1;
+            memcpy(tmp, clip, len);
+            tmp[len] = '\0';
+            psz_friends_sanitize_label(tmp, env->friends.input_name, sizeof(env->friends.input_name));
+        }
+    }
+    SDL_free(clip);
+    if (n == 12) {
+        psz_friends_set_toast(&env->friends, "PASTED 12-DIGIT FRIEND CODE!", 120);
+        host_friends_sfx(env, 0u);
+    } else if (n > 0) {
+        psz_friends_set_toast(&env->friends, "PASTED PARTIAL DIGITS (NEED 12)", 120);
+        host_friends_sfx(env, 2u);
+    } else {
+        psz_friends_set_toast(&env->friends, "NO FRIEND CODE FOUND IN CLIPBOARD", 120);
+        host_friends_sfx(env, 1u);
+    }
+}
+
+static void host_friends_open_roster(struct w2c_env *env) {
+    if (!env) return;
+    env->friends.panel_open = 1;
+    env->friends.cursor = 0;
+    if (!env->friends_scan_active && env->friends.count > 0) {
+        psz_ws_scan_friends();
+        env->friends_scan_active = 1;
+    }
+    host_friends_sfx(env, 0u);
+}
+
+static void host_friends_close_roster(struct w2c_env *env, int play_sfx) {
+    if (!env) return;
+    if (env->friends.panel_open == 2) SDL_StopTextInput();
+    env->friends.panel_open = 0;
+    if (play_sfx) host_friends_sfx(env, 1u);
+}
+
+static void host_friends_commit_add(struct w2c_env *env) {
+    if (!env) return;
+    int rc = psz_friends_add(&env->friends, env->friends.input_digits, env->friends.input_name);
+    if (rc == 1) {
+        SDL_StopTextInput();
+        env->friends.panel_open = 1;
+        if (!env->friends_scan_active) {
+            psz_ws_scan_friends();
+            env->friends_scan_active = 1;
+        }
+        psz_friends_set_toast(&env->friends, "FRIEND REGISTERED!", 150);
+        host_friends_sfx(env, 0u);
+    } else if (rc == 0) {
+        psz_friends_set_toast(&env->friends, "ALREADY IN FRIEND ROSTER", 120);
+        host_friends_sfx(env, 1u);
+    } else if (rc == -2) {
+        psz_friends_set_toast(&env->friends, "CANNOT ADD YOUR OWN FRIEND CODE", 120);
+        host_friends_sfx(env, 1u);
+    } else if (rc == -3) {
+        psz_friends_set_toast(&env->friends, "FRIEND ROSTER IS FULL (MAX 32)", 120);
+        host_friends_sfx(env, 1u);
+    } else {
+        psz_friends_set_toast(&env->friends, "ENTER ALL 12 DIGITS FIRST", 120);
+        host_friends_sfx(env, 1u);
+    }
+}
+
+static void host_friends_add_first_peer(struct w2c_env *env) {
+    if (!env) return;
+    int idx = psz_friends_first_unadded_peer(&env->friends);
+    if (idx < 0) return;
+    const PszWsPeerMeta *pm = &env->friends.recent_peers[idx];
+    int rc = psz_friends_add(&env->friends, pm->fc, pm->name);
+    if (rc == 1) {
+        char msg[96];
+        snprintf(msg, sizeof(msg), "ADDED %s AS FRIEND!", pm->name[0] ? pm->name : "HUNTER");
+        psz_friends_set_toast(&env->friends, msg, 150);
+        if (env->last_fe_gs == 4 && env->last_fe_page_id == 0 && !env->friends_scan_active) {
+            psz_ws_scan_friends();
+            env->friends_scan_active = 1;
+        }
+        host_friends_sfx(env, 0u);
+    }
+}
+
+static void host_friends_direct_join(struct w2c_env *env, int fi) {
+    if (!env || !env->game || fi < 0 || fi >= env->friends.count) return;
+    const PszFriendEntry *e = &env->friends.entries[fi];
+    if (!e->online || !e->room_id[0]) {
+        char msg[96];
+        snprintf(msg, sizeof(msg), "%s IS NOT HOSTING RIGHT NOW", e->name[0] ? e->name : "FRIEND");
+        psz_friends_set_toast(&env->friends, msg, 120);
+        host_friends_sfx(env, 1u);
+        return;
+    }
+    psz_ws_stop_friend_scan();
+    env->friends_scan_active = 0;
+    psz_ws_arm_direct_join(e->room_id, e->beacon);
+    if (env->friends.panel_open == 2) SDL_StopTextInput();
+    env->friends.panel_open = 0;
+    w2c_psz__game_psz_port_lobby_action(env->game, 3u);
+    char msg[96];
+    snprintf(msg, sizeof(msg), "JOINING %s'S PARTY...", e->name[0] ? e->name : "FRIEND");
+    psz_friends_set_toast(&env->friends, msg, 120);
 }
 
 static void save_settings_ini(const struct w2c_env *env);
@@ -1911,10 +2118,290 @@ static void pump_input_and_render(struct w2c_env *env) {
                         sync_gx_and_textures(env);
                     }
                 }
+            } else if (ev.type == SDL_TEXTINPUT) {
+                if (env->screen_mode == PSZ_LAYOUT_SINGLE && !env->single_swap &&
+                    env->last_fe_gs == 4 && env->friends.panel_open == 2) {
+                    const char *t = ev.text.text;
+                    for (const char *p = t; p && *p; p++) {
+                        unsigned char c = (unsigned char)*p;
+                        if (env->friends.input_focus == 0) {
+                            if (c >= '0' && c <= '9' && env->friends.input_len < 12) {
+                                env->friends.input_digits[env->friends.input_len++] = (char)c;
+                                env->friends.input_digits[env->friends.input_len] = '\0';
+                                host_friends_sfx(env, 2u);
+                            }
+                        } else {
+                            size_t nlen = strlen(env->friends.input_name);
+                            if (c >= 32 && c <= 126 && c != '|' && nlen + 1 < sizeof(env->friends.input_name)) {
+                                env->friends.input_name[nlen] = (char)c;
+                                env->friends.input_name[nlen + 1] = '\0';
+                            }
+                        }
+                    }
+                    continue;
+                }
             } else if (ev.type == SDL_KEYDOWN) {
                 if (env->resume_suppress_frames > 0) continue;
                 SDL_Keycode sym = ev.key.keysym.sym;
                 SDL_Keymod mod = ev.key.keysym.mod;
+                /* Track active keyboard gameplay input for AUTO-DETECT prompts & palette colors */
+                if (sym == SDLK_z || sym == SDLK_x || sym == SDLK_a || sym == SDLK_s ||
+                    sym == SDLK_q || sym == SDLK_w || sym == SDLK_e || sym == SDLK_c ||
+                    sym == SDLK_UP || sym == SDLK_DOWN || sym == SDLK_LEFT || sym == SDLK_RIGHT ||
+                    sym == SDLK_RETURN || sym == SDLK_ESCAPE) {
+                    env->last_input_kb = 1;
+                }
+                /* Single-Screen Multi-Play Lobby & Friend Roster (GS 4) */
+                if (env->screen_mode == PSZ_LAYOUT_SINGLE && !env->single_swap && env->last_fe_gs == 4 && !ev.key.repeat) {
+                    if (env->friends.panel_open == 2) {
+                        /* Add Friend by Code modal */
+                        if (sym == SDLK_v && (mod & (KMOD_GUI | KMOD_CTRL))) {
+                            host_friends_paste_clipboard(env);
+                            continue;
+                        }
+                        if (sym == SDLK_TAB) {
+                            env->friends.input_focus = 1 - env->friends.input_focus;
+                            host_friends_sfx(env, 2u);
+                            continue;
+                        }
+                        if (sym == SDLK_BACKSPACE) {
+                            if (env->friends.input_focus == 0) {
+                                if (env->friends.input_len > 0) {
+                                    env->friends.input_digits[--env->friends.input_len] = '\0';
+                                    host_friends_sfx(env, 2u);
+                                }
+                            } else {
+                                size_t nlen = strlen(env->friends.input_name);
+                                if (nlen > 0) env->friends.input_name[nlen - 1] = '\0';
+                            }
+                            continue;
+                        }
+                        if (sym == SDLK_RETURN || sym == SDLK_KP_ENTER) {
+                            host_friends_commit_add(env);
+                            continue;
+                        }
+                        if (sym == SDLK_ESCAPE) {
+                            SDL_StopTextInput();
+                            env->friends.panel_open = 1;
+                            host_friends_sfx(env, 1u);
+                            continue;
+                        }
+                        if (env->friends.input_focus == 0) {
+                            if (sym == SDLK_UP || sym == SDLK_RIGHT) {
+                                env->friends.pad_digit = (env->friends.pad_digit + 1) % 10;
+                                host_friends_sfx(env, 2u);
+                                continue;
+                            }
+                            if (sym == SDLK_DOWN || sym == SDLK_LEFT) {
+                                env->friends.pad_digit = (env->friends.pad_digit + 9) % 10;
+                                host_friends_sfx(env, 2u);
+                                continue;
+                            }
+                            if (sym == SDLK_q) {
+                                host_friends_paste_clipboard(env);
+                                continue;
+                            }
+                            if (sym == SDLK_z || sym == SDLK_SPACE) {
+                                if (env->friends.input_len < 12) {
+                                    env->friends.input_digits[env->friends.input_len++] = (char)('0' + env->friends.pad_digit);
+                                    env->friends.input_digits[env->friends.input_len] = '\0';
+                                    host_friends_sfx(env, 0u);
+                                } else {
+                                    host_friends_commit_add(env);
+                                }
+                                continue;
+                            }
+                            if (sym == SDLK_s) {
+                                if (env->friends.input_len > 0) {
+                                    env->friends.input_digits[--env->friends.input_len] = '\0';
+                                    host_friends_sfx(env, 2u);
+                                }
+                                continue;
+                            }
+                            if (sym == SDLK_x) {
+                                SDL_StopTextInput();
+                                env->friends.panel_open = 1;
+                                host_friends_sfx(env, 1u);
+                                continue;
+                            }
+                        }
+                        continue;
+                    } else if (env->friends.panel_open == 3) {
+                        /* Remove Friend confirmation */
+                        if (sym == SDLK_UP || sym == SDLK_DOWN || sym == SDLK_LEFT || sym == SDLK_RIGHT) {
+                            env->friends.remove_confirm = 1 - env->friends.remove_confirm;
+                            host_friends_sfx(env, 2u);
+                            continue;
+                        }
+                        if (sym == SDLK_z || sym == SDLK_RETURN || sym == SDLK_SPACE) {
+                            if (env->friends.remove_confirm == 1) {
+                                psz_friends_remove(&env->friends, env->friends.remove_idx);
+                                psz_friends_set_toast(&env->friends, "FRIEND REMOVED", 120);
+                                if (env->friends.cursor > 0) env->friends.cursor--;
+                            }
+                            env->friends.panel_open = 1;
+                            host_friends_sfx(env, 0u);
+                            continue;
+                        }
+                        if (sym == SDLK_x || sym == SDLK_ESCAPE) {
+                            env->friends.panel_open = 1;
+                            host_friends_sfx(env, 1u);
+                            continue;
+                        }
+                        continue;
+                    } else if (env->friends.panel_open == 1) {
+                        /* Friend Roster List */
+                        int unadded = psz_friends_first_unadded_peer(&env->friends);
+                        int extra = 1 + (unadded >= 0 ? 1 : 0);
+                        int total = extra + env->friends.count;
+                        if (total < 1) total = 1;
+                        if (env->friends.cursor >= total) env->friends.cursor = total - 1;
+                        if (sym == SDLK_UP) {
+                            env->friends.cursor = (env->friends.cursor + total - 1) % total;
+                            host_friends_sfx(env, 2u);
+                            continue;
+                        }
+                        if (sym == SDLK_DOWN) {
+                            env->friends.cursor = (env->friends.cursor + 1) % total;
+                            host_friends_sfx(env, 2u);
+                            continue;
+                        }
+                        if (sym == SDLK_c || sym == SDLK_q) {
+                            host_friends_copy_my_code(env);
+                            continue;
+                        }
+                        if (sym == SDLK_z || sym == SDLK_RETURN || sym == SDLK_SPACE) {
+                            if (env->friends.cursor == 0) {
+                                env->friends.panel_open = 2;
+                                env->friends.input_digits[0] = '\0';
+                                env->friends.input_len = 0;
+                                env->friends.input_name[0] = '\0';
+                                env->friends.input_focus = 0;
+                                env->friends.pad_digit = 0;
+                                SDL_StartTextInput();
+                                host_friends_sfx(env, 0u);
+                            } else if (unadded >= 0 && env->friends.cursor == 1) {
+                                host_friends_add_first_peer(env);
+                            } else {
+                                int fi = env->friends.cursor - extra;
+                                host_friends_direct_join(env, fi);
+                            }
+                            continue;
+                        }
+                        if (sym == SDLK_s || sym == SDLK_BACKSPACE || sym == SDLK_DELETE) {
+                            int fi = env->friends.cursor - extra;
+                            if (fi >= 0 && fi < env->friends.count) {
+                                env->friends.remove_idx = fi;
+                                env->friends.remove_confirm = 0;
+                                env->friends.panel_open = 3;
+                                host_friends_sfx(env, 0u);
+                            }
+                            continue;
+                        }
+                        if (sym == SDLK_x || sym == SDLK_ESCAPE) {
+                            host_friends_close_roster(env, 1);
+                            continue;
+                        }
+                        continue;
+                    } else if (env->last_fe_page_id == 0) {
+                        /* GS 4 Main Lobby (3 rows: Form Party, Join Party, Friend Roster) */
+                        if (sym == SDLK_UP) {
+                            env->friends.lobby_row = (env->friends.lobby_row + 2) % 3;
+                            host_friends_sfx(env, 2u);
+                            continue;
+                        }
+                        if (sym == SDLK_DOWN) {
+                            env->friends.lobby_row = (env->friends.lobby_row + 1) % 3;
+                            host_friends_sfx(env, 2u);
+                            continue;
+                        }
+                        if ((sym == SDLK_LEFT || sym == SDLK_RIGHT) && env->friends.lobby_row == 0) {
+                            env->friends.host_friends_only = 1 - env->friends.host_friends_only;
+                            psz_ws_set_host_privacy(env->friends.host_friends_only);
+                            host_friends_sfx(env, 2u);
+                            continue;
+                        }
+                        if (sym == SDLK_c || sym == SDLK_q) {
+                            host_friends_copy_my_code(env);
+                            continue;
+                        }
+                        if (sym == SDLK_f || sym == SDLK_s) {
+                            host_friends_open_roster(env);
+                            continue;
+                        }
+                        if (sym == SDLK_z || sym == SDLK_RETURN || sym == SDLK_SPACE) {
+                            if (env->friends.lobby_row == 0) {
+                                psz_ws_stop_friend_scan();
+                                env->friends_scan_active = 0;
+                                psz_ws_set_host_privacy(env->friends.host_friends_only);
+                                if (env->game) w2c_psz__game_psz_port_lobby_action(env->game, 1u);
+                            } else if (env->friends.lobby_row == 1) {
+                                psz_ws_stop_friend_scan();
+                                env->friends_scan_active = 0;
+                                if (env->game) w2c_psz__game_psz_port_lobby_action(env->game, 2u);
+                            } else {
+                                host_friends_open_roster(env);
+                            }
+                            continue;
+                        }
+                        if (sym == SDLK_x || sym == SDLK_ESCAPE) {
+                            psz_ws_stop_friend_scan();
+                            env->friends_scan_active = 0;
+                            if (env->game) w2c_psz__game_psz_port_lobby_action(env->game, 4u);
+                            continue;
+                        }
+                    } else if (env->last_fe_page_id == 1 || env->last_fe_page_id == 3 || env->last_fe_page_id == 4) {
+                        if (sym == SDLK_c || sym == SDLK_q) {
+                            host_friends_copy_my_code(env);
+                            continue;
+                        }
+                        if (sym == SDLK_f || sym == SDLK_s) {
+                            host_friends_add_first_peer(env);
+                            continue;
+                        }
+                    }
+                }
+                /* Single-Screen Visual Chat (HUD[2]): Top (S) / Cancel (X) / ESC closes cleanly */
+                if (env->screen_mode == PSZ_LAYOUT_SINGLE && !env->single_swap &&
+                    env->last_fe_gs == 1 && env->last_fe_hud_id == 2 && !ev.key.repeat) {
+                    if (sym == SDLK_s || sym == SDLK_x || sym == SDLK_ESCAPE) {
+                        env->vc_close_frames = 3;
+                        continue;
+                    }
+                }
+                /* Single-Screen Quick Weapon Menu (in free-roam) */
+                if (env->screen_mode == PSZ_LAYOUT_SINGLE && !env->single_swap &&
+                    env->last_fe_gs == 1 && env->last_fe_hud_id == 0 && !g_mac_shop_ui.active && !ev.key.repeat) {
+                    const uint8_t *kcur = SDL_GetKeyboardState(NULL);
+                    int r_plus_top = (sym == SDLK_s && kcur[SDL_SCANCODE_W]);
+                    if (env->qm_open) {
+                        if (sym == SDLK_UP) {
+                            if (env->qm_state.count > 1) {
+                                env->qm_cursor = (env->qm_cursor + env->qm_state.count - 1) % env->qm_state.count;
+                                if (env->game) w2c_psz__game_psz_port_play_ui_sfx(env->game, 2u);
+                            }
+                            continue;
+                        }
+                        if (sym == SDLK_DOWN) {
+                            if (env->qm_state.count > 1) {
+                                env->qm_cursor = (env->qm_cursor + 1) % env->qm_state.count;
+                                if (env->game) w2c_psz__game_psz_port_play_ui_sfx(env->game, 2u);
+                            }
+                            continue;
+                        }
+                        if (sym == SDLK_z || sym == SDLK_RETURN || sym == SDLK_SPACE) {
+                            host_confirm_quick_menu(env);
+                            continue;
+                        }
+                        if (sym == SDLK_x || sym == SDLK_ESCAPE || sym == SDLK_c || r_plus_top) {
+                            host_close_quick_menu(env, 1);
+                            continue;
+                        }
+                    } else if (sym == SDLK_c || r_plus_top) {
+                        host_open_quick_menu(env);
+                        continue;
+                    }
+                }
                 if (env->screen_mode == PSZ_LAYOUT_SINGLE && !env->single_swap && env->last_fe_gs == 10 && !ev.key.repeat) {
                     if (sym == SDLK_UP) { env->opt_cursor = (env->opt_cursor + 13) % 14; continue; }
                     if (sym == SDLK_DOWN) { env->opt_cursor = (env->opt_cursor + 1) % 14; continue; }
@@ -1928,10 +2415,10 @@ static void pump_input_and_render(struct w2c_env *env) {
                     }
                 }
                 if (env->screen_mode == PSZ_LAYOUT_SINGLE && !env->single_swap &&
-                    env->last_fe_gs == 1 && env->last_fe_hud_id == 1 && !ev.key.repeat) {
+                    env->last_fe_gs == 1 && (env->last_fe_hud_id == 1 || env->last_fe_hud_id == 6) && !ev.key.repeat) {
                     if (sym == SDLK_q) { env->pso_info_page = (env->pso_info_page + 3) & 3; }
                     else if (sym == SDLK_w) { env->pso_info_page = (env->pso_info_page + 1) & 3; }
-                    else if (sym == SDLK_s) { open_ingame_setup_overlay(env); break; }
+                    else if (env->last_fe_hud_id == 1 && sym == SDLK_s) { open_ingame_setup_overlay(env); break; }
                 }
                 if (sym == SDLK_F1) {
                     open_ingame_setup_overlay(env);
@@ -1997,10 +2484,227 @@ static void pump_input_and_render(struct w2c_env *env) {
                 }
             } else if (ev.type == SDL_CONTROLLERBUTTONDOWN) {
                 if (env->resume_suppress_frames > 0) continue;
+                env->last_input_kb = 0;
                 int cb = ev.cbutton.button;
+                int ok_btn   = env->confirm_south ? SDL_CONTROLLER_BUTTON_A : SDL_CONTROLLER_BUTTON_B;
+                int back_btn = env->confirm_south ? SDL_CONTROLLER_BUTTON_B : SDL_CONTROLLER_BUTTON_A;
+                /* Single-Screen Multi-Play Lobby & Friend Roster (GS 4) */
+                if (env->screen_mode == PSZ_LAYOUT_SINGLE && !env->single_swap && env->last_fe_gs == 4) {
+                    if (env->friends.panel_open == 2) {
+                        if (cb == SDL_CONTROLLER_BUTTON_DPAD_UP || cb == SDL_CONTROLLER_BUTTON_DPAD_RIGHT) {
+                            env->friends.pad_digit = (env->friends.pad_digit + 1) % 10;
+                            host_friends_sfx(env, 2u);
+                            continue;
+                        }
+                        if (cb == SDL_CONTROLLER_BUTTON_DPAD_DOWN || cb == SDL_CONTROLLER_BUTTON_DPAD_LEFT) {
+                            env->friends.pad_digit = (env->friends.pad_digit + 9) % 10;
+                            host_friends_sfx(env, 2u);
+                            continue;
+                        }
+                        if (cb == SDL_CONTROLLER_BUTTON_LEFTSHOULDER) {
+                            host_friends_paste_clipboard(env);
+                            continue;
+                        }
+                        if (cb == SDL_CONTROLLER_BUTTON_Y) {
+                            if (env->friends.input_len > 0) {
+                                env->friends.input_digits[--env->friends.input_len] = '\0';
+                                host_friends_sfx(env, 2u);
+                            }
+                            continue;
+                        }
+                        if (cb == ok_btn) {
+                            if (env->friends.input_len < 12) {
+                                env->friends.input_digits[env->friends.input_len++] = (char)('0' + env->friends.pad_digit);
+                                env->friends.input_digits[env->friends.input_len] = '\0';
+                                host_friends_sfx(env, 0u);
+                            } else {
+                                host_friends_commit_add(env);
+                            }
+                            continue;
+                        }
+                        if (cb == back_btn) {
+                            SDL_StopTextInput();
+                            env->friends.panel_open = 1;
+                            host_friends_sfx(env, 1u);
+                            continue;
+                        }
+                        continue;
+                    } else if (env->friends.panel_open == 3) {
+                        if (cb == SDL_CONTROLLER_BUTTON_DPAD_UP || cb == SDL_CONTROLLER_BUTTON_DPAD_DOWN ||
+                            cb == SDL_CONTROLLER_BUTTON_DPAD_LEFT || cb == SDL_CONTROLLER_BUTTON_DPAD_RIGHT) {
+                            env->friends.remove_confirm = 1 - env->friends.remove_confirm;
+                            host_friends_sfx(env, 2u);
+                            continue;
+                        }
+                        if (cb == ok_btn) {
+                            if (env->friends.remove_confirm == 1) {
+                                psz_friends_remove(&env->friends, env->friends.remove_idx);
+                                psz_friends_set_toast(&env->friends, "FRIEND REMOVED", 120);
+                                if (env->friends.cursor > 0) env->friends.cursor--;
+                            }
+                            env->friends.panel_open = 1;
+                            host_friends_sfx(env, 0u);
+                            continue;
+                        }
+                        if (cb == back_btn) {
+                            env->friends.panel_open = 1;
+                            host_friends_sfx(env, 1u);
+                            continue;
+                        }
+                        continue;
+                    } else if (env->friends.panel_open == 1) {
+                        int unadded = psz_friends_first_unadded_peer(&env->friends);
+                        int extra = 1 + (unadded >= 0 ? 1 : 0);
+                        int total = extra + env->friends.count;
+                        if (total < 1) total = 1;
+                        if (env->friends.cursor >= total) env->friends.cursor = total - 1;
+                        if (cb == SDL_CONTROLLER_BUTTON_DPAD_UP) {
+                            env->friends.cursor = (env->friends.cursor + total - 1) % total;
+                            host_friends_sfx(env, 2u);
+                            continue;
+                        }
+                        if (cb == SDL_CONTROLLER_BUTTON_DPAD_DOWN) {
+                            env->friends.cursor = (env->friends.cursor + 1) % total;
+                            host_friends_sfx(env, 2u);
+                            continue;
+                        }
+                        if (cb == SDL_CONTROLLER_BUTTON_LEFTSHOULDER) {
+                            host_friends_copy_my_code(env);
+                            continue;
+                        }
+                        if (cb == ok_btn) {
+                            if (env->friends.cursor == 0) {
+                                env->friends.panel_open = 2;
+                                env->friends.input_digits[0] = '\0';
+                                env->friends.input_len = 0;
+                                env->friends.input_name[0] = '\0';
+                                env->friends.input_focus = 0;
+                                env->friends.pad_digit = 0;
+                                SDL_StartTextInput();
+                                host_friends_sfx(env, 0u);
+                            } else if (unadded >= 0 && env->friends.cursor == 1) {
+                                host_friends_add_first_peer(env);
+                            } else {
+                                int fi = env->friends.cursor - extra;
+                                host_friends_direct_join(env, fi);
+                            }
+                            continue;
+                        }
+                        if (cb == SDL_CONTROLLER_BUTTON_Y) {
+                            int fi = env->friends.cursor - extra;
+                            if (fi >= 0 && fi < env->friends.count) {
+                                env->friends.remove_idx = fi;
+                                env->friends.remove_confirm = 0;
+                                env->friends.panel_open = 3;
+                                host_friends_sfx(env, 0u);
+                            }
+                            continue;
+                        }
+                        if (cb == back_btn) {
+                            host_friends_close_roster(env, 1);
+                            continue;
+                        }
+                        continue;
+                    } else if (env->last_fe_page_id == 0) {
+                        if (cb == SDL_CONTROLLER_BUTTON_DPAD_UP) {
+                            env->friends.lobby_row = (env->friends.lobby_row + 2) % 3;
+                            host_friends_sfx(env, 2u);
+                            continue;
+                        }
+                        if (cb == SDL_CONTROLLER_BUTTON_DPAD_DOWN) {
+                            env->friends.lobby_row = (env->friends.lobby_row + 1) % 3;
+                            host_friends_sfx(env, 2u);
+                            continue;
+                        }
+                        if ((cb == SDL_CONTROLLER_BUTTON_DPAD_LEFT || cb == SDL_CONTROLLER_BUTTON_DPAD_RIGHT) &&
+                            env->friends.lobby_row == 0) {
+                            env->friends.host_friends_only = 1 - env->friends.host_friends_only;
+                            psz_ws_set_host_privacy(env->friends.host_friends_only);
+                            host_friends_sfx(env, 2u);
+                            continue;
+                        }
+                        if (cb == SDL_CONTROLLER_BUTTON_LEFTSHOULDER) {
+                            host_friends_copy_my_code(env);
+                            continue;
+                        }
+                        if (cb == SDL_CONTROLLER_BUTTON_Y) {
+                            host_friends_open_roster(env);
+                            continue;
+                        }
+                        if (cb == ok_btn) {
+                            if (env->friends.lobby_row == 0) {
+                                psz_ws_stop_friend_scan();
+                                env->friends_scan_active = 0;
+                                psz_ws_set_host_privacy(env->friends.host_friends_only);
+                                if (env->game) w2c_psz__game_psz_port_lobby_action(env->game, 1u);
+                            } else if (env->friends.lobby_row == 1) {
+                                psz_ws_stop_friend_scan();
+                                env->friends_scan_active = 0;
+                                if (env->game) w2c_psz__game_psz_port_lobby_action(env->game, 2u);
+                            } else {
+                                host_friends_open_roster(env);
+                            }
+                            continue;
+                        }
+                        if (cb == back_btn) {
+                            psz_ws_stop_friend_scan();
+                            env->friends_scan_active = 0;
+                            if (env->game) w2c_psz__game_psz_port_lobby_action(env->game, 4u);
+                            continue;
+                        }
+                    } else if (env->last_fe_page_id == 1 || env->last_fe_page_id == 3 || env->last_fe_page_id == 4) {
+                        if (cb == SDL_CONTROLLER_BUTTON_LEFTSHOULDER) {
+                            host_friends_copy_my_code(env);
+                            continue;
+                        }
+                        if (cb == SDL_CONTROLLER_BUTTON_Y) {
+                            host_friends_add_first_peer(env);
+                            continue;
+                        }
+                    }
+                }
+                /* Single-Screen Visual Chat (HUD[2]): Top face button (Y) or Cancel exits cleanly */
+                if (env->screen_mode == PSZ_LAYOUT_SINGLE && !env->single_swap &&
+                    env->last_fe_gs == 1 && env->last_fe_hud_id == 2) {
+                    if (cb == SDL_CONTROLLER_BUTTON_Y || cb == back_btn) {
+                        env->vc_close_frames = 3;
+                        continue;
+                    }
+                }
+                /* Single-Screen Quick Weapon Menu (free-roam: R1+Top opens/toggles; D-Pad/OK/Cancel navigates) */
+                if (env->screen_mode == PSZ_LAYOUT_SINGLE && !env->single_swap &&
+                    env->last_fe_gs == 1 && env->last_fe_hud_id == 0 && !g_mac_shop_ui.active) {
+                    int r_held = (env->pad && SDL_GameControllerGetButton(env->pad, SDL_CONTROLLER_BUTTON_RIGHTSHOULDER));
+                    int r_plus_top = (cb == SDL_CONTROLLER_BUTTON_Y && r_held);
+                    if (env->qm_open) {
+                        if (cb == SDL_CONTROLLER_BUTTON_DPAD_UP) {
+                            if (env->qm_state.count > 1) {
+                                env->qm_cursor = (env->qm_cursor + env->qm_state.count - 1) % env->qm_state.count;
+                                if (env->game) w2c_psz__game_psz_port_play_ui_sfx(env->game, 2u);
+                            }
+                            continue;
+                        }
+                        if (cb == SDL_CONTROLLER_BUTTON_DPAD_DOWN) {
+                            if (env->qm_state.count > 1) {
+                                env->qm_cursor = (env->qm_cursor + 1) % env->qm_state.count;
+                                if (env->game) w2c_psz__game_psz_port_play_ui_sfx(env->game, 2u);
+                            }
+                            continue;
+                        }
+                        if (cb == ok_btn) {
+                            host_confirm_quick_menu(env);
+                            continue;
+                        }
+                        if (cb == back_btn || r_plus_top || cb == SDL_CONTROLLER_BUTTON_START) {
+                            host_close_quick_menu(env, 1);
+                            continue;
+                        }
+                    } else if (r_plus_top) {
+                        host_open_quick_menu(env);
+                        continue;
+                    }
+                }
                 if (env->screen_mode == PSZ_LAYOUT_SINGLE && !env->single_swap && env->last_fe_gs == 10) {
-                    int ok_btn   = env->confirm_south ? SDL_CONTROLLER_BUTTON_A : SDL_CONTROLLER_BUTTON_B;
-                    int back_btn = env->confirm_south ? SDL_CONTROLLER_BUTTON_B : SDL_CONTROLLER_BUTTON_A;
                     if (cb == SDL_CONTROLLER_BUTTON_DPAD_UP) { env->opt_cursor = (env->opt_cursor + 13) % 14; continue; }
                     if (cb == SDL_CONTROLLER_BUTTON_DPAD_DOWN) { env->opt_cursor = (env->opt_cursor + 1) % 14; continue; }
                     if (cb == SDL_CONTROLLER_BUTTON_DPAD_LEFT) { trigger_desktop_option_row(env, env->opt_cursor, -1, 0); continue; }
@@ -2012,10 +2716,10 @@ static void pump_input_and_render(struct w2c_env *env) {
                     }
                 }
                 if (env->screen_mode == PSZ_LAYOUT_SINGLE && !env->single_swap &&
-                    env->last_fe_gs == 1 && env->last_fe_hud_id == 1) {
+                    env->last_fe_gs == 1 && (env->last_fe_hud_id == 1 || env->last_fe_hud_id == 6)) {
                     if (cb == SDL_CONTROLLER_BUTTON_LEFTSHOULDER) { env->pso_info_page = (env->pso_info_page + 3) & 3; }
                     else if (cb == SDL_CONTROLLER_BUTTON_RIGHTSHOULDER) { env->pso_info_page = (env->pso_info_page + 1) & 3; }
-                    else if (cb == SDL_CONTROLLER_BUTTON_Y) { open_ingame_setup_overlay(env); break; }
+                    else if (env->last_fe_hud_id == 1 && cb == SDL_CONTROLLER_BUTTON_Y) { open_ingame_setup_overlay(env); break; }
                 }
                 if (cb == SDL_CONTROLLER_BUTTON_RIGHTSTICK && env->screen_mode == PSZ_LAYOUT_SINGLE) {
                     env->single_swap = !env->single_swap;
@@ -2029,8 +2733,22 @@ static void pump_input_and_render(struct w2c_env *env) {
                     env_apply_controller_auto_default(env);
                 }
             } else if (ev.type == SDL_CONTROLLERDEVICEREMOVED && env->pad) {
-                SDL_GameControllerClose(env->pad);
-                env->pad = NULL;
+                SDL_Joystick *js = SDL_GameControllerGetJoystick(env->pad);
+                if (!js || SDL_JoystickInstanceID(js) == ev.cdevice.which) {
+                    SDL_GameControllerClose(env->pad);
+                    env->pad = NULL;
+                }
+            } else if (ev.type == SDL_MOUSEWHEEL) {
+                if (env->screen_mode == PSZ_LAYOUT_SINGLE && !env->single_swap &&
+                    env->last_fe_gs == 1 && env->last_fe_hud_id == 0 && !g_mac_shop_ui.active && ev.wheel.y != 0) {
+                    if (!env->qm_open) {
+                        host_open_quick_menu(env);
+                    } else if (env->qm_state.count > 1) {
+                        int dir = (ev.wheel.y > 0) ? -1 : 1;
+                        env->qm_cursor = (env->qm_cursor + dir + env->qm_state.count) % env->qm_state.count;
+                        if (env->game) w2c_psz__game_psz_port_play_ui_sfx(env->game, 2u);
+                    }
+                }
             } else if (ev.type == SDL_MOUSEBUTTONDOWN && ev.button.button == SDL_BUTTON_LEFT) {
                 update_touch_from_mouse(env, ev.button.x, ev.button.y, SDL_BUTTON_LMASK);
                 if (env->touch_down) pressed_this_frame = 1;
@@ -2100,9 +2818,24 @@ static void pump_input_and_render(struct w2c_env *env) {
             int lx = (int)SDL_GameControllerGetAxis(env->pad, SDL_CONTROLLER_AXIS_LEFTX) / 258;
             int ly = (int)SDL_GameControllerGetAxis(env->pad, SDL_CONTROLLER_AXIS_LEFTY) / 258;
             int rx = (int)SDL_GameControllerGetAxis(env->pad, SDL_CONTROLLER_AXIS_RIGHTX) / 258;
+            int lt_val = (int)SDL_GameControllerGetAxis(env->pad, SDL_CONTROLLER_AXIS_TRIGGERLEFT);
+            int rt_val = (int)SDL_GameControllerGetAxis(env->pad, SDL_CONTROLLER_AXIS_TRIGGERRIGHT);
             if (lx < -127) lx = -127; else if (lx > 127) lx = 127;
             if (ly < -127) ly = -127; else if (ly > 127) ly = 127;
             if (rx < -127) rx = -127; else if (rx > 127) rx = 127;
+            if ((lx * lx + ly * ly) >= 34 * 34 || rx >= 34 || rx <= -34 || lt_val > 12000 || rt_val > 12000) {
+                env->last_input_kb = 0;
+            }
+            /* R2 / RT rising edge toggles Quick Weapon Menu in single-screen free-roam */
+            {
+                int r2_down = (rt_val > 16000) ? 1 : 0;
+                if (r2_down && !env->qm_r2_was_down && env->resume_suppress_frames == 0 &&
+                    env->screen_mode == PSZ_LAYOUT_SINGLE && in_free_roam) {
+                    if (env->qm_open) host_close_quick_menu(env, 1);
+                    else host_open_quick_menu(env);
+                }
+                env->qm_r2_was_down = r2_down;
+            }
             int dpad_held = ((keyinput & 0x00f0u) != 0x00f0u);
             int live_walk_menu = 0;
             if (env->live_menu_walk && !env->single_swap && env->last_fe_gs == 1) {
@@ -2147,6 +2880,29 @@ static void pump_input_and_render(struct w2c_env *env) {
                 }
             }
         }
+        /* Auto-close Quick Weapon Menu if we left free-roam; while open, suppress DS buttons
+         * so Confirm/Cancel/D-Pad never swing or dodge, while keeping Live Menu Walk active! */
+        if (env->qm_open && (!in_free_roam || env->screen_mode != PSZ_LAYOUT_SINGLE)) {
+            env->qm_open = 0;
+        }
+        if (env->qm_open) {
+            keyinput = 0x03ffu;
+            keyxy = 0x2c00u;
+            if (env->live_menu_walk && (alx * alx + aly * aly) >= 26 * 26) {
+                keyinput &= ~(1u << 6); /* Live Menu Walk forward flag with 360-deg analog vector */
+            } else {
+                alx = 0; aly = 0;
+            }
+        }
+        /* Visual Chat (HUD[2]) clean close pulse via DS START bit */
+        if (env->vc_close_frames > 0) {
+            env->vc_close_frames--;
+            if (env->last_fe_gs == 1 && env->last_fe_hud_id == 2) {
+                keyinput &= ~(1u << 3);
+            } else {
+                env->vc_close_frames = 0;
+            }
+        }
         /* Custom Desktop Options (GS 10): isolate DS buttons except clean B exit pulse */
         if (env->screen_mode == PSZ_LAYOUT_SINGLE && !env->single_swap && env->last_fe_gs == 10) {
             keyinput = 0x03ffu;
@@ -2157,6 +2913,15 @@ static void pump_input_and_render(struct w2c_env *env) {
             }
         }
         /* Brief input suppression after returning from modal Port Menu so held A/B/Start never bleeds */
+        if (env->screen_mode == PSZ_LAYOUT_SINGLE && !env->single_swap &&
+            env->last_fe_gs == 4 && (env->last_fe_page_id == 0 || env->friends.panel_open > 0)) {
+            /* Host owns GS 4 top-level 3-row Lobby and Friend Roster overlay */
+            keyinput = 0x03ffu;
+            keyxy = 0x2c00u;
+            alx = aly = arx = 0;
+            env->touch_down = 0;
+            env->touch_latched = 0;
+        }
         if (env->resume_suppress_frames > 0) {
             env->resume_suppress_frames--;
             keyinput = 0x03ffu;
@@ -2178,7 +2943,7 @@ static void pump_input_and_render(struct w2c_env *env) {
         }
         {
             u32 extra_btns = 0u;
-            int free_roam_dodge = (env->resume_suppress_frames == 0 && env->last_fe_gs == 1 && env->last_fe_hud_id <= 0 && !env->single_swap && !g_mac_shop_ui.active);
+            int free_roam_dodge = (env->resume_suppress_frames == 0 && !env->qm_open && env->last_fe_gs == 1 && env->last_fe_hud_id <= 0 && !env->single_swap && !g_mac_shop_ui.active);
             if (free_roam_dodge) {
                 if (ks[SDL_SCANCODE_LSHIFT]) extra_btns |= 1u;
                 if (ks[SDL_SCANCODE_E])      extra_btns |= 2u; /* Dedicated PC 'E' Interact / Pickup */
@@ -2271,6 +3036,35 @@ static void pump_input_and_render(struct w2c_env *env) {
                     env->hud_hp_card_ready = 0;
                     psz_set_desktop_status_card_tex(NULL);
                 }
+                /* Friend Roster live presence & party-peer capture */
+                if (env->friends.toast_frames > 0) env->friends.toast_frames--;
+                if (fe.gs == 4 || fe.gs == 1) {
+                    psz_friends_capture_room_peers(&env->friends);
+                }
+                if (fe.gs == 4) {
+                    if (fe.active_slot >= 0 && fe.active_slot < 3 && fe.slots[fe.active_slot].name[0]) {
+                        psz_ws_set_identity(env->friends.my_code, fe.slots[fe.active_slot].name);
+                    }
+                    if (fe.page_id == 0) {
+                        if (!env->friends_scan_active && env->friends.count > 0) {
+                            psz_ws_scan_friends();
+                            env->friends_scan_active = 1;
+                        }
+                        psz_friends_refresh_online(&env->friends);
+                    } else {
+                        if (env->friends.panel_open) host_friends_close_roster(env, 0);
+                        if (env->friends_scan_active) {
+                            psz_ws_stop_friend_scan();
+                            env->friends_scan_active = 0;
+                        }
+                    }
+                } else {
+                    if (env->friends.panel_open) host_friends_close_roster(env, 0);
+                    if (env->friends_scan_active) {
+                        psz_ws_stop_friend_scan();
+                        env->friends_scan_active = 0;
+                    }
+                }
                 env->last_fe_gs = fe.gs;
                 env->last_fe_page_id = fe.page_id;
                 env->last_fe_hud_id = fe.hud_id;
@@ -2337,13 +3131,13 @@ static void pump_input_and_render(struct w2c_env *env) {
             if (env->screen_mode == PSZ_LAYOUT_SINGLE) {
                 /* Single-Screen Mode: ONE clean controlled viewport — ZERO Picture-in-Picture! */
                 int cur_gs = fe.gs;
-                int plat = psz_resolve_prompt_platform(env->controller_style, env->pad);
+                int plat = psz_resolve_prompt_platform_live(env->controller_style, env->pad, env->last_input_kb);
                 SDL_Rect r_main = fit_aspect_rect(ww, wh, eng0_w, eng0_h);
                 env->rect_top = r_main;
                 SDL_RenderCopy(env->ren, env->tex_eng0, NULL, &r_main);
 
-                if (env->single_swap || cur_gs == 15 || (cur_gs == 1 && (fe.hud_id == 14 || fe.hud_id == 2))) {
-                    /* Explicit Tab/R3 full sub-screen view, Save Error (GS 15), Online Assembly Gate (HUD[14]), or Visual Chat (HUD[2]) */
+                if (env->single_swap || cur_gs == 15 || (cur_gs == 1 && fe.hud_id == 14)) {
+                    /* Explicit Tab/R3 full sub-screen view, Save Error (GS 15), or Online Assembly Gate (HUD[14]) */
                     SDL_Rect r_sub = fit_aspect_rect(ww, wh, DS_W, DS_H);
                     env->rect_bot = r_sub;
                     SDL_SetRenderDrawBlendMode(env->ren, SDL_BLENDMODE_BLEND);
@@ -2351,6 +3145,12 @@ static void pump_input_and_render(struct w2c_env *env) {
                     SDL_Rect full = { 0, 0, ww, wh };
                     SDL_RenderFillRect(env->ren, &full);
                     SDL_RenderCopy(env->ren, env->tex_eng1, NULL, &r_sub);
+                } else if (cur_gs == 1 && fe.hud_id == 2) {
+                    /* Single-Screen PSZ Visual Chat Overlay: live 3D world & speech bubbles stay unobstructed! */
+                    SDL_Rect vc_touch = r_main;
+                    psz_draw_desktop_visual_chat(env->ren, r_main, env->tex_eng1, env->tex_prompts,
+                                                 plat, env->confirm_south, &fe, &vc_touch);
+                    env->rect_bot = vc_touch;
                 } else if (cur_gs == 1 && (fe.hud_id == 15 || fe.hud_id == 16)) {
                     /* Native Single-Screen Message Pack / Quest Notice Dialog (HUD[15/16], #83) */
                     env->rect_bot = r_main;
@@ -2529,7 +3329,8 @@ static void pump_input_and_render(struct w2c_env *env) {
                     }
                     int fe_mode = psz_draw_single_screen_frontend(env->ren, r_main, env->tex_eng1_alpha,
                                                                   env->tex_race_art, env->tex_class_art,
-                                                                  env->tex_prompts, plat, env->confirm_south, &fe);
+                                                                  env->tex_prompts, plat, env->confirm_south, &fe,
+                                                                  &env->friends);
                     if (fe_mode == 2 && env->tex_eng1_alpha) {
                         /* Hybrid frontend screen (e.g. Name Entry keyboard):
                          * On GS 9 Page 2, crop out DS top/bottom grey bars (y=12..165) and frame the keyboard
@@ -2585,23 +3386,22 @@ static void pump_input_and_render(struct w2c_env *env) {
                     } else {
                         env->rect_bot = r_main;
                         if (cur_gs == 1 && env->tex_eng1_alpha) {
-                            /* PSZ-Native Single-Screen Gameplay HUD (#96/#102):
-                             * Top-left native chamfered Player Status + Party Ally cards,
-                             * Top-center Enemy Lock-On bar, Top-right chamfered Radar frame,
-                             * Bottom-right 3-slot Action Palette + R FLIP pill. */
+                            /* Single-Screen Gameplay HUD:
+                             * Authentic DS pixel-art Top-Left HP/PP Card & Top-Right Minimap,
+                             * Stepped PSZ Party Member HP Cards (with HP values) directly below,
+                             * Bottom-Left Target/Enemy/Item Info Card,
+                             * Bottom-Right 4-Button Hexagonal Diamond Action Palette (Visual Chat top hex
+                             * + Xbox/DualShock/Super Famicom/KB ring colors + slanted [R] tab). */
                             static uint32_t hud_masked[DS_W * DS_H];
                             psz_extract_eng1_hud_widgets(env->fb_bot, hud_masked);
                             SDL_UpdateTexture(env->tex_eng1_alpha, NULL, hud_masked, DS_W * (int)sizeof(uint32_t));
+                            psz_ensure_act_icon_textures(env);
                             int pad = (r_main.w * 10) / 960;
                             if (pad < 6) pad = 6;
                             int bw_w = (r_main.w * 224) / 960;
                             int bw_h = (bw_w * 58) / 128;
-                            int pal_w = (r_main.w * 184) / 960;
-                            int pal_h = (pal_w * 58) / 128;
                             SDL_Rect src_hp  = { 0, 2, 128, 58 };
                             SDL_Rect dst_hp  = { r_main.x + pad, r_main.y + pad, bw_w, bw_h };
-                            SDL_Rect src_pal = { 128, 2, 128, 58 };
-                            SDL_Rect dst_pal = { r_main.x + r_main.w - pal_w - pad, r_main.y + r_main.h - pal_h - pad, pal_w, pal_h };
                             int rw = (r_main.w * 136) / 960;
                             int rh = (rw * 96) / 98;
                             SDL_Rect src_rad = { 128, 96, 98, 96 };
@@ -2641,28 +3441,34 @@ static void pump_input_and_render(struct w2c_env *env) {
                                     }
                                 }
                             }
-                            /* Top-left Player Status Card: authentic crisp DS pixel-art card (exact same slot in HUD & Start Menu!) */
+                            /* Top-left authentic DS pixel-art HP/PP Status Card */
                             if (env->hud_hp_card_ready || fe.play_max_hp > 0) {
                                 psz_draw_desktop_status_card(env->ren, r_main, &fe);
                             } else {
                                 SDL_RenderCopy(env->ren, env->tex_eng1_alpha, &src_hp, &dst_hp);
                             }
-                            SDL_RenderCopy(env->ren, env->tex_eng1_alpha, &src_pal, &dst_pal);
+                            /* Top-right authentic DS Room Radar */
                             if (!fm_live.visible) {
-                                /* Top-right Room Radar already carries its authentic mirrored DS metallic frame (#90) */
                                 SDL_RenderCopy(env->ren, env->tex_eng1_alpha, &src_rad, &dst_rad);
                                 if (env->hud_prompts) {
                                     psz_draw_desktop_radar_badge(env->ren, dst_rad, env->tex_prompts, plat);
                                 }
                             }
-                            /* Native Party Member HP Bars (Kai, Sarisa, Ogi, Reve, Co-op allies) */
+                            /* Stepped PSZ Party Member / NPC HP Cards (with HP values) */
                             psz_draw_desktop_party_hud(env->ren, r_main, &fe);
-                            /* Native Target / Enemy Lock-On (Top-Center) & Item/NPC Info HUD (Bottom-Left) */
-                            psz_draw_desktop_target_hud(env->ren, r_main, &fe);
-                            if (env->hud_prompts) {
-                                int ctx_act = (fe.pal_page == 0 && (fe.pal_slots[0] == 0 || fe.pal_slots[1] == 0)) ? 1 : 0;
-                                psz_draw_desktop_palette_badges(env->ren, r_main, dst_pal, env->tex_prompts, plat, fe.pal_page == 1 ? 1 : 0, ctx_act);
+                            /* Bottom-Left: PSZ Quick Weapon Menu when open, else Target / Enemy / Item / NPC Info Card */
+                            if (env->qm_open) {
+                                host_refresh_quick_weapons(env);
+                                psz_ensure_menu_icon_texture(env);
+                                psz_draw_desktop_quick_menu(env->ren, r_main, env->tex_menu_icons,
+                                                            env->tex_prompts, plat, env->confirm_south,
+                                                            &env->qm_state, env->qm_cursor);
+                            } else {
+                                psz_draw_desktop_target_hud(env->ren, r_main, &fe);
                             }
+                            /* Bottom-right 4-Button Hexagonal Diamond Action Palette */
+                            psz_draw_desktop_4btn_palette(env->ren, r_main, env->tex_act_icons,
+                                                          env->tex_prompts, plat, &fe, env->hud_prompts);
                         }
                     }
                 }
@@ -4436,6 +5242,9 @@ int psz_app_main(int argc, char **argv) {
 
     /* Load persisted settings.ini, then apply RecompLauncher Big Picture & CLI overrides */
     load_settings_ini(&env);
+    psz_friends_load(&env.friends, env.data_dir);
+    psz_ws_set_identity(env.friends.my_code, "");
+    psz_ws_set_host_privacy(env.friends.host_friends_only);
     {
         const char *rl_mode = getenv("RECOMPLAUNCHER_MODE");
         if (rl_mode && strcmp(rl_mode, "bigpicture") == 0) {

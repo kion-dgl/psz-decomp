@@ -22,6 +22,13 @@ interface RoomListing {
   players: number;
   allowEntry: boolean;
   updatedAt: number;
+  hostCode?: string;
+  hostName?: string;
+  friendsOnly?: boolean;
+}
+
+interface RoomListingWire extends RoomListing {
+  isFriend?: boolean;
 }
 
 interface WsAttachment {
@@ -31,10 +38,47 @@ interface WsAttachment {
   channel?: string;
   beacon?: string;
   allowEntry?: boolean;
+  hostCode?: string;
+  playerName?: string;
+  friendsOnly?: boolean;
+  friends?: string[];
+  scanMode?: "all" | "friends";
 }
 
 const ROOM_TTL_MS = 30_000;
 const MAX_ROOMS_RETURNED = 4; // ov013 displays up to 4 parties per scan
+const MAX_FRIEND_ROOMS = 16;
+const MAX_FRIENDS_FILTER = 64;
+
+function normalizeFriendCode(raw: string | null | undefined): string {
+  if (!raw) return "";
+  const digits = raw.replace(/[^0-9]/g, "");
+  return digits.length === 12 ? digits : "";
+}
+
+function parseFriendsList(raw: string | string[] | null | undefined): string[] {
+  const items = Array.isArray(raw)
+    ? raw
+    : typeof raw === "string"
+      ? raw.split(",")
+      : [];
+  const out: string[] = [];
+  const seen = new Set<string>();
+  for (const item of items) {
+    const fc = normalizeFriendCode(item);
+    if (fc && !seen.has(fc)) {
+      seen.add(fc);
+      out.push(fc);
+      if (out.length >= MAX_FRIENDS_FILTER) break;
+    }
+  }
+  return out;
+}
+
+function sanitizeName(raw: string | null | undefined): string {
+  if (!raw) return "";
+  return raw.replace(/[^\x20-\x7e]/g, "").trim().slice(0, 24);
+}
 
 function corsHeaders(): Record<string, string> {
   return {
@@ -131,16 +175,39 @@ export class LobbyDO implements DurableObject {
     }
   }
 
-  private openRooms(): RoomListing[] {
+  private roomsForScanner(friends: string[], scanMode: "all" | "friends"): RoomListingWire[] {
     this.prune();
-    return Array.from(this.rooms.values())
-      .sort((a, b) => b.updatedAt - a.updatedAt)
-      .slice(0, MAX_ROOMS_RETURNED);
+    const fset = new Set(friends);
+    const list: RoomListingWire[] = [];
+    for (const r of this.rooms.values()) {
+      const isFriend = Boolean(r.hostCode && fset.has(r.hostCode));
+      if (scanMode === "friends") {
+        if (!isFriend) continue;
+      } else {
+        if (r.friendsOnly && !isFriend) continue;
+      }
+      list.push({ ...r, isFriend });
+    }
+    list.sort((a, b) => {
+      if (Boolean(a.isFriend) !== Boolean(b.isFriend)) {
+        return a.isFriend ? -1 : 1;
+      }
+      return b.updatedAt - a.updatedAt;
+    });
+    const cap = scanMode === "friends" ? MAX_FRIEND_ROOMS : MAX_ROOMS_RETURNED;
+    return list.slice(0, cap);
+  }
+
+  private openRooms(): RoomListingWire[] {
+    return this.roomsForScanner([], "all");
   }
 
   private broadcastRooms(): void {
-    const payload = JSON.stringify({ t: "rooms", rooms: this.openRooms() });
     for (const ws of this.ctx.getWebSockets()) {
+      const att = (ws.deserializeAttachment() as WsAttachment | null) ?? null;
+      const friends = att?.friends ?? [];
+      const scanMode = att?.scanMode === "friends" ? "friends" : "all";
+      const payload = JSON.stringify({ t: "rooms", rooms: this.roomsForScanner(friends, scanMode) });
       try {
         ws.send(payload);
       } catch {
@@ -156,9 +223,16 @@ export class LobbyDO implements DurableObject {
       const pair = new WebSocketPair();
       const client = pair[0];
       const server = pair[1];
+      const friends = parseFriendsList(url.searchParams.get("friends"));
+      const scanMode: "all" | "friends" = url.searchParams.get("mode") === "friends" ? "friends" : "all";
       this.ctx.acceptWebSocket(server);
-      server.serializeAttachment({ slot: -1, role: "scanner" } satisfies WsAttachment);
-      server.send(JSON.stringify({ t: "rooms", rooms: this.openRooms() }));
+      server.serializeAttachment({
+        slot: -1,
+        role: "scanner",
+        friends,
+        scanMode,
+      } satisfies WsAttachment);
+      server.send(JSON.stringify({ t: "rooms", rooms: this.roomsForScanner(friends, scanMode) }));
       return new Response(null, { status: 101, webSocket: client });
     }
 
@@ -180,6 +254,9 @@ export class LobbyDO implements DurableObject {
             players: body.players ?? 1,
             allowEntry: body.allowEntry ?? true,
             updatedAt: Date.now(),
+            hostCode: normalizeFriendCode(body.hostCode),
+            hostName: sanitizeName(body.hostName),
+            friendsOnly: Boolean(body.friendsOnly),
           });
         }
         this.broadcastRooms();
@@ -202,9 +279,14 @@ export class LobbyDO implements DurableObject {
   async webSocketMessage(ws: WebSocket, message: string | ArrayBuffer): Promise<void> {
     if (typeof message !== "string") return;
     try {
-      const msg = JSON.parse(message) as { t?: string };
+      const msg = JSON.parse(message) as { t?: string; friends?: string[] | string; mode?: string };
       if (msg.t === "scan") {
-        ws.send(JSON.stringify({ t: "rooms", rooms: this.openRooms() }));
+        const prev = (ws.deserializeAttachment() as WsAttachment | null) ?? { slot: -1, role: "scanner" as const };
+        const friends = msg.friends !== undefined ? parseFriendsList(msg.friends) : (prev.friends ?? []);
+        const scanMode: "all" | "friends" =
+          msg.mode === "friends" ? "friends" : msg.mode === "all" ? "all" : (prev.scanMode ?? "all");
+        ws.serializeAttachment({ ...prev, friends, scanMode } satisfies WsAttachment);
+        ws.send(JSON.stringify({ t: "rooms", rooms: this.roomsForScanner(friends, scanMode) }));
       }
     } catch {
       /* ignore malformed */
@@ -224,6 +306,9 @@ export class RoomDO implements DurableObject {
   private channel = "public";
   private beacon = "";
   private allowEntry = true;
+  private hostCode = "";
+  private hostName = "";
+  private friendsOnly = false;
 
   constructor(private ctx: DurableObjectState, private env: Env) {}
 
@@ -251,6 +336,9 @@ export class RoomDO implements DurableObject {
     if (att.channel) this.channel = att.channel;
     if (!this.beacon && att.beacon) this.beacon = att.beacon;
     if (typeof att.allowEntry === "boolean") this.allowEntry = att.allowEntry;
+    if (!this.hostCode && att.hostCode) this.hostCode = att.hostCode;
+    if (!this.hostName && att.playerName) this.hostName = att.playerName;
+    if (typeof att.friendsOnly === "boolean") this.friendsOnly = att.friendsOnly;
   }
 
   private persistHostState(hostWs: WebSocket): void {
@@ -261,7 +349,30 @@ export class RoomDO implements DurableObject {
       channel: this.channel,
       beacon: this.beacon,
       allowEntry: this.allowEntry,
+      hostCode: this.hostCode,
+      playerName: this.hostName,
+      friendsOnly: this.friendsOnly,
     } satisfies WsAttachment);
+  }
+
+  private broadcastPeers(excludeWs?: WebSocket): void {
+    const sockets = this.getSocketsBySlot();
+    const peers: Array<{ slot: number; fc: string; name: string }> = [];
+    for (const [slot, ws] of sockets) {
+      if (excludeWs && ws === excludeWs) continue;
+      const att = ws.deserializeAttachment() as WsAttachment | null;
+      peers.push({
+        slot,
+        fc: att?.hostCode ?? "",
+        name: att?.playerName ?? "",
+      });
+    }
+    peers.sort((a, b) => a.slot - b.slot);
+    const payload = JSON.stringify({ t: "peers", peers });
+    for (const [, ws] of sockets) {
+      if (excludeWs && ws === excludeWs) continue;
+      try { ws.send(payload); } catch { /* ignore */ }
+    }
   }
 
   private async syncLobby(): Promise<void> {
@@ -283,6 +394,9 @@ export class RoomDO implements DurableObject {
           beacon: this.beacon,
           players: sockets.size,
           allowEntry: this.allowEntry,
+          hostCode: this.hostCode,
+          hostName: this.hostName,
+          friendsOnly: this.friendsOnly,
         }),
       });
     }
@@ -292,6 +406,9 @@ export class RoomDO implements DurableObject {
     const url = new URL(request.url);
     const roomId = url.searchParams.get("roomId") || this.roomId;
     const channel = url.searchParams.get("channel") || this.channel || "public";
+    const reqFc = normalizeFriendCode(url.searchParams.get("fc"));
+    const reqName = sanitizeName(url.searchParams.get("name"));
+    const reqFriendsOnly = url.searchParams.get("vis") === "friends";
     if (roomId) this.roomId = roomId;
     this.channel = channel;
 
@@ -305,9 +422,13 @@ export class RoomDO implements DurableObject {
         return new Response("Room already has a host", { status: 409 });
       }
       this.allowEntry = true;
+      this.hostCode = reqFc;
+      this.hostName = reqName;
+      this.friendsOnly = reqFriendsOnly;
       this.ctx.acceptWebSocket(server);
-      server.serializeAttachment({ slot: 0, role: "host", roomId: this.roomId, channel: this.channel } satisfies WsAttachment);
+      this.persistHostState(server);
       server.send(JSON.stringify({ t: "hosted", room: this.roomId, slot: 0 }));
+      this.broadcastPeers();
       return new Response(null, { status: 101, webSocket: client });
     }
 
@@ -328,11 +449,25 @@ export class RoomDO implements DurableObject {
         return new Response("Room full", { status: 409 });
       }
       this.ctx.acceptWebSocket(server);
-      server.serializeAttachment({ slot: assigned, role: "client", roomId: this.roomId, channel: this.channel } satisfies WsAttachment);
-      server.send(JSON.stringify({ t: "joined", room: this.roomId, slot: assigned }));
+      server.serializeAttachment({
+        slot: assigned,
+        role: "client",
+        roomId: this.roomId,
+        channel: this.channel,
+        hostCode: reqFc,
+        playerName: reqName,
+      } satisfies WsAttachment);
+      server.send(JSON.stringify({
+        t: "joined",
+        room: this.roomId,
+        slot: assigned,
+        hostCode: this.hostCode,
+        hostName: this.hostName,
+      }));
       try {
-        hostWs.send(JSON.stringify({ t: "peer_join", slot: assigned }));
+        hostWs.send(JSON.stringify({ t: "peer_join", slot: assigned, fc: reqFc, name: reqName }));
       } catch { /* ignore */ }
+      this.broadcastPeers();
       await this.syncLobby();
       return new Response(null, { status: 101, webSocket: client });
     }
@@ -348,10 +483,29 @@ export class RoomDO implements DurableObject {
 
     if (typeof message === "string") {
       try {
-        const msg = JSON.parse(message) as { t?: string; beacon?: string; allow?: boolean };
+        const msg = JSON.parse(message) as {
+          t?: string;
+          beacon?: string;
+          allow?: boolean;
+          fc?: string;
+          name?: string;
+          vis?: string;
+        };
         if (att.slot === 0 && msg.t === "beacon" && typeof msg.beacon === "string") {
           this.beacon = msg.beacon;
+          if (typeof msg.fc === "string") {
+            const fc = normalizeFriendCode(msg.fc);
+            if (fc) this.hostCode = fc;
+          }
+          if (typeof msg.name === "string") {
+            const nm = sanitizeName(msg.name);
+            if (nm) this.hostName = nm;
+          }
+          if (msg.vis === "friends" || msg.vis === "public") {
+            this.friendsOnly = msg.vis === "friends";
+          }
           this.persistHostState(ws);
+          this.broadcastPeers();
           await this.syncLobby();
         } else if (att.slot === 0 && msg.t === "entry" && typeof msg.allow === "boolean") {
           this.allowEntry = msg.allow;
@@ -418,6 +572,7 @@ export class RoomDO implements DurableObject {
           hostWs.send(JSON.stringify({ t: "peer_leave", slot: att.slot }));
         } catch { /* ignore */ }
       }
+      this.broadcastPeers(ws);
       await this.syncLobby();
     }
   }

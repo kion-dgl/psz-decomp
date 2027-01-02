@@ -1192,6 +1192,21 @@ void FUN_overlay_4__0211ec84(void *self) {
             DAT_overlay_4__02192cc4[1] = 0;
         }
     }
+    /* Dreamcast 4-Button Action Diamond top button (DS X / Xbox Y / PS Triangle / SFC X):
+     * Tapping North in free-roam (when L lock-on isn't held) opens Visual Chat directly! */
+    {
+        extern int FUN_020bbfa8(u32);
+        if (FUN_020bbf6c(0x400u) && !FUN_020bbfa8(0x200u) && !FUN_020bbfa8(0x100u) &&
+            DAT_02108d04 && !FUN_0203ae60(DAT_02108d04) &&
+            FUN_020c4848() && !FUN_020c2e38()) {
+            u8 *hud = (u8 *)FUN_02072af0();
+            u32 mode = hud ? *(u32 *)(hud + 8) : 0;
+            if (mode == 0) {
+                FUN_020a5000(0);
+                DAT_overlay_4__02192cc4[1] = 0;
+            }
+        }
+    }
 }
 
 void FUN_overlay_4__0211fa6c(void) {
